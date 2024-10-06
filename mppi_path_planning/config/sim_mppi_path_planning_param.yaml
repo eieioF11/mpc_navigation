@@ -1,0 +1,35 @@
+mppi_path_planning_node:
+  ros__parameters:
+    mppi_path_planning:
+      tf_frame:
+        map: "map"
+        base_link: "base_link"
+      topic_name:
+        map: "/lrf/storage_map"
+        target: "/goal_pose"
+        odom: "/odom"
+        cmd_vel: "cmd_vel"
+      planning_period: 0.01
+      min_vel: [-0.2, 0.0, -0.5]
+      max_vel: [0.2, 0.0, 0.5]
+      goal:
+        pos_range: 0.1 #[m]
+        angle_range: 6.0 #[deg]
+        min_vel_range: 0.5 #[m/s]
+        min_angular_range: 0.5 #[rad/s]
+      mppi:
+        T: 40
+        K: 1000
+        J: 0.9
+        dt: 0.2 # [s]
+        lambda: 1.0 # temperature parameter
+        alpha: 0.9
+        sigma: [0.50, 0.0001, 0.25]
+        weight:
+          state: [0.0, 0.0, 0.0, 600.0, 600.0, 0.0]
+          terminal: [0.0, 0.0, 0.0, 1000.0, 1000.0, 1.0]
+          control: [2.0, 0.0, 5.0]
+        obstacle_cost: 10000.0
+        window_size: 40.0 # 70.0
+      xy_vel_time_constant: 0.0
+      theta_vel_time_constant: 0.0
