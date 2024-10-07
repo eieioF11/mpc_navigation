@@ -1,21 +1,18 @@
 #pragma once
 #include <execution>
 #include <iostream>
-#include <laser_geometry/laser_geometry.hpp>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
-// PCL
-#include "common_lib/common_lib.hpp"
-#include "common_lib/pcl_utility/pcl_util.hpp"
-#include "common_lib/ros2_utility/msg_util.hpp"
-#include "common_lib/ros2_utility/ros_pcl_util.hpp"
-#include "common_lib/ros2_utility/tf_util.hpp"
+// extention node
 #include "extension_node/extension_node.hpp"
-#include "common_lib/ros2_utility/ros_opencv_util.hpp"
+// common_utils
+#define USE_ROS2
+#define USE_OPENCV
+#include "common_utils/common_utils.hpp"
 // OpenMP
 #include <omp.h>
 // opencv
@@ -27,16 +24,18 @@
 // デバック関連設定
 #define DEBUG_OUTPUT
 //******************************************************************************
-using namespace common_lib;
 using namespace std::chrono_literals;
-class CostMap : public ExtensionNode
+namespace mpc_navigation
+{
+
+class CostMap : public ext_rclcpp::ExtensionNode
 {
 public:
   CostMap(const rclcpp::NodeOptions &options) : CostMap("", options) {}
   CostMap(
       const std::string &name_space = "",
       const rclcpp::NodeOptions &options = rclcpp::NodeOptions())
-      : ExtensionNode("cost_map_node", name_space, options)
+      : ext_rclcpp::ExtensionNode("cost_map_node", name_space, options)
   {
     RCLCPP_INFO(this->get_logger(), "start cost_map_node");
     // get param
@@ -82,8 +81,7 @@ private:
     cost_map.header = map.header;
     cost_map.info = map.info;
     cost_map.data.resize(cost_map.info.width * cost_map.info.height);
-    Pose3d origin = make_pose(cost_map.info.origin);
-    cv::Mat img = make_cv_mat(map);
+    cv::Mat img = ros2_utils::make_cv_mat(map);
     cv::Mat filtering_img, convert_img;
     // 二値化
     cv::threshold(img, img, 50, 255, cv::THRESH_BINARY); // unknown 0
@@ -101,7 +99,7 @@ private:
     {
       for (size_t x = 0; x < cost_map.info.width; x++)
       {
-        float val = transform_range<float>(max - convert_img.at<float>(y, x), min, max, 0.0f, 1.0f);
+        float val = common_utils::transform_range<float>(max - convert_img.at<float>(y, x), min, max, 0.0f, 1.0f);
         float pixel = static_cast<float>(CostMap::WALL_VALUE) *
                       (std::exp(val + static_cast<float>(ALPHA)) + static_cast<float>(BETA));
         if (pixel >= (float)CostMap::WALL_VALUE)
@@ -118,3 +116,7 @@ private:
     return cost_map;
   }
 };
+
+} // namespace mpc_navigation
+#include <rclcpp_components/register_node_macro.hpp>
+RCLCPP_COMPONENTS_REGISTER_NODE(mpc_navigation::CostMap)

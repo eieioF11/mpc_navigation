@@ -1,32 +1,55 @@
 cmake_minimum_required(VERSION 3.8)
 project(cost_map)
 
-find_package(extension_ament_node REQUIRED)
-find_package(PCL REQUIRED)
+add_compile_options(-O3)
+
+# Default to C99
+if(NOT CMAKE_C_STANDARD)
+  set(CMAKE_C_STANDARD 99)
+endif()
+
+# Default to C++17
+if(NOT CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
+endif()
+
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+# find dependencies
+find_package(ament_cmake_auto REQUIRED)
 find_package(OpenMP)
 if (OPENMP_FOUND)
     set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${OpenMP_C_FLAGS}")
     set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
 endif()
-extension_ament_init()
+ament_auto_find_build_dependencies()
 
-add_compile_options(-O3)
+# create component
+ament_auto_add_library(${PROJECT_NAME}_component SHARED
+  src/main.cpp
+)
+target_include_directories(${PROJECT_NAME}_component PRIVATE include)
 
-extension_ament_create_node(${PROJECT_NAME}_component
-  NODE_NAME ${PROJECT_NAME}
-  NODE_PLUGIN "CostMap"
+rclcpp_components_register_node(${PROJECT_NAME}_component
+  PLUGIN      "mpc_navigation::CostMap"
+  EXECUTABLE  ${PROJECT_NAME}
 )
 target_link_libraries(${PROJECT_NAME}_component
   tbb
 )
 
-target_include_directories(${PROJECT_NAME}_component PRIVATE ${PCL_INCLUDE_DIRS})
-target_link_libraries(${PROJECT_NAME}_component ${PCL_LIBRARIES})
-target_compile_definitions(${PROJECT_NAME}_component PRIVATE ${PCL_DEFINITIONS})
-
+# install config
 install(
-  DIRECTORY  config
+  DIRECTORY config
   DESTINATION share/${PROJECT_NAME}/
 )
 
-extension_ament_final()
+# build testing
+if(BUILD_TESTING)
+  find_package(ament_lint_auto REQUIRED)
+  ament_lint_auto_find_test_dependencies()
+endif()
+
+ament_auto_package()

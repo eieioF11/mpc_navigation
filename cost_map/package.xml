@@ -7,7 +7,7 @@
   <maintainer email="eieioeiji0501@gmail.com">f11</maintainer>
   <license>TODO: License declaration</license>
 
-  <buildtool_depend>extension_ament_node</buildtool_depend>
+  <buildtool_depend>ament_cmake_auto</buildtool_depend>
 
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>
@@ -18,13 +18,11 @@
   <depend>tf2_geometry_msgs</depend>
 
   <depend>tbb</depend>
-  <depend>pcl_conversions</depend>
-  <depend>libpcl-all-dev</depend>
 
   <depend>cv_bridge</depend>
   <depend>OpenCV</depend>
 
-  <depend>common_lib</depend>
+  <depend>common_utils</depend>
   <depend>extension_node</depend>
 
   <test_depend>ament_lint_auto</test_depend>
