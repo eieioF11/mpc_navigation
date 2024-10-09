@@ -34,12 +34,12 @@ def generate_launch_description():
             respawn=True,
         ),
         Node(
-            package='lrf_to_grid',
-            executable='lrf_to_grid',
+            package='control',
+            executable='control',
             namespace='',
             # output="screen",
-            arguments=['--ros-args', '--log-level', 'WARN'],
-            parameters=[os.path.join(pkg_dir, "config", "lrf_to_grid_param.yaml")],
+            # arguments=['--ros-args', '--log-level', 'WARN'],
+            parameters=[os.path.join(get_package_share_directory('control'), "config", "control_param.yaml")],
             respawn=True,
         ),
     ]

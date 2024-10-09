@@ -13,6 +13,8 @@ find_package(ament_cmake_auto REQUIRED)
 ament_auto_find_build_dependencies()
 
 set(msg_files
+  "msg/ControlCommand.msg"
+  "msg/ControlParams.msg"
   "msg/TwistMultiArray.msg"
 )
 rosidl_generate_interfaces(${PROJECT_NAME}
