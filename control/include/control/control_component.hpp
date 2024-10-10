@@ -66,7 +66,8 @@ namespace mpc_navigation {
       std::vector<double> min_vel = param<std::vector<double>>("control.min_vel", std::vector<double>{-0.3, 0.0, -1.0});
       std::vector<double> max_vel = param<std::vector<double>>("control.max_vel", std::vector<double>{0.3, 0.0, 1.0});
       // publisher
-      // init_data_logger({"vx", "vy", "w", "u_vx", "u_vy", "u_w", "x_t", "y_t", "theta_t", "x_tar", "y_tar", "theta_tar"});
+      log_.init_data_logger({"vx", "vy", "w", "u_vx", "u_vy", "u_w", "target_dist", "target_diff_angle","vel","angular"});
+      set_time_sync("/mpc_nav/control_clock", rclcpp::QoS(10).reliable());
       cmd_vel_pub_      = create_publisher<geometry_msgs::msg::Twist>(CMD_VEL_TOPIC, rclcpp::QoS(10));
       control_time_pub_ = create_publisher<std_msgs::msg::Float32>("control/control_time", rclcpp::QoS(10));
       // subscriber
@@ -98,13 +99,16 @@ namespace mpc_navigation {
           x_t(3)         = transform.translation.x;
           x_t(4)         = transform.translation.y;
           x_t(5)         = tf2::getYaw(transform.rotation);
+          log_.set("vx", x_t(0));
+          log_.set("vy", x_t(1));
+          log_.set("w", x_t(2));
         }
         x_tar(3)  = command_.value()->control_params.target_pose.position.x;
         x_tar(4)  = command_.value()->control_params.target_pose.position.y;
         x_tar(5)  = tf2::getYaw(command_.value()->control_params.target_pose.orientation);
         double dt = command_.value()->control_params.dt;
         // control
-        double control_time = (this->get_clock()->now() - command_.value()->header.stamp).seconds();
+        double control_time = (this->get_now() - command_.value()->header.stamp).seconds();
         control_time_pub_->publish(ros2_utils::make_float32(control_time));
         if (control_time < 0) control_time = 0;
         size_t n0     = std::round(control_time / dt);
@@ -120,6 +124,9 @@ namespace mpc_navigation {
           std::cout << "v1:" << v1.transpose() << std::endl;
           double t = (control_time - dt * n0);
           u_t      = v0 + ((v1 - v0) / dt) * t; // 線形補間
+          log_.set("u_vx", u_t(0));
+          log_.set("u_vy", u_t(1));
+          log_.set("u_w", u_t(2));
           std::cout << "t:" << t << std::endl;
           std::cout << "u_t:" << u_t.transpose() << std::endl;
           std::cout << "diff_x:" << (x_tar - x_t).tail(3).head(2).transpose() << std::endl;
@@ -127,6 +134,10 @@ namespace mpc_navigation {
           double target_diff_angle = x_tar.tail(1).norm() - x_t.tail(1).norm();
           double vel               = std::hypot(x_t(0), x_t(1));
           double angular           = std::abs(x_t(2));
+          log_.set("target_dist", target_dist);
+          log_.set("target_diff_angle", target_diff_angle);
+          log_.set("vel", vel);
+          log_.set("angular", angular);
           std::cout << "target_dist:" << target_dist << " target_diff_angle:" << target_diff_angle << std::endl;
           // ゴール判定
           if (target_dist < GOAL_POS_RANGE) {
@@ -140,6 +151,7 @@ namespace mpc_navigation {
             }
           }
           cmd_vel_pub_->publish(make_twist(u_t));
+          log_.publish();
         }
       });
       end_srv_ = this->create_client<std_srvs::srv::Trigger>("/planner/end");
