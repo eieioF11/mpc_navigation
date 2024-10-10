@@ -131,7 +131,7 @@ namespace mpc_navigation {
           std::cout << "u_t:" << u_t.transpose() << std::endl;
           std::cout << "diff_x:" << (x_tar - x_t).tail(3).head(2).transpose() << std::endl;
           double target_dist       = (x_tar - x_t).tail(3).head(2).norm();
-          double target_diff_angle = x_tar.tail(1).norm() - x_t.tail(1).norm();
+          double target_diff_angle = std::abs(x_tar.tail(1).norm() - x_t.tail(1).norm());
           double vel               = std::hypot(x_t(0), x_t(1));
           double angular           = std::abs(x_t(2));
           log_.set("target_dist", target_dist);

@@ -80,18 +80,17 @@ namespace MPPI {
       stage_cost += u_t.transpose() * param_.R * u_t;
       if (map_) {
         Eigen::Vector2d gpos = map_->get_grid_pos(x_t(3), x_t(4));
-        // std::cout << "xt:"<< x_t(3) << " yt:"<< x_t(4) << std::endl;
-        // std::cout << "vx:"<< vx << " vy:"<< vy << std::endl;
-        double cost = static_cast<double>(map_->at(gpos)) / static_cast<double>(ext::GridMap::WALL_VALUE);
-        if (cost <= param_.min_cost_map_value)
-          cost = 0.0;
-        else if (cost >= param_.max_cost_map_value)
-          cost = 1.0;
-        // std::cout << "map cost:" << cost << std::endl;
-        if (param_.use_cost_map)
-          stage_cost += param_.obstacle_cost * cost;
-        else if (map_->is_wall(gpos))
-          stage_cost += param_.obstacle_cost;
+        if (map_->is_contain(gpos)) {
+          double cost = static_cast<double>(map_->at(gpos)) / static_cast<double>(ext::GridMap::WALL_VALUE);
+          if (cost <= param_.min_cost_map_value)
+            cost = 0.0;
+          else if (cost >= param_.max_cost_map_value)
+            cost = 1.0;
+          if (param_.use_cost_map)
+            stage_cost += param_.obstacle_cost * cost;
+          else if (map_->is_wall(gpos))
+            stage_cost += param_.obstacle_cost;
+        }
       }
       return stage_cost;
     }
@@ -102,16 +101,17 @@ namespace MPPI {
       terminal_cost += diff_x.transpose() * param_.Q_T * diff_x;
       if (map_) {
         Eigen::Vector2d gpos = map_->get_grid_pos(x_t(3), x_t(4));
-        double cost          = static_cast<double>(map_->at(gpos)) / static_cast<double>(ext::GridMap::WALL_VALUE);
-        if (cost <= param_.min_cost_map_value)
-          cost = 0.0;
-        else if (cost >= param_.max_cost_map_value)
-          cost = 1.0;
-        // std::cout << "map cost:" << cost << std::endl;
-        if (param_.use_cost_map)
-          terminal_cost += param_.obstacle_cost * cost;
-        else if (map_->is_wall(gpos))
-          terminal_cost += param_.obstacle_cost;
+        if (map_->is_contain(gpos)) {
+          double cost = static_cast<double>(map_->at(gpos)) / static_cast<double>(ext::GridMap::WALL_VALUE);
+          if (cost <= param_.min_cost_map_value)
+            cost = 0.0;
+          else if (cost >= param_.max_cost_map_value)
+            cost = 1.0;
+          if (param_.use_cost_map)
+            terminal_cost += param_.obstacle_cost * cost;
+          else if (map_->is_wall(gpos))
+            terminal_cost += param_.obstacle_cost;
+        }
       }
       return terminal_cost;
     }
@@ -235,9 +235,7 @@ namespace MPPI {
       double dist            = diff_T.norm();
       if (dist < param_.terminal_distance) {
         log_info("terminal mode");
-      }
-      else
-      {
+      } else {
         if (!param_.holonomic) x_tar(5) = std::atan2(diff_T(1), diff_T(0)); // 終端まではゴール方向を向くようにする
       }
       log_info("target angle:%f", x_tar(5));
@@ -304,5 +302,11 @@ namespace MPPI {
      * @return std::vector<std::vector<state_t>> サンプル経路
      */
     std::vector<std::vector<state_t>> get_sample_path() { return sample_path_; }
+    /**
+     * @brief コストの取得
+     *
+     * @return std::vector<double> コスト
+     */
+    std::vector<double> get_cost() { return cost_; }
   };
 } // namespace MPPI

@@ -42,6 +42,24 @@ def generate_launch_description():
             parameters=[os.path.join(get_package_share_directory('control'), "config", "control_param.yaml")],
             respawn=True,
         ),
+        Node(
+            package='pointcloud_to_grid',
+            executable='pointcloud_to_grid',
+            namespace='',
+            # output="screen",
+            arguments=['--ros-args', '--log-level', 'WARN'],
+            parameters=[os.path.join(get_package_share_directory('pointcloud_to_grid'), "config", "pointcloud_to_grid_param.yaml")],
+            respawn=True,
+        ),
+        Node(
+            package='cost_map',
+            executable='cost_map',
+            namespace='',
+            # output="screen",
+            # arguments=['--ros-args', '--log-level', 'WARN'],
+            parameters=[os.path.join(get_package_share_directory('cost_map'), "config", "cost_map_param.yaml")],
+            respawn=True,
+        ),
     ]
 
     return LaunchDescription(list)

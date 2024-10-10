@@ -5,7 +5,7 @@ mppi_path_planning_node:
         map: "map"
         base_link: "base_link"
       topic_name:
-        map: "/lrf/storage_map"
+        map: "/mpc_nav/cost_map"
         target: "/goal_pose"
         odom: "/odom"
       planning_period: 0.25
@@ -19,13 +19,15 @@ mppi_path_planning_node:
         dt: 0.25 # [s]
         lambda: 1.0 # temperature parameter
         alpha: 0.85
-        sigma: [0.1, 0.0001, 0.25]
+        sigma: [0.05, 0.0001, 0.05]
         weight:
           state: [0.0, 0.0, 0.0, 800.0, 800.0, 500.0]
           terminal: [1000.0, 1000.0, 1000.0, 1200.0, 1200.0, 900.0]
           control: [12.0, 0.0, 5.0]
-        obstacle_cost: 2000.0
+        obstacle_cost: 10000.0
         window_size: 20.0 # 70.0
         terminal_distance: 0.5
+      max_cost_map_value: 0.8
+      min_cost_map_value: 0.5
       xy_vel_time_constant: 0.0
       theta_vel_time_constant: 0.0

@@ -180,6 +180,7 @@ namespace mpc_navigation {
         const std::vector<MPPI::vec3_t>& u                       = mppi_->solve(x_t_, x_tar_.value());
         const std::vector<MPPI::vec6_t>& opt_path                = mppi_->get_opt_path();
         const std::vector<std::vector<MPPI::vec6_t>> sample_path = mppi_->get_sample_path();
+        const std::vector<double>& cost                          = mppi_->get_cost();
         mpc_msgs::msg::ControlCommand cmd;
         cmd.header                      = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
         control_params_.header          = cmd.header;
@@ -197,7 +198,7 @@ namespace mpc_navigation {
         nav_msgs::msg::Path opti_path_msg = make_nav_path(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), opt_path);
         opti_path_pub_->publish(opti_path_msg);
         visualization_msgs::msg::MarkerArray samples_marker =
-            make_samples_marker(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), sample_path);
+            make_samples_marker(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), sample_path, cost);
         sample_path_marker_pub_->publish(samples_marker);
         // log設定
         log_.publish();
@@ -329,7 +330,9 @@ namespace mpc_navigation {
     }
 
     visualization_msgs::msg::MarkerArray make_samples_marker(const std_msgs::msg::Header& header,
-                                                             const std::vector<std::vector<MPPI::vec6_t>>& sample_path) {
+                                                             const std::vector<std::vector<MPPI::vec6_t>>& sample_path,const std::vector<double>& cost) {
+      double max_cost = *std::max_element(cost.begin(), cost.end());
+      double min_cost = *std::min_element(cost.begin(), cost.end());
       visualization_msgs::msg::MarkerArray markers;
       size_t sample_num = sample_path.size();
       for (int i = 0; i < (int)sample_num; i++) {
@@ -342,9 +345,10 @@ namespace mpc_navigation {
         marker.pose.orientation.w = 1.0;
         marker.scale.x            = 0.01;
         marker.color.a            = 0.3;
-        marker.color.r            = 0.5;
         marker.color.g            = 0.5;
-        marker.color.b            = 0.5;
+        double s = common_utils::transform_range<double>(cost[i], min_cost, max_cost, 0.0, 1.0);
+        marker.color.r            = 1.0 - s;
+        marker.color.b            = s;
         size_t path_num           = sample_path[i].size();
         // std::cout << path_num << std::endl;
         for (int j = 0; j < (int)path_num; j++) {
