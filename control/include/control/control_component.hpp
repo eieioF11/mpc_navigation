@@ -25,6 +25,7 @@
 #include <sensor_msgs/point_cloud_conversion.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_srvs/srv/set_bool.hpp>
+#include <std_srvs/srv/trigger.hpp>
 // mpc_msgs
 #include <mpc_msgs/msg/control_command.hpp>
 #include <mpc_msgs/msg/control_params.hpp>
@@ -66,7 +67,7 @@ namespace mpc_navigation {
       std::vector<double> max_vel = param<std::vector<double>>("control.max_vel", std::vector<double>{0.3, 0.0, 1.0});
       // publisher
       // init_data_logger({"vx", "vy", "w", "u_vx", "u_vy", "u_w", "x_t", "y_t", "theta_t", "x_tar", "y_tar", "theta_tar"});
-      cmd_vel_pub_        = create_publisher<geometry_msgs::msg::Twist>(CMD_VEL_TOPIC, rclcpp::QoS(10));
+      cmd_vel_pub_      = create_publisher<geometry_msgs::msg::Twist>(CMD_VEL_TOPIC, rclcpp::QoS(10));
       control_time_pub_ = create_publisher<std_msgs::msg::Float32>("control/control_time", rclcpp::QoS(10));
       // subscriber
       odom_sub_    = create_subscription<nav_msgs::msg::Odometry>(ODOM_TOPIC, rclcpp::QoS(10),
@@ -74,9 +75,9 @@ namespace mpc_navigation {
       command_sub_ = create_subscription<mpc_msgs::msg::ControlCommand>("/mpc_nav/control_command", rclcpp::QoS(10).reliable(),
                                                                         [&](mpc_msgs::msg::ControlCommand::SharedPtr msg) { command_ = msg; });
       // timer
-      timer_ = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
+      timer_   = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
         if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0),
-                                     tf2::durationFromSec(1.0))) { // 変換無いよ
+                                       tf2::durationFromSec(1.0))) { // 変換無いよ
           RCLCPP_WARN(get_logger(), "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
           return;
         }
@@ -98,10 +99,10 @@ namespace mpc_navigation {
           x_t(4)         = transform.translation.y;
           x_t(5)         = tf2::getYaw(transform.rotation);
         }
-        x_tar(3)            = command_.value()->control_params.target_pose.position.x;
-        x_tar(4)            = command_.value()->control_params.target_pose.position.y;
-        x_tar(5)            = tf2::getYaw(command_.value()->control_params.target_pose.orientation);
-        double dt           = command_.value()->control_params.dt;
+        x_tar(3)  = command_.value()->control_params.target_pose.position.x;
+        x_tar(4)  = command_.value()->control_params.target_pose.position.y;
+        x_tar(5)  = tf2::getYaw(command_.value()->control_params.target_pose.orientation);
+        double dt = command_.value()->control_params.dt;
         // control
         double control_time = (this->get_clock()->now() - command_.value()->header.stamp).seconds();
         control_time_pub_->publish(ros2_utils::make_float32(control_time));
@@ -133,6 +134,7 @@ namespace mpc_navigation {
               if (common_utils::approx_zero(vel, GOAL_MIN_VEL_RANGE) && common_utils::approx_zero(angular, GOAL_MIN_ANGULAR_RANGE)) {
                 RCLCPP_INFO(get_logger(), "goal !");
                 command_ = std::nullopt;
+                end();
                 cmd_vel_pub_->publish(ros2_utils::stop());
               }
             }
@@ -140,6 +142,18 @@ namespace mpc_navigation {
           cmd_vel_pub_->publish(make_twist(u_t));
         }
       });
+      end_srv_ = this->create_client<std_srvs::srv::Trigger>("/planner/end");
+      while (!end_srv_->wait_for_service(1s)) {
+        if (!rclcpp::ok()) {
+          RCLCPP_ERROR(this->get_logger(), "Client interrupted while waiting for service");
+          return;
+        }
+        RCLCPP_INFO(this->get_logger(), "waiting for service...");
+      }
+    }
+
+    ~Control() {
+      cmd_vel_pub_->publish(ros2_utils::stop());
     }
 
   private:
@@ -164,11 +178,19 @@ namespace mpc_navigation {
     // publisher
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr control_time_pub_;
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
+    // client
+    rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr end_srv_;
     // vel
     geometry_msgs::msg::Twist odom_vel_;
     // command
     std::optional<mpc_msgs::msg::ControlCommand::SharedPtr> command_;
     // function
+    void end() {
+      auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
+      auto result  = end_srv_->async_send_request(request, [&](rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture future) {
+        RCLCPP_INFO(this->get_logger(), "%s", future.get()->message.c_str());
+      });
+    }
     geometry_msgs::msg::Twist make_twist(const vec3_t& v) {
       geometry_msgs::msg::Twist twist;
       twist.linear.x  = v(0);

@@ -25,6 +25,7 @@
 #include <sensor_msgs/point_cloud_conversion.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_srvs/srv/set_bool.hpp>
+#include <std_srvs/srv/trigger.hpp>
 // mpc_msgs
 #include <mpc_msgs/msg/control_command.hpp>
 #include <mpc_msgs/msg/control_params.hpp>
@@ -34,6 +35,8 @@
 // common_utils
 #define USE_ROS2
 #include "common_utils/common_utils.hpp"
+#define USE_ROS2_OCCUPANCY_GRID
+#include "common_utils/ext/grid_map.hpp"
 
 #include "mppi/mppi.hpp"
 
@@ -54,9 +57,9 @@ namespace mpc_navigation {
       MAP_FRAME   = param<std::string>("mppi_path_planning.tf_frame.map_frame", "map");
       ROBOT_FRAME = param<std::string>("mppi_path_planning.tf_frame.robot_frame", "base_link");
       // topic name
-      std::string MAP_TOPIC     = param<std::string>("mppi_path_planning.topic_name.map", "/lrf/storage_map");
-      std::string TARGET_TOPIC  = param<std::string>("mppi_path_planning.topic_name.target", "/goal_pose");
-      std::string ODOM_TOPIC    = param<std::string>("mppi_path_planning.topic_name.odom", "/odom");
+      std::string MAP_TOPIC    = param<std::string>("mppi_path_planning.topic_name.map", "/lrf/storage_map");
+      std::string TARGET_TOPIC = param<std::string>("mppi_path_planning.topic_name.target", "/goal_pose");
+      std::string ODOM_TOPIC   = param<std::string>("mppi_path_planning.topic_name.odom", "/odom");
       // param
       PLANNING_PERIOD = param<double>("mppi_path_planning.planning_period", 0.1);
       // mppi
@@ -67,35 +70,31 @@ namespace mpc_navigation {
       mppi_param.dt                 = param<double>("mppi_path_planning.mppi.dt", 0.01);
       mppi_param.lambda             = param<double>("mppi_path_planning.mppi.lambda", 1.0);
       mppi_param.alpha              = param<double>("mppi_path_planning.mppi.alpha", 0.2);
-      std::vector<double> sigma_vec = param<std::vector<double>>("mppi_path_planning.mppi.sigma", std::vector<double>{0.5, 0.0001, 2.5});
-      std::vector<double> state_weight =
-          param<std::vector<double>>("mppi_path_planning.mppi.weight.state", std::vector<double>{10.0, 0, 1.0, 800.0, 800.0, 0.0});
-      std::vector<double> control_weight = param<std::vector<double>>("mppi_path_planning.mppi.weight.control", std::vector<double>{2.0, 0.0, 5.0});
-      std::vector<double> terminal_weight =
-          param<std::vector<double>>("mppi_path_planning.mppi.weight.terminal", std::vector<double>{0.0, 0.0, 0.0, 1200.0, 1200.0, 1.0});
-      mppi_param.window_size      = param<double>("mppi_path_planning.mppi.window_size", 70.0);
-      mppi_param.obstacle_cost    = param<double>("mppi_path_planning.mppi.obstacle_cost", 2000.0);
-      std::vector<double> min_vel = param<std::vector<double>>("mppi_path_planning.min_vel", std::vector<double>{-0.3, 0.0, -1.0});
-      std::vector<double> max_vel = param<std::vector<double>>("mppi_path_planning.max_vel", std::vector<double>{0.3, 0.0, 1.0});
-      Eigen::Matrix<double, 3, 3> sigma;
-      sigma << sigma_vec[0], 0.0, 0.0, 0.0, sigma_vec[1], 0.0, 0.0, 0.0, sigma_vec[2];
-      Eigen::Matrix<double, 6, 6> Q;
-      Q << state_weight[0], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, state_weight[1], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, state_weight[2], 0.0, 0.0, 0.0, 0.0, 0.0,
-          0.0, state_weight[3], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, state_weight[4], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, state_weight[5];
-      Eigen::Matrix<double, 6, 6> Q_T;
-      Q_T << terminal_weight[0], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, terminal_weight[1], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, terminal_weight[2], 0.0, 0.0, 0.0,
-          0.0, 0.0, 0.0, terminal_weight[3], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, terminal_weight[4], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, terminal_weight[5];
-      Eigen::Matrix<double, 3, 3> R;
-      R << control_weight[0], 0.0, 0.0, 0.0, control_weight[1], 0.0, 0.0, 0.0, control_weight[2];
-      mppi_param.sigma               = sigma;
-      mppi_param.Q                   = Q;
-      mppi_param.R                   = R;
-      mppi_param.Q_T                 = Q_T;
+      Eigen::VectorXd sigma_vec = common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.sigma", std::vector<double>{0.5, 0.0001, 2.5}));
+      Eigen::VectorXd state_weight_vec = common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.weight.state", std::vector<double>{10.0, 0, 1.0, 800.0, 800.0, 0.0}));
+      Eigen::VectorXd control_weight_vec = common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.weight.control", std::vector<double>{2.0, 0.0, 5.0}));
+      Eigen::VectorXd terminal_weight_vec = common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.weight.terminal", std::vector<double>{0.0, 0.0, 0.0, 1200.0, 1200.0, 1.0}));
+      mppi_param.sigma               = sigma_vec.array().matrix().asDiagonal();
+      mppi_param.Q                   = state_weight_vec.array().matrix().asDiagonal();
+      mppi_param.R                   = control_weight_vec.array().matrix().asDiagonal();
+      mppi_param.Q_T                 = terminal_weight_vec.array().matrix().asDiagonal();
+      std::cout << "sigma:\n" << mppi_param.sigma << std::endl;
+      std::cout << "Q:\n" << mppi_param.Q << std::endl;
+      std::cout << "R:\n" << mppi_param.R << std::endl;
+      std::cout << "Q_T:\n" << mppi_param.Q_T << std::endl;
+      mppi_param.window_size       = param<double>("mppi_path_planning.mppi.window_size", 70.0);
+      mppi_param.obstacle_cost     = param<double>("mppi_path_planning.mppi.obstacle_cost", 2000.0);
+      mppi_param.terminal_distance = param<double>("mppi_path_planning.mppi.terminal_distance", 0.1);
+      std::vector<double> min_vel  = param<std::vector<double>>("mppi_path_planning.min_vel", std::vector<double>{-0.3, 0.0, -1.0});
+      std::vector<double> max_vel  = param<std::vector<double>>("mppi_path_planning.max_vel", std::vector<double>{0.3, 0.0, 1.0});
       mppi_param.use_cost_map        = param<bool>("mppi_path_planning.cost_map", true);
       mppi_param.max_cost_map_value  = param<double>("mppi_path_planning.max_cost_map_value", 0.7);
       mppi_param.min_cost_map_value  = param<double>("mppi_path_planning.min_cost_map_value", 0.5);
       double xy_vel_time_constant    = param<double>("mppi_path_planning.xy_vel_time_constant", 0.0);
       double theta_vel_time_constant = param<double>("mppi_path_planning.theta_vel_time_constant", 0.0);
+      HOLONOMIC                      = param<bool>("mppi_path_planning.holonomic", false);
+      mppi_param.holonomic           = HOLONOMIC;
+      control_params_.holonomic      = HOLONOMIC;
       lpf_xy_gain_                   = mppi_param.dt / (mppi_param.dt + xy_vel_time_constant);
       lpf_theta_gain_                = mppi_param.dt / (mppi_param.dt + theta_vel_time_constant);
       mppi_                          = std::make_shared<MPPI::MPPIPathPlanner>(
@@ -103,19 +102,16 @@ namespace mpc_navigation {
       mppi_->set_velocity_limit({min_vel[0], min_vel[1], min_vel[2]}, {max_vel[0], max_vel[1], max_vel[2]});
       control_params_.control_enabled = false;
       control_params_.dt              = mppi_param.dt;
-      HOLONOMIC                       = param<bool>("mppi_path_planning.holonomic", false);
-      control_params_.holonomic       = HOLONOMIC;
       // publisher
       init_data_logger({"vx", "vy", "w", "u_vx", "u_vy", "u_w", "x_t", "y_t", "theta_t", "x_tar", "y_tar", "theta_tar"});
-      // cmd_vel_pub_ =
-      //     create_publisher<geometry_msgs::msg::Twist>(CMD_VEL_TOPIC, rclcpp::QoS(10));
       command_pub_            = create_publisher<mpc_msgs::msg::ControlCommand>("/mpc_nav/control_command", rclcpp::QoS(10).reliable());
       opti_path_pub_          = create_publisher<nav_msgs::msg::Path>("mppi/opti_path", rclcpp::QoS(10).reliable());
       sample_path_marker_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("mppi/sample_path", rclcpp::QoS(10));
       mppi_calc_time_pub_     = create_publisher<std_msgs::msg::Float32>("mppi/calc_time", rclcpp::QoS(10));
       // subscriber
       map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
-          MAP_TOPIC, rclcpp::QoS(10).reliable(), [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { mppi_->set_map(make_map(*msg)); });
+          MAP_TOPIC, rclcpp::QoS(10).reliable(),
+          [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { mppi_->set_map(ros2_utils::make_gridmap(*msg)); });
       odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(ODOM_TOPIC, rclcpp::QoS(10),
                                                                [&](nav_msgs::msg::Odometry::SharedPtr msg) { odom_vel_ = msg->twist.twist; });
       goal_sub_ =
@@ -138,6 +134,14 @@ namespace mpc_navigation {
               stop_cmd();
               RCLCPP_INFO(get_logger(), "planner reset!");
             }
+          });
+      end_srv_ = create_service<std_srvs::srv::Trigger>(
+          "/planner/end", [&](const std_srvs::srv::Trigger::Request::SharedPtr req, const std_srvs::srv::Trigger::Response::SharedPtr res) {
+            res->success = true;
+            res->message = "planner stop!";
+            x_tar_       = std::nullopt;
+            stop_cmd();
+            RCLCPP_INFO(get_logger(), "planner end!");
           });
       // timer
       timer_ = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
@@ -166,14 +170,13 @@ namespace mpc_navigation {
           log_.set("theta_t", x_t_(5));
         }
         if (!x_tar_) {
-          stop_cmd();
           return;
         }
         std::cout << "MAX threads NUM:" << THREAD_NUM << std::endl;
         std::cout << "x_t:" << x_t_.transpose() << std::endl;
         std::cout << "x_tar:" << x_tar_.value().transpose() << std::endl;
         // mppi計算
-        const std::vector<MPPI::vec3_t>& u                       = mppi_->path_planning(x_t_, x_tar_.value());
+        const std::vector<MPPI::vec3_t>& u                       = mppi_->solve(x_t_, x_tar_.value());
         const std::vector<MPPI::vec6_t>& opt_path                = mppi_->get_opt_path();
         const std::vector<std::vector<MPPI::vec6_t>> sample_path = mppi_->get_sample_path();
         mpc_msgs::msg::ControlCommand cmd;
@@ -198,7 +201,10 @@ namespace mpc_navigation {
         // log設定
         log_.publish();
       });
+      stop_cmd();
     }
+
+    ~MPPIPathPlanning() { stop_cmd(); }
 
   private:
     int THREAD_NUM;
@@ -226,6 +232,7 @@ namespace mpc_navigation {
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr sample_path_marker_pub_;
     // service
     rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr reset_srv_;
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr end_srv_;
     // vel
     geometry_msgs::msg::Twist odom_vel_;
     // mppi
@@ -278,10 +285,11 @@ namespace mpc_navigation {
     // utility
     void stop_cmd() {
       mpc_msgs::msg::ControlCommand cmd;
-      cmd.header          = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
+      cmd.header                         = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
       cmd.control_params.control_enabled = false;
       command_pub_->publish(cmd);
     }
+
     MPPI::vec6_t pose_to_vec6_t(const geometry_msgs::msg::Pose& pose, double vx = 0.0, double vy = 0.0, double w = 0.0) {
       MPPI::vec6_t v;
       v(0) = vx;
@@ -291,16 +299,6 @@ namespace mpc_navigation {
       v(4) = pose.position.y;
       v(5) = tf2::getYaw(pose.orientation);
       return v;
-    }
-    MPPI::GridMap make_map(const nav_msgs::msg::OccupancyGrid& gmap_msg) {
-      MPPI::GridMap gmap;
-      gmap.info.height     = gmap_msg.info.height;
-      gmap.info.width      = gmap_msg.info.width;
-      gmap.info.resolution = gmap_msg.info.resolution;
-      gmap.info.origin_x   = gmap_msg.info.origin.position.x;
-      gmap.info.origin_y   = gmap_msg.info.origin.position.y;
-      gmap.data            = gmap_msg.data;
-      return gmap;
     }
 
     mpc_msgs::msg::TwistMultiArray make_twist_multi_array(const std_msgs::msg::Header& header, const std::vector<MPPI::vec3_t>& u) {
@@ -327,14 +325,6 @@ namespace mpc_navigation {
       }
       ppath.poses = poses;
       return ppath;
-    }
-
-    geometry_msgs::msg::Twist make_twist(const MPPI::vec3_t& v) {
-      geometry_msgs::msg::Twist twist;
-      twist.linear.x  = v(0);
-      twist.linear.y  = v(1);
-      twist.angular.z = v(2);
-      return twist;
     }
 
     visualization_msgs::msg::MarkerArray make_samples_marker(const std_msgs::msg::Header& header,
@@ -366,16 +356,6 @@ namespace mpc_navigation {
         markers.markers.push_back(marker);
       }
       return markers;
-    }
-    geometry_msgs::msg::Twist stop() {
-      geometry_msgs::msg::Twist twist;
-      twist.linear.x  = 0.0;
-      twist.linear.y  = 0.0;
-      twist.linear.z  = 0.0;
-      twist.angular.x = 0.0;
-      twist.angular.y = 0.0;
-      twist.angular.z = 0.0;
-      return twist;
     }
   };
 } // namespace mpc_navigation

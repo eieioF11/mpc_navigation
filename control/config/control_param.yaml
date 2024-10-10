@@ -6,7 +6,7 @@ control_node:
         base_link: "base_link"
       topic_name:
         odom: "/odom"
-        cmd_vel: "/auto/cmd_vel"
+        cmd_vel: "/cmd_vel"
       control_period: 0.01
       min_vel: [-0.3, 0.0, -1.0]
       max_vel: [0.3, 0.0, 1.0]

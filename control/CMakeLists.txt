@@ -34,7 +34,7 @@ ament_auto_add_library(${PROJECT_NAME}_component SHARED
 target_include_directories(${PROJECT_NAME}_component PRIVATE include)
 
 rclcpp_components_register_node(${PROJECT_NAME}_component
-  PLUGIN      "mpc_navigation::MPPIPathPlanning"
+  PLUGIN      "mpc_navigation::Control"
   EXECUTABLE  ${PROJECT_NAME}
 )
 target_link_libraries(${PROJECT_NAME}_component

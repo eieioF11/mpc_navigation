@@ -30,7 +30,9 @@ namespace MPPI {
     Eigen::Matrix<double, 6, 6> Q_T; // 終端コスト
     double obstacle_cost;
     bool use_cost_map;
+    bool holonomic;
     double max_cost_map_value;
     double min_cost_map_value;
+    double terminal_distance;
   };
 } // namespace MPPI
