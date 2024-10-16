@@ -108,7 +108,7 @@ namespace mpc_navigation {
       command_pub_            = create_publisher<mpc_msgs::msg::ControlCommand>("/mpc_nav/control_command", rclcpp::QoS(10).reliable());
       opti_path_pub_          = create_publisher<nav_msgs::msg::Path>("mppi/opti_path", rclcpp::QoS(10).reliable());
       sample_path_marker_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("mppi/sample_path", rclcpp::QoS(10));
-      mppi_calc_time_pub_     = create_publisher<std_msgs::msg::Float32>("mppi/calc_time", rclcpp::QoS(10));
+      solve_time_pub_     = create_publisher<std_msgs::msg::Float32>("/mpc_nav/solve_time", rclcpp::QoS(10));
       // subscriber
       map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
           MAP_TOPIC, rclcpp::QoS(10).reliable(),
@@ -194,7 +194,7 @@ namespace mpc_navigation {
         log_.set("u_vx", v_t(0));
         log_.set("u_vy", v_t(1));
         log_.set("u_w", v_t(2));
-        mppi_calc_time_pub_->publish(ros2_utils::make_float32(mppi_->get_calc_time()));
+        solve_time_pub_->publish(ros2_utils::make_float32(mppi_->get_solve_time()));
         nav_msgs::msg::Path opti_path_msg = make_nav_path(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), opt_path);
         opti_path_pub_->publish(opti_path_msg);
         visualization_msgs::msg::MarkerArray samples_marker =
@@ -229,7 +229,7 @@ namespace mpc_navigation {
     // publisher
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr opti_path_pub_;
     rclcpp::Publisher<mpc_msgs::msg::ControlCommand>::SharedPtr command_pub_;
-    rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr mppi_calc_time_pub_;
+    rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr solve_time_pub_;
     // rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr sample_path_marker_pub_;
     // service

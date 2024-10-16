@@ -40,7 +40,7 @@ namespace MPPI {
 
     bool lambda_auto_tuning_;
 
-    double calc_time_;
+    double solve_time_;
 
     Eigen::Matrix<double, 3, 3> inv_sigma_;
     std::array<double, 3> VEL_MAX = {1.0, 1.0, 1.0};
@@ -221,10 +221,10 @@ namespace MPPI {
      */
     void set_map(const ext::GridMap& map) { map_ = std::make_shared<ext::GridMap>(map); }
     /**
-     * @brief MPPI計算
+     * @brief 最適化計算
      *
      * @param x_t 現在の状態
-     * @param x_tar ゴールの状態
+     * @param x_tar 目標地点の状態
      * @return std::vector<control_t> 制御入力
      */
     std::vector<control_t> solve(state_t x_t, state_t x_tar) {
@@ -280,8 +280,8 @@ namespace MPPI {
       size_t U_N = u_.size();
       std::copy(u_.begin() + 1, u_.end(), u_pre_.begin());
       u_pre_[U_N - 1] = u_[U_N - 1];
-      calc_time_      = omp_get_wtime() - ts;
-      log_info("calc time:%f[s]", calc_time_);
+      solve_time_      = omp_get_wtime() - ts;
+      log_info("solve time:%f[s]", solve_time_);
       return u_;
     }
     /**
@@ -289,7 +289,7 @@ namespace MPPI {
      *
      * @return double 計算時間
      */
-    double get_calc_time() { return calc_time_; }
+    double get_solve_time() { return solve_time_; }
     /**
      * @brief 最適経路の取得
      *
