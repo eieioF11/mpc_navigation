@@ -35,7 +35,6 @@ namespace MPC {
     // 重み
     Eigen::Matrix<double, 6, 1> state_weight;
     Eigen::Matrix<double, 6, 1> final_state_weight;
-    Eigen::Matrix<double, 6, 1> ref_state_weight;
     Eigen::Matrix<double, 3, 1> control_weight;
     Eigen::Matrix<double, 3, 1> diff_control_weight;
 

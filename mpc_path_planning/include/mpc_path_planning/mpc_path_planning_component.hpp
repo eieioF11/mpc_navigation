@@ -97,10 +97,6 @@ namespace mpc_navigation {
                                                                                                   std::vector<double>{10, 10, 6, 200, 200, 60}))
                                          .array()
                                          .matrix();
-      mpc_param.ref_state_weight = common_utils::set_vectorx<double>(
-                                       param<std::vector<double>>("mpc_path_planning.mpc.weight.ref_state", std::vector<double>{0, 0, 0, 0, 0, 0}))
-                                       .array()
-                                       .matrix();
       mpc_param.control_weight =
           common_utils::set_vectorx<double>(param<std::vector<double>>("mpc_path_planning.mpc.weight.control", std::vector<double>{3, 3, 2}))
               .array()
@@ -111,7 +107,6 @@ namespace mpc_navigation {
               .matrix();
       std::cout << "state_weight:" << mpc_param.state_weight.transpose() << std::endl;
       std::cout << "final_state_weight:" << mpc_param.final_state_weight.transpose() << std::endl;
-      std::cout << "ref_state_weight:" << mpc_param.ref_state_weight.transpose() << std::endl;
       std::cout << "control_weight:" << mpc_param.control_weight.transpose() << std::endl;
       std::cout << "diff_control_weight:" << mpc_param.diff_control_weight.transpose() << std::endl;
       std::string IPOPT_SB = param<std::string>("mpc_path_planning.mpc.ipopt.sb", "yes");

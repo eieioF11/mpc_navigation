@@ -68,7 +68,7 @@ namespace MPC {
     std::optional<casadi::DM> lam_g0_;
 
     // 重み
-    casadi::DM Q, Q_final, Q_ref, R, R_d;
+    casadi::DM Q, Q_final, R, R_d;
 
     state_t latest_gpl_pos_;
     state_t latest_target_pos_;
@@ -144,15 +144,12 @@ namespace MPC {
       DM R_d_vec     = DM::zeros(3);
       DM Q_vec       = DM::zeros(6);
       DM Q_final_vec = DM::zeros(6);
-      DM Q_ref_vec   = DM::zeros(6);
       std::copy(param_.control_weight.data(), param_.control_weight.data() + param_.control_weight.size(), R_vec.ptr());
       std::copy(param_.diff_control_weight.data(), param_.diff_control_weight.data() + param_.diff_control_weight.size(), R_d_vec.ptr());
       std::copy(param_.state_weight.data(), param_.state_weight.data() + param_.state_weight.size(), Q_vec.ptr());
       std::copy(param_.final_state_weight.data(), param_.final_state_weight.data() + param_.final_state_weight.size(), Q_final_vec.ptr());
-      std::copy(param_.ref_state_weight.data(), param_.ref_state_weight.data() + param_.ref_state_weight.size(), Q_ref_vec.ptr());
       Q       = DM::diag(Q_vec);
       Q_final = DM::diag(Q_final_vec);
-      Q_ref   = DM::diag(Q_ref_vec);
       R       = DM::diag(R_vec);
       R_d     = DM::diag(R_d_vec);
       log_info("set objective function");
@@ -169,9 +166,6 @@ namespace MPC {
         }
         // 制御量コスト
         obj += 0.5 * MX::mtimes(MX::mtimes(U(Sl(), i).T(), R), U(Sl(), i));
-        // 初期経路のエラーコスト
-        auto delta_x_ref = X(Sl(), i + 1) - X_ref_(Sl(), i + 1);
-        obj += 0.5 * MX::mtimes(MX::mtimes(delta_x_ref.T(), Q_ref), delta_x_ref);
       }
       // 最終状態量エラーのコスト
       auto delta_x_final = X(Sl(), param_.T) - X_target_;
@@ -311,9 +305,7 @@ namespace MPC {
           if (global_path_) {
             // グリッドパスプランニングによる初期値設定
             double glen      = (step_ * (start_index + t));
-            double next_glen = (step_ * (start_index + t + 1));
             if (glen > path_len_) glen = path_len_;
-            if (next_glen > path_len_) next_glen = path_len_;
             Eigen::Vector3d lerp_p = global_path_.value().lerp(glen);
             lerp_p(2)              = x_t(5);
             DM pos                 = set_value(Eigen::VectorXd(lerp_p));
@@ -326,22 +318,7 @@ namespace MPC {
               u_init(Sl(), t) = vel;
             }
             x_init_(Sl(), t + 1) = DM::vertcat({vel, pos});
-            if (!terminal) {
-              Eigen::Vector3d next_lerp_p = global_path_.value().lerp(next_glen);
-              Eigen::Vector2d f_diff_p    = (next_lerp_p - lerp_p).head(2);
-              Eigen::Vector2d b_diff_p    = (lerp_p - next_lerp_p).head(2);
-              if (!param_.holonomic && param_.forward_only)
-                pos(2) = std::atan2(f_diff_p.y(), f_diff_p.x());
-              else {
-                double f_diff_angle      = std::atan2(f_diff_p.y(), f_diff_p.x());
-                double b_diff_angle      = std::atan2(b_diff_p.y(), b_diff_p.x());
-                double f_curr_diff_angle = std::abs(common_utils::normalize_angle(f_diff_angle - x_t(5)));
-                double b_curr_diff_angle = std::abs(common_utils::normalize_angle(b_diff_angle - x_t(5)));
-                pos(2)                   = (f_curr_diff_angle < b_curr_diff_angle) ? f_diff_angle : b_diff_angle;
-              }
-              dm_X_ref(Sl(), t + 1) = DM::vertcat({vel, pos});
-            } else
-              dm_X_ref(Sl(), t + 1) = dm_X_target;
+            dm_X_ref(Sl(), t + 1) = DM::vertcat({vel, pos});
             init_path_.points[t]     = lerp_p;
             init_path_.points[t].z() = (double)pos(2);
           } else {
@@ -354,7 +331,6 @@ namespace MPC {
         }
         opti_.set_initial(U, u_init);
         opti_.set_initial(X, x_init_);
-        // 初期経路セット
         opti_.set_value(X_ref_, dm_X_ref);
         log_info("initial:%f[s]", omp_get_wtime() - t2);
       }

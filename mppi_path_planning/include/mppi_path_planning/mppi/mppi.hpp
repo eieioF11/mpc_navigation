@@ -44,7 +44,7 @@ namespace MPPI {
     Eigen::Matrix<double, 3, 3> inv_sigma_;
     std::array<double, 3> VEL_MAX = {1.0, 1.0, 1.0};
     std::array<double, 3> VEL_MIN = {-1.0, -1.0, -1.0};
-    std::vector<control_t> u_, u_pre_;
+    std::vector<control_t> u_, u_pre_, u_nominal_;
     std::vector<state_t> opt_path_;
     std::vector<std::vector<state_t>> sample_path_;
     std::vector<std::vector<vec3_t>> epsilon_;
@@ -197,6 +197,7 @@ namespace MPPI {
       for (auto& u : u_)
         u = vec3_t::Zero(DIM_U, 1);
       u_pre_ = u_;
+      u_nominal_ = u_;
       opt_path_.resize(param_.T);
       // inverse calculation
       inv_sigma_  = param_.sigma.inverse();
@@ -219,6 +220,14 @@ namespace MPPI {
      * @param map グリッドマップ
      */
     void set_map(const ext::GridMap& map) { map_ = std::make_shared<ext::GridMap>(map); }
+    /**
+     * @brief ノミナルシーケンスの設定
+     *
+     * @param u ノミナルシーケンス(制御入力系列)
+     */
+    void set_nominal_sqeuence(const std::vector<control_t>& u) {
+      u_nominal_ = u;
+    }
     /**
      * @brief 最適化計算
      *
@@ -253,7 +262,7 @@ namespace MPPI {
           // 状態計算
           x = f_(x, clamp(v), param_.dt);
           // ステージコスト計算
-          cost_[k] += C(x, v, x_tar) + ganmma_ * u_[t - 1].transpose() * inv_sigma_ * v; // ステージコスト
+          cost_[k] += C(x, v, x_tar) + ganmma_ * (u_[t - 1] - u_nominal_[t - 1]).transpose() * inv_sigma_ * v; // ステージコスト
           // debug
           sample_path_[k][t - 1] = x;
         }
