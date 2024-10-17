@@ -39,7 +39,8 @@
 #include "common_utils/common_utils.hpp"
 #define USE_ROS2_OCCUPANCY_GRID
 #include "common_utils/ext/grid_map.hpp"
-
+#define USE_ROS2_NAV_PATH
+#include "common_utils/ext/path.hpp"
 // planner
 #include "mpc/mpc.hpp"
 

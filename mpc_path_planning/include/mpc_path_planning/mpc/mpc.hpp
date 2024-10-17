@@ -16,6 +16,7 @@
 #include <Eigen/Dense>
 
 #include "common_utils/common_utils.hpp"
+#include "common_utils/ext/path.hpp"
 
 #include "param.hpp"
 #include "subjects.hpp"
@@ -40,11 +41,11 @@ namespace MPC {
     casadi::Function kinematics_model_;
     // opti path
     std::vector<control_t> u_;
-    std::vector<state_t> opt_path_;
+    ext::Pathd opt_path_;
     // mpc initial path
-    std::vector<state_t> init_path_;
+    ext::Pathd init_path_;
     // grid path
-    std::optional<std::vector<state_t>> global_path_;
+    std::optional<ext::Pathd> global_path_;
     double step_;
     double path_len_;
     bool get_global_path_ = false;
@@ -89,16 +90,15 @@ namespace MPC {
      * @brief global pathを設定
      * @param path std::vector<state_t>
      */
-    void set_global_path(std::vector<state_t>& path) {
-      global_path_ = path;
-      // double path_len = path.length();
-      // if (path_len == -1) {
-      //   std::cerr << "[ERROR]path has few points" << std::endl;
-      //   get_grid_path_ = false;
-      //   return;
-      // }
-      // grid_path_     = std::move(path);
-      // path_len_      = path_len;
+    void set_global_path(ext::Pathd& path) {
+      double path_len = path.length();
+      if (path_len == -1) {
+        std::cerr << "[ERROR]path has few points" << std::endl;
+        get_global_path_ = false;
+        return;
+      }
+      global_path_     = path;
+      path_len_        = path_len;
       get_global_path_ = true;
     }
     /**
@@ -118,23 +118,6 @@ namespace MPC {
       set_user_param_     = set_user_param;
       set_user_functions_ = true;
     }
-    //     void set_grid_path(Pathd& path) {
-    //       double path_len = path.length();
-    //       if (path_len==-1)
-    //       {
-    //         std::cerr << "[ERROR]path has few points" << std::endl;
-    //         get_grid_path_ = false;
-    //         return;
-    //       }
-    //       grid_path_     = std::move(path);
-    //       path_len_ = path_len;
-    //       get_grid_path_ = true;
-    //     }
-    //     void set_kinematics_model(casadi::Function kinematics_model, bool holonomic = true) {
-    //       kinematics_model_ = kinematics_model;
-    //       HOLONOMIC         = holonomic;
-    //     }
-
     /**
      * @brief 最適化ソルバーの初期化
      */
@@ -237,9 +220,18 @@ namespace MPC {
       inv_T_           = 1.0 / (param_.T - 1);
       step_            = param_.max_vel * param_.dt;
       get_global_path_ = false;
-      init_path_.resize(param_.T);
-      opt_path_.resize(param_.T);
+      init_path_.points.resize(param_.T);
+      opt_path_.points.resize(param_.T);
       u_.resize(param_.T);
+    }
+    /**
+     * @brief リセット
+     */
+    void reset() {
+      global_path_     = std::nullopt;
+      lam_g0_          = std::nullopt;
+      is_valid_        = false;
+      get_global_path_ = false;
     }
     /**
      * @brief 最適化成功判定
@@ -313,61 +305,55 @@ namespace MPC {
         dm_X_ref(Sl(), 0) = dm_curr_state_;
         // Grid Path の現在位置に近い点を探索
         size_t start_index = 0;
-        // if (global_path_) {
-        //   if (grid_path_.value().points.size() < 2)
-        //     grid_path_ = std::nullopt;
-        //   else
-        //     start_index = grid_path_.value().get_nearest_point_index(start.pose.position.to_vector2());
-        // }
+        if (global_path_) {
+          if (global_path_.value().points.size() < 2)
+            global_path_ = std::nullopt;
+          else
+            start_index = global_path_.value().get_nearest_point_index(Eigen::Vector3d(x_t.tail(3)));
+        }
         for (size_t t = 0; t < param_.T; ++t) {
           if (global_path_) {
-            //   // グリッドパスプランニングによる初期値設定
-            //   double glen      = (step_ * (start_index + i));
-            //   double next_glen = (step_ * (start_index + i + 1));
-            //   if (glen > path_len_) glen = path_len_;
-            //   if (next_glen > path_len_) next_glen = path_len_;
-            //   Vector2d lerp_p = grid_path_.value().lerp(glen);
-            //   DM pos          = set_value(Vector3d{lerp_p.x, lerp_p.y, current_theta});
-            //   DM vel          = (pos - x_init_(Sl(3, 6), i)) * inv_dt_;
-            //   if (param_.holonomic) {
-            //     u_init(Sl(), i) = vel;
-            //   } else {
-            //     vel(0)          = (double)sqrt(vel(0) * vel(0) + vel(1) * vel(1));
-            //     vel(1)          = 0.0;
-            //     u_init(Sl(), i) = vel;
-            //   }
-            //   x_init_(Sl(), i + 1) = DM::vertcat({vel, pos});
-            //   if (!terminal) {
-            //     Vector2d next_lerp_p = grid_path_.value().lerp(next_glen);
-            //     if (!param_.holonomic && param_.forward_only)
-            //       pos(2) = (next_lerp_p - lerp_p).angle();
-            //     else {
-            //       double f_diff_angle      = (next_lerp_p - lerp_p).angle();
-            //       double b_diff_angle      = (lerp_p - next_lerp_p).angle();
-            //       double f_curr_diff_angle = std::abs(Angle(f_diff_angle - current_theta));
-            //       double b_curr_diff_angle = std::abs(Angle(b_diff_angle - current_theta));
-            //       pos(2)                   = (f_curr_diff_angle < b_curr_diff_angle) ? f_diff_angle : b_diff_angle;
-            //     }
-            //     dm_X_ref(Sl(), i + 1) = DM::vertcat({vel, pos});
-            //   } else
-            //     dm_X_ref(Sl(), i + 1) = dm_X_target;
-            //   init_path_.points[i] = pathpoint_cast(lerp_p, start.pose.position.z);
-            //   init_path_.points[i].pose.orientation.set_rpy(0.0, 0.0, (double)pos(2));
-            //   init_path_.points[i].velocity.linear  = {(double)vel(0), (double)vel(1), 0.0};
-            //   init_path_.points[i].velocity.angular = {0.0, 0.0, (double)vel(2)};
+            // グリッドパスプランニングによる初期値設定
+            double glen      = (step_ * (start_index + t));
+            double next_glen = (step_ * (start_index + t + 1));
+            if (glen > path_len_) glen = path_len_;
+            if (next_glen > path_len_) next_glen = path_len_;
+            Eigen::Vector3d lerp_p = global_path_.value().lerp(glen);
+            lerp_p(2)              = current_theta;
+            DM pos                 = set_value(Eigen::VectorXd(lerp_p));
+            DM vel                 = (pos - x_init_(Sl(3, 6), t)) * inv_dt_;
+            if (param_.holonomic) {
+              u_init(Sl(), t) = vel;
+            } else {
+              vel(0)          = (double)sqrt(vel(0) * vel(0) + vel(1) * vel(1));
+              vel(1)          = 0.0;
+              u_init(Sl(), t) = vel;
+            }
+            x_init_(Sl(), t + 1) = DM::vertcat({vel, pos});
+            if (!terminal) {
+              Eigen::Vector3d next_lerp_p = global_path_.value().lerp(next_glen);
+              Eigen::Vector2d f_diff_p    = (next_lerp_p - lerp_p).head(2);
+              Eigen::Vector2d b_diff_p    = (lerp_p - next_lerp_p).head(2);
+              if (!param_.holonomic && param_.forward_only)
+                pos(2) = std::atan2(f_diff_p.y(), f_diff_p.x());
+              else {
+                double f_diff_angle      = std::atan2(f_diff_p.y(), f_diff_p.x());
+                double b_diff_angle      = std::atan2(b_diff_p.y(), b_diff_p.x());
+                double f_curr_diff_angle = std::abs(common_utils::normalize_angle(f_diff_angle - current_theta));
+                double b_curr_diff_angle = std::abs(common_utils::normalize_angle(b_diff_angle - current_theta));
+                pos(2)                   = (f_curr_diff_angle < b_curr_diff_angle) ? f_diff_angle : b_diff_angle;
+              }
+              dm_X_ref(Sl(), t + 1) = DM::vertcat({vel, pos});
+            } else
+              dm_X_ref(Sl(), t + 1) = dm_X_target;
+            init_path_.points[t]     = lerp_p;
+            init_path_.points[t].z() = (double)pos(2);
           } else {
             // 線形補間による初期値設定
-            u_init(Sl(), t)                    = DM::zeros(3);
-            x_init_(Sl(), t + 1)               = dm_curr_state_ + (dm_X_target - dm_curr_state_) * ((double)t * inv_T_);
-            dm_X_ref(Sl(), t + 1)              = (!terminal) ? x_init_(Sl(), t + 1) : dm_X_target;
-            state_t init_state;
-            init_state(0) = (double)x_init_(Sl(0), t + 1);
-            init_state(1) = (double)x_init_(Sl(1), t + 1);
-            init_state(2) = (double)x_init_(Sl(2), t + 1);
-            init_state(3) = (double)x_init_(Sl(3), t + 1);
-            init_state(4) = (double)x_init_(Sl(4), t + 1);
-            init_state(5) = (double)x_init_(Sl(5), t + 1);
-            init_path_[t] = init_state;
+            u_init(Sl(), t)       = DM::zeros(3);
+            x_init_(Sl(), t + 1)  = dm_curr_state_ + (dm_X_target - dm_curr_state_) * ((double)t * inv_T_);
+            dm_X_ref(Sl(), t + 1) = (!terminal) ? x_init_(Sl(), t + 1) : dm_X_target;
+            init_path_.points[t]  = Eigen::Vector3d((double)x_init_(Sl(3), t + 1), (double)x_init_(Sl(4), t + 1), (double)x_init_(Sl(5), t + 1));
           }
         }
         opti_.set_initial(U, u_init);
@@ -378,7 +364,7 @@ namespace MPC {
       }
       // latest_target set
       latest_target_pos_ = x_tar;
-      get_global_path_     = false;
+      get_global_path_   = false;
       // ラグランジュ乗数の初期推定解セット
       if (lam_g0_) opti_.set_initial(opti_.lam_g(), lam_g0_.value());
       is_valid_ = false;
@@ -397,15 +383,9 @@ namespace MPC {
         for (size_t i = 0; i < x_sol_size2; ++i) {
           control_t opti_u;
           opti_u << static_cast<double>(x_sol_(Sl(0), i + 1)), static_cast<double>(x_sol_(Sl(1), i + 1)), static_cast<double>(x_sol_(Sl(2), i + 1));
-          state_t opti_x;
-          opti_x(0)    = opti_u(0);
-          opti_x(1)    = opti_u(1);
-          opti_x(2)    = opti_u(2);
-          opti_x(3)    = static_cast<double>(x_sol_(Sl(3), i + 1));
-          opti_x(4)    = static_cast<double>(x_sol_(Sl(4), i + 1));
-          opti_x(5)    = static_cast<double>(x_sol_(Sl(5), i + 1));
-          u_[i]        = opti_u;
-          opt_path_[i] = opti_x;
+          u_[i]               = opti_u;
+          opt_path_.points[i] = Eigen::Vector3d(static_cast<double>(x_sol_(Sl(3), i + 1)), static_cast<double>(x_sol_(Sl(4), i + 1)),
+                                                static_cast<double>(x_sol_(Sl(5), i + 1)));
         }
         log_info("[INFO] Optimization Success! time:%f[s]", solve_time_);
         is_valid_ = true;
@@ -424,234 +404,14 @@ namespace MPC {
     /**
      * @brief 最適経路の取得
      *
-     * @return std::vector<state_t> 最適経路
+     * @return ext::Pathd 最適経路
      */
-    std::vector<state_t> get_opt_path() { return opt_path_; }
-    //     void reset() {
-    //       grid_path_     = std::nullopt;
-    //       lam_g0_        = std::nullopt;
-    //       is_valid_      = false;
-    //       get_grid_path_ = false;
-    //     }
-
-    //     virtual Pathd path_planning(const PathPointd& start, const PathPointd& end) {
-    //       using namespace casadi;
-    //       using Sl = casadi::Slice;
-    //       double t1 = timer_();
-    //       // Pathd path;
-    //       bool terminal = false;
-    //       if ((start.pose.position - end.pose.position).norm() < param_.terminal_range) {
-    // #if defined(PLANNER_DEBUG_OUTPUT)
-    //         std::cout << "[INFO] terminal mode" << std::endl;
-    // #endif
-    //         terminal = true;
-    //       }
-    //       // 角度ノーマライズ
-    //       double current_theta = start.pose.orientation.get_rpy().z;
-    //       double target_theta  = end.pose.orientation.get_rpy().z;
-    //       if (is_valid_) {
-    //         auto tmp_theta = static_cast<std::vector<double>>(x_sol_(5, 0));
-    //         current_theta  = tmp_theta[0] + Angle(current_theta - tmp_theta[0]);
-    //       } else
-    //         current_theta = Angle(current_theta);
-    //       target_theta = current_theta + Angle(target_theta - current_theta);
-    //       // 初期状態
-    //       DM curr_v         = set_value(std::vector<double>{start.velocity.linear.x, start.velocity.linear.y, start.velocity.angular.z});
-    //       DM curr_p         = set_value(std::vector<double>{start.pose.position.x, start.pose.position.y, current_theta});
-    //       DM dm_curr_state_ = DM::vertcat({curr_v, curr_p});
-    //       DM dm_X_target    = DM::zeros(6, 1);
-    //       set_value(dm_X_target, std::vector<double>{end.pose.position.x, end.pose.position.y, target_theta}, 3);
-    //       // 現在の状態セット
-    //       opti_.set_value(curr_state_, dm_curr_state_);
-    //       // 目標値セット
-    //       opti_.set_value(X_target_, dm_X_target);
-    //       // user paramのセット
-    //       if (set_user_functions_) set_user_param_(opti_);
-    //       // 解の初期値
-    //       x_init_ = DM::zeros(x_init_.size());
-    //       // warm start 判定
-    //       double diff_latest_gpl_norm = (start.pose.position - latest_gpl_pos_).norm();
-    //       double diff_target_norm     = (end.pose.position - latest_target_pos_).norm();
-    // #if defined(PLANNER_DEBUG_OUTPUT)
-    //       std::cout << "[INFO] diff_latest_gpl_norm:" << diff_latest_gpl_norm << std::endl;
-    //       std::cout << "[INFO] diff_target_norm:" << diff_target_norm << std::endl;
-    // #endif
-    //       if (is_valid_ && diff_target_norm < param_.warm_start_latest_target_norm && diff_latest_gpl_norm < param_.warm_start_latest_gpl_norm &&
-    //           !get_grid_path_) {
-    // #if defined(PLANNER_DEBUG_OUTPUT)
-    //         std::cout << "[INFO] warm start" << std::endl;
-    // #endif
-    //         // warm start :前回の求解によるアルゴリズム固有のデータを保存して、求解ごとに行われる高コストな初期化の回避
-    //         opti_.set_initial(U, u_sol_);
-    //         opti_.set_initial(X, x_sol_);
-    //       } else {
-    //         double t2         = timer_();
-    //         latest_gpl_pos_   = start.pose.position;
-    //         DM u_init         = DM::zeros(U.size());
-    //         x_init_(Sl(), 0)   =dm_curr_state_;
-    //         DM dm_X_ref       = DM::zeros(6, param_.horizon + 1);
-    //         dm_X_ref(Sl(), 0) = dm_curr_state_;
-    //         // Grid Path の現在位置に近い点を探索
-    //         size_t start_index = 0;
-    //         if (grid_path_) {
-    //           if (grid_path_.value().points.size() < 2)
-    //             grid_path_ = std::nullopt;
-    //           else
-    //             start_index = grid_path_.value().get_nearest_point_index(start.pose.position.to_vector2());
-    //         }
-    //         for (size_t i = 0; i < param_.horizon; ++i) {
-    //           if (grid_path_) {
-    //             // グリッドパスプランニングによる初期値設定
-    //             double glen      = (step_ * (start_index + i));
-    //             double next_glen = (step_ * (start_index + i + 1));
-    //             if (glen > path_len_) glen = path_len_;
-    //             if (next_glen > path_len_) next_glen = path_len_;
-    //             Vector2d lerp_p = grid_path_.value().lerp(glen);
-    //             DM pos          = set_value(Vector3d{lerp_p.x, lerp_p.y, current_theta});
-    //             DM vel          = (pos - x_init_(Sl(3, 6), i)) * inv_dt_;
-    //             if (HOLONOMIC) {
-    //               u_init(Sl(), i)    = vel;
-    //             } else {
-    //               vel(0) = (double)sqrt(vel(0) * vel(0) + vel(1) * vel(1));
-    //               vel(1) = 0.0;
-    //               u_init(Sl(), i) = vel;
-    //             }
-    //             x_init_(Sl(), i + 1) = DM::vertcat({vel, pos});
-    //             if (!terminal) {
-    //               Vector2d next_lerp_p = grid_path_.value().lerp(next_glen);
-    //               if (!HOLONOMIC && param_.forward_only)
-    //                 pos(2) = (next_lerp_p - lerp_p).angle();
-    //               else {
-    //                 double f_diff_angle      = (next_lerp_p - lerp_p).angle();
-    //                 double b_diff_angle      = (lerp_p - next_lerp_p).angle();
-    //                 double f_curr_diff_angle = std::abs(Angle(f_diff_angle - current_theta));
-    //                 double b_curr_diff_angle = std::abs(Angle(b_diff_angle - current_theta));
-    //                 pos(2)               = (f_curr_diff_angle < b_curr_diff_angle) ? f_diff_angle : b_diff_angle;
-    //               }
-    //               dm_X_ref(Sl(), i + 1) = DM::vertcat({vel, pos});
-    //             } else
-    //               dm_X_ref(Sl(), i + 1) = dm_X_target;
-    //             init_path_.points[i] = pathpoint_cast(lerp_p, start.pose.position.z);
-    //             init_path_.points[i].pose.orientation.set_rpy(0.0, 0.0, (double)pos(2));
-    //             init_path_.points[i].velocity.linear  = {(double)vel(0), (double)vel(1), 0.0};
-    //             init_path_.points[i].velocity.angular = {0.0, 0.0, (double)vel(2)};
-    //           } else {
-    //             // 線形補間による初期値設定
-    //             u_init(Sl(), i)                    = DM::zeros(3);
-    //             x_init_(Sl(), i + 1)               = dm_curr_state_ + (dm_X_target - dm_curr_state_) * ((double)i * inv_horizon_);
-    //             dm_X_ref(Sl(), i + 1)              = (!terminal) ? x_init_(Sl(), i + 1) : dm_X_target;
-    //             init_path_.points[i].pose.position = {(double)x_init_(Sl(3), i + 1), (double)x_init_(Sl(4), i + 1), start.pose.position.z};
-    //             init_path_.points[i].pose.orientation.set_rpy(0.0, 0.0, (double)x_init_(Sl(5), i + 1));
-    //             init_path_.points[i].velocity.linear  = {(double)x_init_(Sl(0), i + 1), (double)x_init_(Sl(1), i + 1), 0.0};
-    //             init_path_.points[i].velocity.angular = {0.0, 0.0, (double)x_init_(Sl(2), i + 1)};
-    //           }
-    //         }
-    //         opti_.set_initial(U, u_init);
-    //         opti_.set_initial(X, x_init_);
-    //         // 初期経路セット
-    //         opti_.set_value(X_ref_, dm_X_ref);
-    // #if defined(PLANNER_DEBUG_OUTPUT)
-    //         std::cout << "[INFO] initial:" << timer_() - t2 << "[s]" << std::endl;
-    // #endif
-    //       }
-    //       // latest_target set
-    //       latest_target_pos_ = end.pose.position;
-    //       get_grid_path_     = false;
-    //       // ラグランジュ乗数の初期推定解セット
-    //       if (lam_g0_) opti_.set_initial(opti_.lam_g(), lam_g0_.value());
-    //       is_valid_ = false;
-    //       // 最適化
-    // #if defined(PLANNER_DEBUG_OUTPUT)
-    //       std::cout << "[INFO] Start of optimization" << std::endl;
-    // #endif
-    //       try {
-    //         auto sol    = std::make_unique<casadi::OptiSol>(opti_.solve());
-    //         solve_time_ = timer_() - t1;
-
-    //         auto dict                 = sol->stats();
-    //         latest_solver_iter_count_ = dict["iter_count"];
-    //         double t4   = timer_();
-    //         u_sol_  = sol->value(U);
-    //         x_sol_  = sol->value(X);
-    //         lam_g0_ = sol->value(opti_.lam_g()); // ラグランジュ乗数の初期推定解
-    //         size_t x_sol_size2 = x_sol_.size2() - 1;
-    //         for (size_t i = 0; i < x_sol_size2; ++i) {
-    //           PathPointd point;
-    //           // 速度
-    //           point.velocity.linear.x  = static_cast<double>(x_sol_(Sl(0), i + 1));
-    //           point.velocity.linear.y  = static_cast<double>(x_sol_(Sl(1), i + 1));
-    //           point.velocity.linear.z  = 0.0;
-    //           point.velocity.angular.x = 0.0;
-    //           point.velocity.angular.y = 0.0;
-    //           point.velocity.angular.z = static_cast<double>(x_sol_(Sl(2), i + 1));
-    //           // 位置
-    //           point.pose.position.x = static_cast<double>(x_sol_(Sl(3), i + 1));
-    //           point.pose.position.y = static_cast<double>(x_sol_(Sl(4), i + 1));
-    //           point.pose.position.z = start.pose.position.z;
-    //           point.pose.orientation.set_rpy(0.0, 0.0, static_cast<double>(x_sol_(Sl(5), i + 1)));
-    //           path_.points[i] = point;
-    //         }
-    // #if defined(PLANNER_DEBUG_OUTPUT)
-    //         std::cout << "[INFO] Optimization Success! time:" << solve_time_ << "[s]" << std::endl;
-    // #endif
-    //         is_valid_ = true;
-    //         return path_;
-    //       } catch (std::exception& ex) {
-    //         std::cerr << "[ERROR]" << ex.what() << std::endl;
-    //       }
-    //       return Pathd();
-    //     }
-    //     // debug関連
-    //     void set_timer(const std::function<double()>& t) { timer_ = t; }
-    //     casadi::DM& x_solve_value() { return x_sol_; }
-    //     casadi::DM& x_init_value() { return x_init_; }
-    //     casadi::DM& u_solve_value() { return u_sol_; }
-    //     Pathd get_init_path() { return init_path_; }
-
-    // protected:
-    // std::function<double()> timer_;
-    // // HOLONOMIC
-    // bool HOLONOMIC = true;
-    // // opti path
-    // Pathd path_;
-    // // grid path
-    // std::optional<Pathd> grid_path_;
-    // double step_;
-    // double path_len_;
-    // bool get_grid_path_ = false;
-    // // mpc 初期値
-    // Pathd init_path_;
-    // // ユーザー定義パラメータ,コスト,制約
-    // bool set_user_functions_ = false;
-    // std::function<void(casadi::Opti&)> init_parameter_;
-    // std::function<void(casadi::MX&, const casadi::MX&, const casadi::MX&)> add_cost_function_;
-    // std::function<void(casadi::Opti&, const casadi::MX&, const casadi::MX&)> add_constraints_;
-    // std::function<void(casadi::Opti&)> set_user_param_;
-
-    // // 離散化した運動学モデル
-    // casadi::Function kinematics_model_;
-
-    // bool is_valid_ = false;
-    // casadi::Opti opti_;
-
-    // // 最適化変数
-    // casadi::MX U, X;
-    // casadi::MX curr_state_, X_target_, X_ref_;
-    // casadi::MX state_error_;
-
-    // // 最適化結果
-    // casadi::DM x_sol_, u_sol_, x_init_;
-    // std::optional<casadi::DM> lam_g0_;
-
-    // // 重み
-    // casadi::DM Q, Q_final, Q_ref, R, R_d;
-
-    // Vector3d latest_gpl_pos_;
-    // Vector3d latest_target_pos_;
-    // int latest_solver_iter_count_ = -1;
-
-    // double inv_dt_, inv_horizon_;
-    // // debug
-    // double solve_time_;
+    ext::Pathd get_opt_path() { return opt_path_; }
+    /**
+     * @brief 初期値経路の取得
+     *
+     * @return ext::Pathd 初期値経路
+     */
+    ext::Pathd get_init_path() { return init_path_; }
   };
 } // namespace MPC
