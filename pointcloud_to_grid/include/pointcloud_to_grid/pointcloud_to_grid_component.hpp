@@ -15,9 +15,6 @@
 #define USE_PCL
 #define USE_OPENCV
 #include "common_utils/common_utils.hpp"
-#include "common_utils/ext/queue.hpp"
-#define USE_ROS2_OCCUPANCY_GRID
-#include "common_utils/ext/grid_map.hpp"
 // OpenMP
 #include <omp.h>
 

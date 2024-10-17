@@ -19,7 +19,6 @@
 #include <Eigen/Dense>
 //
 #include "common_utils/common_utils.hpp"
-#include "common_utils/ext/grid_map.hpp"
 #include "param.hpp"
 #include "utility.hpp"
 

@@ -16,7 +16,6 @@
 #include <Eigen/Dense>
 
 #include "common_utils/common_utils.hpp"
-#include "common_utils/ext/path.hpp"
 
 #include "param.hpp"
 #include "subjects.hpp"
@@ -85,7 +84,7 @@ namespace MPC {
           {"ipopt.sb", "yes"}, {"ipopt.max_iter", 500}, {"ipopt.print_level", 0}, {"print_time", false}, {"ipopt.warm_start_init_point", "yes"},
       };
     }
-    MPCPathPlanner(const param_t& param, casadi::Function kinematics_model) : param_(param) {}
+    MPCPathPlanner(const param_t& param, casadi::Function kinematics_model) : param_(param), kinematics_model_(kinematics_model) {}
     /**
      * @brief global pathを設定
      * @param path std::vector<state_t>
@@ -125,6 +124,7 @@ namespace MPC {
       using namespace common_utils;
       using namespace casadi;
       using Sl = casadi::Slice;
+      log_info("init solver");
 
       // 最適化変数、パラメータ
       u_sol_       = native_DM::zeros(3, param_.T);
@@ -155,7 +155,7 @@ namespace MPC {
       Q_ref   = DM::diag(Q_ref_vec);
       R       = DM::diag(R_vec);
       R_d     = DM::diag(R_d_vec);
-
+      log_info("set objective function");
       // 評価関数
       MX obj = MX::zeros(1);
       for (size_t i = 0; i < param_.T; ++i) {
@@ -181,6 +181,7 @@ namespace MPC {
       if (set_user_functions_) add_cost_function_(obj, X, U);
       opti_.minimize(obj);
 
+      log_info("set constraints");
       // 制約
       opti_.subject_to(X(Sl(), 0) == curr_state_); // 初期状態
       for (size_t i = 0; i < param_.T; ++i) {
@@ -213,6 +214,7 @@ namespace MPC {
       // ユーザー定義制約
       if (set_user_functions_) add_constraints_(opti_, X, U);
 
+      log_info("set solver");
       // 最適化ソルバを設定
       opti_.solver("ipopt", param_.solver_option);
 
@@ -223,6 +225,7 @@ namespace MPC {
       init_path_.points.resize(param_.T);
       opt_path_.points.resize(param_.T);
       u_.resize(param_.T);
+      log_info("end init solver");
     }
     /**
      * @brief リセット
@@ -253,23 +256,16 @@ namespace MPC {
       double ts              = omp_get_wtime();
       bool terminal          = false;
       Eigen::Vector2d diff_T = (x_tar - x_t).tail(3).head(2);
+      x_t(5)                 = common_utils::normalize_angle(x_t(5));
+      x_tar(5)               = common_utils::normalize_angle(x_tar(5));
       double dist            = diff_T.norm();
       if (dist < param_.terminal_distance) {
         log_info("terminal mode");
         terminal = true;
       } else {
-        // if (!param_.holonomic) x_tar(5) = std::atan2(diff_T(1), diff_T(0)); // 終端まではゴール方向を向くようにする
+        if (!param_.holonomic) x_tar(5) = std::atan2(diff_T(1), diff_T(0)); // 終端まではゴール方向を向くようにする
       }
       log_info("target angle:%f", x_tar(5));
-      // 角度ノーマライズ
-      double current_theta = x_t(5);
-      double target_theta  = x_tar(5);
-      if (is_valid_) {
-        auto tmp_theta = static_cast<std::vector<double>>(x_sol_(5, 0));
-        current_theta  = tmp_theta[0] + common_utils::normalize_angle(current_theta - tmp_theta[0]);
-      } else
-        current_theta = common_utils::normalize_angle(current_theta);
-      target_theta = current_theta + common_utils::normalize_angle(target_theta - current_theta);
       // 初期状態
       DM curr_v         = set_value(Eigen::VectorXd(x_t.head(3))); // 先頭から3つの要素を取得
       DM curr_p         = set_value(Eigen::VectorXd(x_t.tail(3))); // 末尾から3つの要素を取得
@@ -319,7 +315,7 @@ namespace MPC {
             if (glen > path_len_) glen = path_len_;
             if (next_glen > path_len_) next_glen = path_len_;
             Eigen::Vector3d lerp_p = global_path_.value().lerp(glen);
-            lerp_p(2)              = current_theta;
+            lerp_p(2)              = x_t(5);
             DM pos                 = set_value(Eigen::VectorXd(lerp_p));
             DM vel                 = (pos - x_init_(Sl(3, 6), t)) * inv_dt_;
             if (param_.holonomic) {
@@ -339,8 +335,8 @@ namespace MPC {
               else {
                 double f_diff_angle      = std::atan2(f_diff_p.y(), f_diff_p.x());
                 double b_diff_angle      = std::atan2(b_diff_p.y(), b_diff_p.x());
-                double f_curr_diff_angle = std::abs(common_utils::normalize_angle(f_diff_angle - current_theta));
-                double b_curr_diff_angle = std::abs(common_utils::normalize_angle(b_diff_angle - current_theta));
+                double f_curr_diff_angle = std::abs(common_utils::normalize_angle(f_diff_angle - x_t(5)));
+                double b_curr_diff_angle = std::abs(common_utils::normalize_angle(b_diff_angle - x_t(5)));
                 pos(2)                   = (f_curr_diff_angle < b_curr_diff_angle) ? f_diff_angle : b_diff_angle;
               }
               dm_X_ref(Sl(), t + 1) = DM::vertcat({vel, pos});
@@ -413,5 +409,12 @@ namespace MPC {
      * @return ext::Pathd 初期値経路
      */
     ext::Pathd get_init_path() { return init_path_; }
+
+    /**
+     * @brief パラメータ取得
+     *
+     * @return param_t パラメータ
+     */
+    param_t get_param() { return param_; }
   };
 } // namespace MPC

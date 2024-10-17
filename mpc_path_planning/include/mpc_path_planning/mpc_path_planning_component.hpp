@@ -37,14 +37,13 @@
 // common_utils
 #define USE_ROS2
 #include "common_utils/common_utils.hpp"
-#define USE_ROS2_OCCUPANCY_GRID
-#include "common_utils/ext/grid_map.hpp"
-#define USE_ROS2_NAV_PATH
-#include "common_utils/ext/path.hpp"
 // planner
 #include "mpc/mpc.hpp"
 
 #define _ENABLE_ATOMIC_ALIGNMENT_FIX
+
+#define EXECUSION_POINT_VALUE 1000000000.0
+// #define OBSTACLE_DETECT_DEBUG_OUTPUT
 
 using namespace std::chrono_literals;
 
@@ -63,7 +62,6 @@ namespace mpc_navigation {
       std::string INITPATH_TOPIC   = param<std::string>("mpc_path_planning.topic_name.init_path", "mpc_path_planning/init_path");
       std::string GLOBALPATH_TOPIC = param<std::string>("mpc_path_planning.topic_name.global_path", "global_path_planning/path");
       std::string OPTIPATH_TOPIC   = param<std::string>("mpc_path_planning.topic_name.opti_path", "mpc_path_planning/opti_path");
-      std::string OPTITWISTS_TOPIC = param<std::string>("mpc_path_planning.topic_name.opti_twists", "mpc_path_planning/twists");
       // frame
       MAP_FRAME   = param<std::string>("mpc_path_planning.tf_frame.map_frame", "map");
       ROBOT_FRAME = param<std::string>("mpc_path_planning.tf_frame.robot_frame", "base_link");
@@ -71,95 +69,98 @@ namespace mpc_navigation {
       PLANNING_PERIOD = param<double>("mpc_path_planning.planning_period", 0.001);
       // mpc
       MPC::param_t mpc_param;
-      mpc_param.T                  = param<int>("mpc_path_planning.mpc.T", 40);
-      mpc_param.dt                 = param<double>("mpc_path_planning.mpc.dt", 0.06);
+      mpc_param.T                    = param<int>("mpc_path_planning.mpc.T", 40);
+      mpc_param.dt                   = param<double>("mpc_path_planning.mpc.dt", 0.06);
       double xy_vel_time_constant    = param<double>("mpc_path_planning.mpc.xy_vel_time_constant", 0.0);
       double theta_vel_time_constant = param<double>("mpc_path_planning.mpc.theta_vel_time_constant", 0.0);
       lpf_xy_gain_                   = mpc_param.dt / (mpc_param.dt + xy_vel_time_constant);
       lpf_theta_gain_                = mpc_param.dt / (mpc_param.dt + theta_vel_time_constant);
-
-      //     mpc_config_.dt                 = param<double>("mpc_path_planning.mpc.dt", 0.06);
-      //     double HORIZON_TIME            = param<double>("mpc_path_planning.mpc.horizon_time", 7.0);
-      //     mpc_config_.horizon            = static_cast<size_t>(HORIZON_TIME / mpc_config_.dt);
-      //     mpc_config_.pos_error          = param<double>("mpc_path_planning.mpc.pos_error", 100.0);
-      //     mpc_config_.forward_only       = param<bool>("mpc_path_planning.mpc.forward_only", false);
-      //     mpc_config_.min_vel            = param<double>("mpc_path_planning.mpc.min_vel", 0.0);         // [m/s]
-      //     mpc_config_.max_vel            = param<double>("mpc_path_planning.mpc.max_vel", 1.0);         // [m/s]
-      //     mpc_config_.min_angular        = param<double>("mpc_path_planning.mpc.min_angular", 0.0);     // [rad/s]
-      //     mpc_config_.max_angular        = param<double>("mpc_path_planning.mpc.max_angular", 1.0);     // [rad/s]
-      //     mpc_config_.max_acc            = param<double>("mpc_path_planning.mpc.max_acc", 0.98);        // [m/s^2]
-      //     mpc_config_.max_angular_acc    = param<double>("mpc_path_planning.mpc.max_angular_acc", 1.0); // [rad/s^2]
-      //     double xy_vel_time_constant    = param<double>("mpc_path_planning.mpc.xy_vel_time_constant", 0.0);
-      //     double theta_vel_time_constant = param<double>("mpc_path_planning.mpc.theta_vel_time_constant", 0.0);
-      //     mpc_config_.state_weight =
-      //         make_eigen_vector6(param<std::vector<double>>("mpc_path_planning.mpc.weight.state", std::vector<double>{10, 10, 6, 200, 200, 60}));
-      //     mpc_config_.final_state_weight =
-      //         make_eigen_vector6(param<std::vector<double>>("mpc_path_planning.mpc.weight.final_state", std::vector<double>{10, 10, 6, 200, 200,
-      //         60}));
-      //     mpc_config_.ref_state_weight =
-      //         make_eigen_vector6(param<std::vector<double>>("mpc_path_planning.mpc.weight.ref_state", std::vector<double>{0, 0, 0, 0, 0, 0}));
-      //     mpc_config_.control_weight = make_eigen_vector3(param<std::vector<double>>("mpc_path_planning.mpc.weight.control", std::vector<double>{3,
-      //     3, 2})); mpc_config_.diff_control_weight =
-      //         make_eigen_vector3(param<std::vector<double>>("mpc_path_planning.mpc.weight.diff_control", std::vector<double>{3, 3, 2}));
-      //     MPCPathPlanner::calc_lpf_gain(mpc_config_, xy_vel_time_constant, theta_vel_time_constant);
-      //     std::cout << "lpf_xy_gain:" << mpc_config_.lpf_xy_gain << std::endl;
-      //     std::cout << "lpf_theta_gain:" << mpc_config_.lpf_theta_gain << std::endl;
-      //     mpc_config_.warm_start_latest_gpl_norm    = param<double>("mpc_path_planning.mpc.warm_start.latest_gpl_norm", 0.5);
-      //     mpc_config_.warm_start_latest_target_norm = param<double>("mpc_path_planning.mpc.warm_start.latest_target_norm", 0.01);
-      //     mpc_config_.terminal_range                = param<double>("mpc_path_planning.mpc.terminal_range", 0.0);
-      //     std::string IPOPT_SB                      = param<std::string>("mpc_path_planning.mpc.ipopt.sb", "yes");
-      //     std::string IPOPT_LINEAR_SOLVER = param<std::string>("mpc_path_planning.mpc.ipopt.linear_solver", "mumps"); // mumpsは遅い
-      //     ma27はHSLライブラリ必要 int IPOPT_MAX_ITER          = param<int>("mpc_path_planning.mpc.ipopt.max_iter", 500); double
-      //     IPOPT_ACCEPTABLE_TOL = param<double>("mpc_path_planning.mpc.ipopt.acceptable_tol", 0.000001); double IPOPT_COMPL_INF_TOL  =
-      //     param<double>("mpc_path_planning.mpc.ipopt.compl_inf_tol", 0.0001); auto solver_option          = [&]() -> casadi::Dict {
-      //       return {
-      //           {"ipopt.sb", IPOPT_SB.c_str()},                       // コンソールにヘッダを出力しない
-      //           {"ipopt.linear_solver", IPOPT_LINEAR_SOLVER.c_str()}, // mumpsは遅い ma27はHSLライブラリ必要
-      //           {"ipopt.max_iter", IPOPT_MAX_ITER},
-      //           {"ipopt.acceptable_tol", IPOPT_ACCEPTABLE_TOL},
-      //           {"ipopt.compl_inf_tol", IPOPT_COMPL_INF_TOL},
-      //           //{"ipopt.tol", 1.0e-8},
-      //           {"ipopt.print_level", 0},
-      //           {"print_time", false},
-      //           {"ipopt.warm_start_init_point", "yes"},
-      //           // {"ipopt.hessian_approximation", "limited-memory"},//ヘッシアン近似（準ニュートン法）を行い反復一回あたりの計算は早くなる
-      //           {"ipopt.fixed_variable_treatment", "make_constraint"}, // 固定変数をどのように処理するか
-      //           make_constraint:変数を固定する等価制約を追加
-      //           {"expand", true},
-      //       };
-      //     };
-      //     mpc_config_.solver_option = solver_option();
-      //     // mpc_config_.solver_option = MPCPathPlanner::default_solver_option();//default 設定
-      //     OBSTACLE_DETECT_DIST  = param<double>("mpc_path_planning.obstacle_detect.dist", 5.0);
-      //     MAX_OBSTACLE_SIZE     = param<double>("mpc_path_planning.obstacle_detect.max_obstacle_size", 0.005);
-      //     MIN_OBSTACLE_SIZE     = param<double>("mpc_path_planning.obstacle_detect.min_obstacle_size", 0.005);
-      //     OBSTACLES_MAX_SIZE    = static_cast<size_t>(param<int>("mpc_path_planning.obstacle_detect.list_size", 5));
-      //     NEARBY_OBSTACLE_LIMIT = param<double>("mpc_path_planning.obstacle_detect.nearby_obstacle_limit", 0.8);
-      //     // init
-      //     RCLCPP_INFO(get_logger(), "Initialization !");
-      //     HALF_OBSTACLE_DETECT_DIST = OBSTACLE_DETECT_DIST / 2.0;
-      //     target_pose_              = std::nullopt;
-      //     global_path_              = std::nullopt;
-      //     controller_running_       = false;
-      //     global_planner_running_   = false;
-      //     end_                      = false;
-      //     obstacles_marker_.markers.resize(OBSTACLES_MAX_SIZE);
-      //     planner_ = std::make_shared<MPCPathPlanner>(mpc_config_);
-      //     // 追加の制約等設定
-      //     auto init_func      = std::bind(&MPCPathPlanning::init_parameter, this, std::placeholders::_1);
-      //     auto add_cost_func  = std::bind(&MPCPathPlanning::add_cost_function, this, std::placeholders::_1, std::placeholders::_2,
-      //     std::placeholders::_3); auto add_const_func = std::bind(&MPCPathPlanning::add_constraints, this, std::placeholders::_1,
-      //     std::placeholders::_2, std::placeholders::_3); auto set_param_func = std::bind(&MPCPathPlanning::set_user_param, this,
-      //     std::placeholders::_1); planner_->set_user_function(init_func, add_cost_func, add_const_func, set_param_func);
-      //     // 最適化時間計測用
-      //     planner_->set_timer([&]() { return now().seconds(); });
-      //     // モデル設定
-      // #if defined(NON_HOLONOMIC)
-      //     planner_->set_kinematics_model(two_wheeled_model(mpc_config_), false);
-      // #else
-      //     planner_->set_kinematics_model(omni_directional_model(mpc_config_));
-      // #endif
-      //     planner_->init_solver();
+      std::cout << "lpf_xy_gain:" << lpf_xy_gain_ << std::endl;
+      std::cout << "lpf_theta_gain:" << lpf_theta_gain_ << std::endl;
+      mpc_param.holonomic                     = param<bool>("mpc_path_planning.mpc.holonomic", false);
+      mpc_param.pos_error                     = param<double>("mpc_path_planning.mpc.pos_error", 100.0);
+      mpc_param.forward_only                  = param<bool>("mpc_path_planning.mpc.forward_only", false);
+      mpc_param.min_vel                       = param<double>("mpc_path_planning.mpc.min_vel", 0.0);         // [m/s]
+      mpc_param.max_vel                       = param<double>("mpc_path_planning.mpc.max_vel", 1.0);         // [m/s]
+      mpc_param.min_angular                   = param<double>("mpc_path_planning.mpc.min_angular", 0.0);     // [rad/s]
+      mpc_param.max_angular                   = param<double>("mpc_path_planning.mpc.max_angular", 1.0);     // [rad/s]
+      mpc_param.max_acc                       = param<double>("mpc_path_planning.mpc.max_acc", 0.98);        // [m/s^2]
+      mpc_param.max_angular_acc               = param<double>("mpc_path_planning.mpc.max_angular_acc", 1.0); // [rad/s^2]
+      mpc_param.terminal_distance             = param<double>("mpc_path_planning.mpc.terminal_distance", 0.0);
+      mpc_param.warm_start_latest_gpl_norm    = param<double>("mpc_path_planning.mpc.warm_start.latest_gpl_norm", 0.5);
+      mpc_param.warm_start_latest_target_norm = param<double>("mpc_path_planning.mpc.warm_start.latest_target_norm", 0.01);
+      mpc_param.state_weight                  = common_utils::set_vectorx<double>(
+                                   param<std::vector<double>>("mpc_path_planning.mpc.weight.state", std::vector<double>{10, 10, 6, 200, 200, 60}))
+                                   .array()
+                                   .matrix();
+      mpc_param.final_state_weight = common_utils::set_vectorx<double>(param<std::vector<double>>("mpc_path_planning.mpc.weight.final_state",
+                                                                                                  std::vector<double>{10, 10, 6, 200, 200, 60}))
+                                         .array()
+                                         .matrix();
+      mpc_param.ref_state_weight = common_utils::set_vectorx<double>(
+                                       param<std::vector<double>>("mpc_path_planning.mpc.weight.ref_state", std::vector<double>{0, 0, 0, 0, 0, 0}))
+                                       .array()
+                                       .matrix();
+      mpc_param.control_weight =
+          common_utils::set_vectorx<double>(param<std::vector<double>>("mpc_path_planning.mpc.weight.control", std::vector<double>{3, 3, 2}))
+              .array()
+              .matrix();
+      mpc_param.diff_control_weight =
+          common_utils::set_vectorx<double>(param<std::vector<double>>("mpc_path_planning.mpc.weight.diff_control", std::vector<double>{3, 3, 2}))
+              .array()
+              .matrix();
+      std::cout << "state_weight:" << mpc_param.state_weight.transpose() << std::endl;
+      std::cout << "final_state_weight:" << mpc_param.final_state_weight.transpose() << std::endl;
+      std::cout << "ref_state_weight:" << mpc_param.ref_state_weight.transpose() << std::endl;
+      std::cout << "control_weight:" << mpc_param.control_weight.transpose() << std::endl;
+      std::cout << "diff_control_weight:" << mpc_param.diff_control_weight.transpose() << std::endl;
+      std::string IPOPT_SB = param<std::string>("mpc_path_planning.mpc.ipopt.sb", "yes");
+      std::string IPOPT_LINEAR_SOLVER =
+          param<std::string>("mpc_path_planning.mpc.ipopt.linear_solver", "mumps"); // mumpsは遅い ma27はHSLライブラリ必要
+      int IPOPT_MAX_ITER          = param<int>("mpc_path_planning.mpc.ipopt.max_iter", 500);
+      double IPOPT_ACCEPTABLE_TOL = param<double>("mpc_path_planning.mpc.ipopt.acceptable_tol", 0.000001);
+      double IPOPT_COMPL_INF_TOL  = param<double>("mpc_path_planning.mpc.ipopt.compl_inf_tol", 0.0001);
+      auto solver_option          = [&]() -> casadi::Dict {
+        return {
+            {"ipopt.sb", IPOPT_SB.c_str()},                       // コンソールにヘッダを出力しない
+            {"ipopt.linear_solver", IPOPT_LINEAR_SOLVER.c_str()}, // mumpsは遅い ma27はHSLライブラリ必要
+            {"ipopt.max_iter", IPOPT_MAX_ITER},
+            {"ipopt.acceptable_tol", IPOPT_ACCEPTABLE_TOL},
+            {"ipopt.compl_inf_tol", IPOPT_COMPL_INF_TOL},
+            //{"ipopt.tol", 1.0e-8},
+            {"ipopt.print_level", 0},
+            {"print_time", false},
+            {"ipopt.warm_start_init_point", "yes"},
+            // {"ipopt.hessian_approximation", "limited-memory"},//ヘッシアン近似（準ニュートン法）を行い反復一回あたりの計算は早くなる
+            {"ipopt.fixed_variable_treatment", "make_constraint"}, // 固定変数をどのように処理するか make_constraint : 変数を固定する等価制約を追加
+            {"expand", true},
+        };
+      };
+      mpc_param.solver_option = solver_option();
+      // mpc_config_.solver_option = MPCPathPlanner::default_solver_option();//default 設定
+      control_params_.control_enabled = false;
+      control_params_.dt              = mpc_param.dt;
+      OBSTACLE_DETECT_DIST            = param<double>("mpc_path_planning.obstacle_detect.dist", 5.0);
+      MAX_OBSTACLE_SIZE               = param<double>("mpc_path_planning.obstacle_detect.max_obstacle_size", 0.005);
+      MIN_OBSTACLE_SIZE               = param<double>("mpc_path_planning.obstacle_detect.min_obstacle_size", 0.005);
+      OBSTACLES_MAX_SIZE              = static_cast<size_t>(param<int>("mpc_path_planning.obstacle_detect.list_size", 5));
+      NEARBY_OBSTACLE_LIMIT           = param<double>("mpc_path_planning.obstacle_detect.nearby_obstacle_limit", 0.8);
+      // init
+      RCLCPP_INFO(get_logger(), "Initialization !");
+      HALF_OBSTACLE_DETECT_DIST = OBSTACLE_DETECT_DIST / 2.0;
+      x_tar_                    = std::nullopt;
+      obstacles_marker_.markers.resize(OBSTACLES_MAX_SIZE);
+      if (!mpc_param.holonomic)
+        mpc_ = std::make_shared<MPC::MPCPathPlanner>(mpc_param, two_wheeled_model(mpc_param));
+      else
+        mpc_ = std::make_shared<MPC::MPCPathPlanner>(mpc_param, omni_directional_model(mpc_param));
+      // 追加の制約等設定
+      auto init_func      = std::bind(&MPCPathPlanning::init_parameter, this, std::placeholders::_1);
+      auto add_cost_func  = std::bind(&MPCPathPlanning::add_cost_function, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
+      auto add_const_func = std::bind(&MPCPathPlanning::add_constraints, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
+      auto set_param_func = std::bind(&MPCPathPlanning::set_user_param, this, std::placeholders::_1);
+      mpc_->set_user_function(init_func, add_cost_func, add_const_func, set_param_func);
+      mpc_->init_solver();
       // publisher
       init_path_pub_  = create_publisher<nav_msgs::msg::Path>(INITPATH_TOPIC, rclcpp::QoS(10));
       opti_path_pub_  = create_publisher<nav_msgs::msg::Path>(OPTIPATH_TOPIC, rclcpp::QoS(10).reliable());
@@ -168,13 +169,26 @@ namespace mpc_navigation {
       obstacles_pub_  = create_publisher<visualization_msgs::msg::MarkerArray>("mpc_path_planning/obstacles", rclcpp::QoS(5));
       // subscriber
       goal_sub_ =
-          create_subscription<geometry_msgs::msg::PoseStamped>(TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {});
+          create_subscription<geometry_msgs::msg::PoseStamped>(TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+            control_params_.target_pose = msg->pose;
+            x_tar_                      = pose_to_vec6_t(msg->pose);
+            if (x_tar_) {
+              log_.set("x_tar", x_tar_.value()(3));
+              log_.set("y_tar", x_tar_.value()(4));
+              log_.set("theta_tar", x_tar_.value()(5));
+            }
+          });
       global_path_sub_ =
-          create_subscription<nav_msgs::msg::Path>(GLOBALPATH_TOPIC, rclcpp::QoS(10).reliable(), [&](const nav_msgs::msg::Path::SharedPtr msg) {});
-      odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(ODOM_TOPIC, rclcpp::QoS(10), [&](nav_msgs::msg::Odometry::SharedPtr msg) {});
+          create_subscription<nav_msgs::msg::Path>(GLOBALPATH_TOPIC, rclcpp::QoS(10).reliable(), [&](const nav_msgs::msg::Path::SharedPtr msg) {
+            ext::Pathd path = ros2_utils::make_path(*msg);
+            mpc_->set_global_path(path);
+          });
+      odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(ODOM_TOPIC, rclcpp::QoS(10),
+                                                               [&](nav_msgs::msg::Odometry::SharedPtr msg) { odom_vel_ = msg->twist.twist; });
       map_sub_  = create_subscription<nav_msgs::msg::OccupancyGrid>(MAP_TOPIC, rclcpp::QoS(10).reliable(),
                                                                     [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
-
+                                                                     map_ = ros2_utils::make_gridmap(*msg);
+                                                                     obstacles_detect();
                                                                    });
       log_.init_data_logger({"vx", "vy", "w", "u_vx", "u_vy", "u_w", "x_t", "y_t", "theta_t", "x_tar", "y_tar", "theta_tar"});
       publish_clock("/mpc_nav/control_clock", 1ms, rclcpp::QoS(10).reliable());
@@ -198,62 +212,56 @@ namespace mpc_navigation {
             RCLCPP_INFO(get_logger(), "planner end!");
           });
       timer_ = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
-        // if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0),
-        //                              tf2::durationFromSec(1.0))) { // 変換無いよ
-        //   RCLCPP_WARN(get_logger(), "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
-        //   stop_cmd();
-        //   return;
-        // }
-        // control_params_.control_enabled = false;
-        // auto map_to_base_link           = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
-        // if (map_to_base_link) {
-        //   auto transform = map_to_base_link.value().transform;
-        //   x_t_(0)        = odom_vel_.linear.x;
-        //   x_t_(1)        = odom_vel_.linear.y;
-        //   x_t_(2)        = odom_vel_.angular.z;
-        //   x_t_(3)        = transform.translation.x;
-        //   x_t_(4)        = transform.translation.y;
-        //   x_t_(5)        = tf2::getYaw(transform.rotation);
-        //   // log設定
-        //   log_.set("vx", x_t_(0));
-        //   log_.set("vy", x_t_(1));
-        //   log_.set("w", x_t_(2));
-        //   log_.set("x_t", x_t_(3));
-        //   log_.set("y_t", x_t_(4));
-        //   log_.set("theta_t", x_t_(5));
-        // }
-        // if (!x_tar_) {
-        //   return;
-        // }
-        // std::cout << "MAX threads NUM:" << THREAD_NUM << std::endl;
-        // std::cout << "x_t:" << x_t_.transpose() << std::endl;
-        // std::cout << "x_tar:" << x_tar_.value().transpose() << std::endl;
-        // // mppi計算
-        // const std::vector<MPC::vec3_t>& u                       = mppi_->solve(x_t_, x_tar_.value());
-        // const std::vector<MPC::vec6_t>& opt_path                = mppi_->get_opt_path();
-        // const std::vector<std::vector<MPC::vec6_t>> sample_path = mppi_->get_sample_path();
-        // const std::vector<double>& cost                          = mppi_->get_cost();
-        // mpc_msgs::msg::ControlCommand cmd;
-        // cmd.header                      = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
-        // control_params_.header          = cmd.header;
-        // control_params_.control_enabled = true;
-        // cmd.control_params              = control_params_;
-        // cmd.optimal_twists              = make_twist_multi_array(cmd.header, u);
-        // command_pub_->publish(cmd);
-        // MPC::vec3_t v_t;
-        // v_t = u[0];
+        if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0),
+                                     tf2::durationFromSec(1.0))) { // 変換無いよ
+          RCLCPP_WARN(get_logger(), "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
+          stop_cmd();
+          return;
+        }
+        control_params_.control_enabled = false;
+        auto map_to_base_link           = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
+        if (map_to_base_link) {
+          auto transform = map_to_base_link.value().transform;
+          x_t_(0)        = odom_vel_.linear.x;
+          x_t_(1)        = odom_vel_.linear.y;
+          x_t_(2)        = odom_vel_.angular.z;
+          x_t_(3)        = transform.translation.x;
+          x_t_(4)        = transform.translation.y;
+          x_t_(5)        = tf2::getYaw(transform.rotation);
+          obstacle_z_    = transform.translation.z;
+          // log設定
+          log_.set("vx", x_t_(0));
+          log_.set("vy", x_t_(1));
+          log_.set("w", x_t_(2));
+          log_.set("x_t", x_t_(3));
+          log_.set("y_t", x_t_(4));
+          log_.set("theta_t", x_t_(5));
+        }
+        if (!x_tar_) {
+          return;
+        }
+        std::cout << "x_t:" << x_t_.transpose() << std::endl;
+        std::cout << "x_tar:" << x_tar_.value().transpose() << std::endl;
+        // mpc計算
+        const std::vector<MPC::vec3_t>& u = mpc_->solve(x_t_, x_tar_.value());
+        const ext::Pathd& opt_path        = mpc_->get_opt_path();
+        const ext::Pathd& init_path       = mpc_->get_init_path();
+        mpc_msgs::msg::ControlCommand cmd;
+        cmd.header                      = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
+        control_params_.header          = cmd.header;
+        control_params_.control_enabled = true;
+        cmd.control_params              = control_params_;
+        cmd.optimal_twists              = make_twist_multi_array(cmd.header, u);
+        command_pub_->publish(cmd);
+        // log設定
+        log_.set("u_vx", u[0](0));
+        log_.set("u_vy", u[0](1));
+        log_.set("u_w", u[0](2));
+        solve_time_pub_->publish(ros2_utils::make_float32(mpc_->get_solve_time()));
+        opti_path_pub_->publish(ros2_utils::make_nav_path(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), opt_path));
+        init_path_pub_->publish(ros2_utils::make_nav_path(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), init_path));
         // // log設定
-        // log_.set("u_vx", v_t(0));
-        // log_.set("u_vy", v_t(1));
-        // log_.set("u_w", v_t(2));
-        // mppi_calc_time_pub_->publish(ros2_utils::make_float32(mppi_->get_calc_time()));
-        // nav_msgs::msg::Path opti_path_msg = make_nav_path(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), opt_path);
-        // opti_path_pub_->publish(opti_path_msg);
-        // visualization_msgs::msg::MarkerArray samples_marker =
-        //     make_samples_marker(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), sample_path, cost);
-        // sample_path_marker_pub_->publish(samples_marker);
-        // // log設定
-        // log_.publish();
+        log_.publish();
       });
     }
 
@@ -303,12 +311,11 @@ namespace mpc_navigation {
     geometry_msgs::msg::Twist odom_vel_;
     // pose
     // planner
-    // std::optional<GridMap> map_;
-    // std::optional<Pathd> global_path_;
-    // std::shared_ptr<MPCPathPlanner> planner_;
-
+    std::optional<ext::GridMap> map_;
+    mpc_msgs::msg::ControlParams control_params_;
     std::optional<MPC::vec6_t> x_tar_;
     MPC::vec6_t x_t_;
+    std::shared_ptr<MPC::MPCPathPlanner> mpc_;
 
     // model
     // 離散化した全方位移動ロボットモデル
@@ -328,7 +335,8 @@ namespace mpc_navigation {
       MX MJ         = MX::vertcat({lpf_xy_gain_, lpf_xy_gain_, lpf_theta_gain_});
       MX MMJ        = MX::ones(3) - MJ;
       MX vel_next   = times(MMJ, vel) + times(MJ, control);
-      MX pos_next   = pos + param.dt * vel_next;
+      MX pos_next   = pos + param.dt * MX::vertcat({vel_next(0) * cos(pos(2)) - vel_next(1) * sin(pos(2)),
+                                                    vel_next(0) * sin(pos(2)) + vel_next(1) * cos(pos(2)), vel_next(2)});
       MX state_next = MX::vertcat({vel_next, pos_next});
       return casadi::Function("omni_disc_model", {state, control}, {state_next});
     }
@@ -387,148 +395,138 @@ namespace mpc_navigation {
       return twist_multi_array;
     }
 
-    nav_msgs::msg::Path make_nav_path(const std_msgs::msg::Header& header, const std::vector<MPC::vec6_t>& path) {
-      nav_msgs::msg::Path ppath;
-      ppath.header = header;
-      std::vector<geometry_msgs::msg::PoseStamped> poses(path.size());
-      for (int i = 0; i < (int)path.size(); i++) {
-        poses.at(i).header = header;
-        poses.at(i).pose   = ros2_utils::make_geometry_pose(path[i](3), path[i](4), 0.1, path[i](5));
-      }
-      ppath.poses = poses;
-      return ppath;
+    // 障害物検出
+    struct obstacle_t {
+      Eigen::Vector2d pos;
+      double dist;
+      bool operator<(const obstacle_t& o) const { return o.dist < dist; };
+    };
+    double obstacle_z_;
+    std::priority_queue<obstacle_t> obstacles_;
+    visualization_msgs::msg::MarkerArray obstacles_marker_;
+    Eigen::Vector3d obstacle_size_;
+
+    void clear_obstacles() {
+      std::priority_queue<obstacle_t> empty;
+      obstacles_ = empty; // 要素の削除
     }
 
-    // 障害物検出
-    //   struct obstacle_t {
-    //     Vector2d pos;
-    //     double dist;
-    //     bool operator<(const obstacle_t& o) const { return o.dist < dist; };
-    //   };
-    //   double obstacle_z_;
-    //   std::priority_queue<obstacle_t> obstacles_;
-    //   visualization_msgs::msg::MarkerArray obstacles_marker_;
-    //   Vector3d obstacle_size_;
+    std::pair<casadi::DM, casadi::DM> set_obstacle(std_msgs::msg::ColorRGBA color) {
+      using namespace casadi;
+      using Sl                     = casadi::Slice;
+      casadi::DM dm_obstacles      = DM::zeros(2, OBSTACLES_MAX_SIZE);
+      casadi::DM dm_obstacles_size = MPC::set_value(Eigen::VectorXd(obstacle_size_.head(2)));
+      obstacle_t pre_obs;
+      casadi::DM dm_obs = DM::zeros(2);
+      for (size_t i = 0; i < OBSTACLES_MAX_SIZE; i++) {
+        Eigen::Vector2d obs_p = {EXECUSION_POINT_VALUE, EXECUSION_POINT_VALUE};
+        if (!obstacles_.empty()) {
+          obstacle_t obstacle = obstacles_.top();
+          if (i != 0) {
+            Eigen::Vector2d diff = pre_obs.pos - obstacle.pos;
+            if (diff.norm() >= (NEARBY_OBSTACLE_LIMIT * obstacle_size_.z()))
+              obs_p = obstacle.pos;
+            else { // 近い障害物は破棄
+              i--;
+              obstacles_.pop();
+              continue;
+            }
+          } else
+            obs_p = obstacle.pos;
+          pre_obs = obstacle;
+          obstacles_.pop();
+        }
+        MPC::set_value(dm_obs, Eigen::VectorXd(obs_p));
+        dm_obstacles(Sl(), i) = dm_obs;
+        obstacles_marker_.markers.at(i) =
+            ros2_utils::make_circle_maker(ros2_utils::make_header(MAP_FRAME, get_now()), ros2_utils::make_geometry_vector3(obs_p), i, color,
+                                          ros2_utils::make_geometry_vector3(obstacle_size_));
+      }
+      return std::make_pair(dm_obstacles, dm_obstacles_size);
+    }
 
-    //   void clear_obstacles() {
-    //     std::priority_queue<obstacle_t> empty;
-    //     obstacles_ = empty; // 要素の削除
-    //   }
+    void obstacles_detect() {
+      if (map_) {
+        auto start            = now();
+        Eigen::Vector2d robot = x_t_.tail(3).head(2);
+        // obstacle_z_    = 0.0;
+        clear_obstacles();
+        // 探索範囲計算
+        Eigen::Vector2d start_cell = map_.value().get_grid_pos(robot.x() - HALF_OBSTACLE_DETECT_DIST, robot.y() - HALF_OBSTACLE_DETECT_DIST);
+        Eigen::Vector2d end_cell   = map_.value().get_grid_pos(robot.x() + HALF_OBSTACLE_DETECT_DIST, robot.y() + HALF_OBSTACLE_DETECT_DIST);
+        size_t start_x             = static_cast<size_t>(start_cell.x());
+        size_t start_y             = static_cast<size_t>(start_cell.y());
+        size_t end_x               = static_cast<size_t>(end_cell.x());
+        size_t end_y               = static_cast<size_t>(end_cell.y());
+        if (!(0 <= start_cell.x() && start_cell.x() < map_.value().info.width)) start_x = 0;
+        if (!(0 <= start_cell.y() && start_cell.y() < map_.value().info.height)) start_y = 0;
+        if (!(0 <= end_cell.x() && end_cell.x() < map_.value().info.width)) end_x = map_.value().info.width;
+        if (!(0 <= end_cell.y() && end_cell.y() < map_.value().info.height)) end_y = map_.value().info.height;
+#if defined(OBSTACLE_DETECT_DEBUG_OUTPUT)
+        std::cout << "---------------------------------------------------" << std::endl;
+        std::cout << "start cell:" << start_x << "," << start_y << std::endl;
+        std::cout << "end cell:" << end_x << "," << end_y << std::endl;
+#endif
+        // 障害物探索
+        for (size_t y = start_y; y < end_y; y++) {
+          for (size_t x = start_x; x < end_x; x++) {
+            if (map_.value().is_wall(x, y)) {
+              Eigen::Vector2d obstacle = map_.value().grid_to_pos(x, y);
+              double dist              = (obstacle - robot).norm();
+              obstacles_.push({obstacle, dist});
+            }
+          }
+        }
+        // 障害物サイズ計算
+        double vel = x_t_.head(2).norm();
+        if (vel > mpc_->get_param().max_vel) vel = mpc_->get_param().max_vel;
+        double obstacle_size = common_utils::transform_range<double>(vel, 0.0, mpc_->get_param().max_vel, MIN_OBSTACLE_SIZE, MAX_OBSTACLE_SIZE);
+        double theta         = x_t_(5);
+        double x_size        = MIN_OBSTACLE_SIZE + (obstacle_size - MIN_OBSTACLE_SIZE) * std::abs(std::cos(theta));
+        double y_size        = MIN_OBSTACLE_SIZE + (obstacle_size - MIN_OBSTACLE_SIZE) * std::abs(std::sin(theta));
+        obstacle_size_       = {x_size, y_size, obstacle_size};
+#if defined(OBSTACLE_DETECT_DEBUG_OUTPUT)
+        std::cout << "---------------------------------------------------" << std::endl;
+        std::cout << "vel:" << vel << std::endl;
+        std::cout << "obstacle_size:" << obstacle_size_ << std::endl;
+#endif
 
-    //   std::pair<casadi::DM, casadi::DM> set_obstacle(std_msgs::msg::ColorRGBA color) {
-    //     using namespace casadi;
-    //     using Sl                     = casadi::Slice;
-    //     casadi::DM dm_obstacles      = DM::zeros(2, OBSTACLES_MAX_SIZE);
-    //     casadi::DM dm_obstacles_size = set_value(obstacle_size_.to_vector2());
-    //     obstacle_t pre_obs;
-    //     casadi::DM dm_obs = DM::zeros(2);
-    //     for (size_t i = 0; i < OBSTACLES_MAX_SIZE; i++) {
-    //       Vector2d obs_p = {EXECUSION_POINT_VALUE, EXECUSION_POINT_VALUE};
-    //       if (!obstacles_.empty()) {
-    //         obstacle_t obstacle = obstacles_.top();
-    //         if (i != 0) {
-    //           Vector2d diff = pre_obs.pos - obstacle.pos;
-    //           if (diff.norm() >= (NEARBY_OBSTACLE_LIMIT * obstacle_size_.z))
-    //             obs_p = obstacle.pos;
-    //           else { // 近い障害物は破棄
-    //             i--;
-    //             obstacles_.pop();
-    //             continue;
-    //           }
-    //         } else
-    //           obs_p = obstacle.pos;
-    //         pre_obs = obstacle;
-    //         obstacles_.pop();
-    //       }
-    //       set_value(dm_obs, obs_p);
-    //       dm_obstacles(Sl(), i)           = dm_obs;
-    //       obstacles_marker_.markers.at(i) = make_circle_maker(make_header(MAP_FRAME, get_now()), obs_p, i, color, obstacle_size_, obstacle_z_);
-    //     }
-    //     return std::make_pair(dm_obstacles, dm_obstacles_size);
-    //   }
+#if defined(OBSTACLE_DETECT_DEBUG_OUTPUT)
+        std::cout << "obstacles size:" << obstacles_.size() << std::endl;
+        std::cout << "obstacles detect time:" << (now() - start).seconds() << std::endl;
+#endif
+      }
+    }
 
-    //   void obstacles_detect(Pose3d robot_pose) {
-    //     if (map_) {
-    //       auto start     = now();
-    //       Vector2d robot = {robot_pose.position.x, robot_pose.position.y};
-    //       obstacle_z_    = robot_pose.position.z;
-    //       clear_obstacles();
-    //       // 探索範囲計算
-    //       Vector2d start_cell = map_.value().get_grid_pos(robot.x - HALF_OBSTACLE_DETECT_DIST, robot.y - HALF_OBSTACLE_DETECT_DIST);
-    //       Vector2d end_cell   = map_.value().get_grid_pos(robot.x + HALF_OBSTACLE_DETECT_DIST, robot.y + HALF_OBSTACLE_DETECT_DIST);
-    //       size_t start_x      = static_cast<size_t>(start_cell.x);
-    //       size_t start_y      = static_cast<size_t>(start_cell.y);
-    //       size_t end_x        = static_cast<size_t>(end_cell.x);
-    //       size_t end_y        = static_cast<size_t>(end_cell.y);
-    //       if (!(0 <= start_cell.x && start_cell.x < map_.value().info.width)) start_x = 0;
-    //       if (!(0 <= start_cell.y && start_cell.y < map_.value().info.height)) start_y = 0;
-    //       if (!(0 <= end_cell.x && end_cell.x < map_.value().info.width)) end_x = map_.value().info.width;
-    //       if (!(0 <= end_cell.y && end_cell.y < map_.value().info.height)) end_y = map_.value().info.height;
-    // #if defined(OBSTACLE_DETECT_DEBUG_OUTPUT)
-    //       std::cout << "---------------------------------------------------" << std::endl;
-    //       std::cout << "start cell:" << start_x << "," << start_y << std::endl;
-    //       std::cout << "end cell:" << end_x << "," << end_y << std::endl;
-    // #endif
-    //       // 障害物探索
-    //       for (size_t y = start_y; y < end_y; y++) {
-    //         for (size_t x = start_x; x < end_x; x++) {
-    //           if (map_.value().is_wall(x, y)) {
-    //             Vector2d obstacle = map_.value().grid_to_pos(x, y);
-    //             double dist       = (obstacle - robot).norm();
-    //             obstacles_.push({obstacle, dist});
-    //           }
-    //         }
-    //       }
-    //       // 障害物サイズ計算
-    //       double vel = now_vel_.linear.norm();
-    //       if (vel > mpc_config_.max_vel) vel = mpc_config_.max_vel;
-    //       double obstacle_size = transform_range<double>(vel, 0.0, mpc_config_.max_vel, MIN_OBSTACLE_SIZE, MAX_OBSTACLE_SIZE);
-    //       double theta         = robot_pose.orientation.get_rpy().z;
-    //       double x_size        = MIN_OBSTACLE_SIZE + (obstacle_size - MIN_OBSTACLE_SIZE) * std::abs(cos(theta));
-    //       double y_size        = MIN_OBSTACLE_SIZE + (obstacle_size - MIN_OBSTACLE_SIZE) * std::abs(sin(theta));
-    //       obstacle_size_       = {x_size, y_size, obstacle_size};
-    // #if defined(OBSTACLE_DETECT_DEBUG_OUTPUT)
-    //       std::cout << "---------------------------------------------------" << std::endl;
-    //       std::cout << "vel:" << vel << std::endl;
-    //       std::cout << "obstacle_size:" << obstacle_size_ << std::endl;
-    // #endif
+    // MPU追加制約
+    casadi::MX mx_obstacles_, mx_obstacles_size_;
+    void init_parameter(casadi::Opti& opti) {
+      mx_obstacles_      = opti.parameter(2, OBSTACLES_MAX_SIZE); // 障害物パラメータ
+      mx_obstacles_size_ = opti.parameter(2);
+    }
 
-    // #if defined(OBSTACLE_DETECT_DEBUG_OUTPUT)
-    //       std::cout << "obstacles size:" << obstacles_.size() << std::endl;
-    //       std::cout << "obstacles detect time:" << (now() - start).seconds() << std::endl;
-    // #endif
-    //     }
-    //   }
+    void add_cost_function(casadi::MX& cost, const casadi::MX& X, const casadi::MX& U) {} // ユーザー定義コスト関数の追加
 
-    //   // MPU追加制約
-    //   casadi::MX mx_obstacles_, mx_obstacles_size_;
-    //   void init_parameter(casadi::Opti& opti) {
-    //     mx_obstacles_      = opti.parameter(2, OBSTACLES_MAX_SIZE); // 障害物パラメータ
-    //     mx_obstacles_size_ = opti.parameter(2);
-    //   }
+    void add_constraints(casadi::Opti& opti, const casadi::MX& X, const casadi::MX& U) // ユーザー定義制約の追加
+    {
+      using namespace casadi;
+      using Sl = casadi::Slice;
+      for (size_t i = 1; i < (size_t)X.size2(); i++) {
+        for (size_t j = 0; j < OBSTACLES_MAX_SIZE; j++) {
+          opti.subject_to(MPC::get_guard_circle_subject(X(Sl(3, 5), i), mx_obstacles_(Sl(0, 2), j),
+                                                        MX::vertcat({mx_obstacles_size_(Sl(0)), mx_obstacles_size_(Sl(1))}),
+                                                        "keep out")); // 障害物制約
+        }
+      }
+    }
 
-    //   void add_cost_function(casadi::MX& cost, const casadi::MX& X, const casadi::MX& U) {} // ユーザー定義コスト関数の追加
-
-    //   void add_constraints(casadi::Opti& opti, const casadi::MX& X, const casadi::MX& U) // ユーザー定義制約の追加
-    //   {
-    //     using namespace casadi;
-    //     using Sl = casadi::Slice;
-    //     for (size_t i = 1; i < (size_t)X.size2(); i++) {
-    //       for (size_t j = 0; j < OBSTACLES_MAX_SIZE; j++) {
-    //         opti.subject_to(get_guard_circle_subject(X(Sl(3, 5), i), mx_obstacles_(Sl(0, 2), j),
-    //                                                  MX::vertcat({mx_obstacles_size_(Sl(0)), mx_obstacles_size_(Sl(1))}),
-    //                                                  "keep out")); // 障害物制約
-    //       }
-    //     }
-    //   }
-
-    //   void set_user_param(casadi::Opti& opti) // ユーザー定義パラメータの設定
-    //   {
-    //     auto dm_obstacles = set_obstacle(make_color(1.0, 0.0, 0.0, 0.1));
-    //     opti.set_value(mx_obstacles_, dm_obstacles.first);       // 障害物の位置追加
-    //     opti.set_value(mx_obstacles_size_, dm_obstacles.second); // 障害物のsize追加
-    //     obstacles_pub_->publish(obstacles_marker_);
-    //   }
+    void set_user_param(casadi::Opti& opti) // ユーザー定義パラメータの設定
+    {
+      auto dm_obstacles = set_obstacle(ros2_utils::make_color(1.0, 0.0, 0.0, 0.1));
+      opti.set_value(mx_obstacles_, dm_obstacles.first);       // 障害物の位置追加
+      opti.set_value(mx_obstacles_size_, dm_obstacles.second); // 障害物のsize追加
+      obstacles_pub_->publish(obstacles_marker_);
+    }
   };
 } // namespace mpc_navigation
 #include <rclcpp_components/register_node_macro.hpp>

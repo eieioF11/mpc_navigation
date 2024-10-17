@@ -10,25 +10,24 @@ from launch.actions import DeclareLaunchArgument
 from launch.actions import IncludeLaunchDescription
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
+import launch_ros.actions
 
 
 def generate_launch_description():
     pkg_dir = get_package_share_directory('mpc_path_planning')
-    params = [
-        DeclareLaunchArgument('config',default_value=os.path.join(pkg_dir, "config", "mpc_path_planning_param.yaml")),
-    ]
     list = [
+        launch_ros.actions.SetParameter(name='use_sim_time', value=False),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 [os.path.join(get_package_share_directory("data_logger"), "launch"), "/data_logger.launch.py"]
             ),
         ),
         Node(
-            package='mpc_path_planning',
-            executable='mpc_path_planning',
+            package='global_path_planning',
+            executable='global_path_planning',
             namespace='',
             output="screen",
-            parameters=[LaunchConfiguration('config')],
+            parameters=[os.path.join(get_package_share_directory('global_path_planning'), "config", "global_path_planning_param.yaml")],
             # prefix=['valgrind --tool=callgrind'],
             # prefix=['xterm -e valgrind --tool=callgrind'],
             # prefix=['valgrind --tool=callgrind --dump-instr=yes -v --instr-atstart=no --verbose'],
@@ -36,31 +35,42 @@ def generate_launch_description():
         ),
         Node(
             package='mpc_path_planning',
-            executable='global_path_planning',
+            executable='mpc_path_planning',
             namespace='',
             output="screen",
-            parameters=[LaunchConfiguration('config')],
+            parameters=[os.path.join(pkg_dir, "config", "mpc_path_planning_param.yaml")],
             # prefix=['valgrind --tool=callgrind'],
+            # prefix=['xterm -e valgrind --tool=callgrind'],
+            # prefix=['valgrind --tool=callgrind --dump-instr=yes -v --instr-atstart=no --verbose'],
             respawn=True,
         ),
         Node(
-            package='mpc_path_planning',
+            package='control',
             executable='control',
             namespace='',
-            output="screen",
-            parameters=[LaunchConfiguration('config')],
-            # prefix=['valgrind --tool=callgrind'],
-            # prefix=['xterm -e valgrind --tool=callgrind'],
+            # output="screen",
+            # arguments=['--ros-args', '--log-level', 'WARN'],
+            parameters=[os.path.join(get_package_share_directory('control'), "config", "control_param.yaml")],
             respawn=True,
         ),
-        # Node(
-        #     package='twist_switcher',
-        #     executable='twist_switcher',
-        #     namespace='',
-        #     output="screen",
-        #     parameters=[os.path.join(pkg_dir, "config", "twist_switcher_param.yaml")],
-        #     respawn=True,
-        # )
+        Node(
+            package='pointcloud_to_grid',
+            executable='pointcloud_to_grid',
+            namespace='',
+            # output="screen",
+            arguments=['--ros-args', '--log-level', 'WARN'],
+            parameters=[os.path.join(get_package_share_directory('pointcloud_to_grid'), "config", "pointcloud_to_grid_param.yaml")],
+            respawn=True,
+        ),
+        Node(
+            package='cost_map',
+            executable='cost_map',
+            namespace='',
+            # output="screen",
+            # arguments=['--ros-args', '--log-level', 'WARN'],
+            parameters=[os.path.join(get_package_share_directory('cost_map'), "config", "cost_map_param.yaml")],
+            respawn=True,
+        ),
     ]
 
-    return LaunchDescription(params + list)
+    return LaunchDescription(list)

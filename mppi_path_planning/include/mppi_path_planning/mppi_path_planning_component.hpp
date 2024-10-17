@@ -35,9 +35,7 @@
 // common_utils
 #define USE_ROS2
 #include "common_utils/common_utils.hpp"
-#define USE_ROS2_OCCUPANCY_GRID
-#include "common_utils/ext/grid_map.hpp"
-
+// planner
 #include "mppi/mppi.hpp"
 
 #define _ENABLE_ATOMIC_ALIGNMENT_FIX
@@ -188,12 +186,10 @@ namespace mpc_navigation {
         cmd.control_params              = control_params_;
         cmd.optimal_twists              = make_twist_multi_array(cmd.header, u);
         command_pub_->publish(cmd);
-        MPPI::vec3_t v_t;
-        v_t = u[0];
         // log設定
-        log_.set("u_vx", v_t(0));
-        log_.set("u_vy", v_t(1));
-        log_.set("u_w", v_t(2));
+        log_.set("u_vx", u[0](0));
+        log_.set("u_vy", u[0](1));
+        log_.set("u_w", u[0](2));
         solve_time_pub_->publish(ros2_utils::make_float32(mppi_->get_solve_time()));
         nav_msgs::msg::Path opti_path_msg = make_nav_path(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), opt_path);
         opti_path_pub_->publish(opti_path_msg);
