@@ -17,6 +17,12 @@ sudo apt install  coinor-libipopt-dev gfortran libblas-dev liblapack-dev libmeti
 cd ros2_ws/src
 git clone https://github.com/eieioF11/casadi_ros2.git
 ```
+## map_tools Installation
+https://github.com/eieioF11/map_tools
+```bash
+cd ros2_ws/src
+git clone https://github.com/eieioF11/map_tools.git
+```
 
 ## Repository Clone
 ```bash
