@@ -41,7 +41,7 @@ mpc_path_planning_node:
         terminal_distance: 0.45
         ipopt: #ソルバー設定
           sb: "yes" # コンソールにヘッダを出力しない
-          linear_solver: "ma27" # mumpsは遅い ma27,ma57,ma86,ma97はHSLライブラリ必要 (mumps:40msくらい,ma27:10msくらい)
+          linear_solver: "mumps" # mumpsは遅い ma27,ma57,ma86,ma97はHSLライブラリ必要 (mumps:40msくらい,ma27:10msくらい)
           max_iter: 1000 #最大反復回数 def 500
           acceptable_tol: 0.000001 #収束許容値 def 0.000001
           compl_inf_tol: 0.0001 #相補性条件の「許容」しきい値 def 0.0001

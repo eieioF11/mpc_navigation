@@ -60,6 +60,15 @@ def generate_launch_description():
             parameters=[os.path.join(pkg_dir, "config", "cost_map_param.yaml")],
             respawn=True,
         ),
+        Node(
+            package='scan_to_pointcloud',
+            executable='scan_to_pointcloud',
+            namespace='',
+            # output="screen",
+            # arguments=['--ros-args', '--log-level', 'WARN'],
+            parameters=[os.path.join(pkg_dir, "config", "scan_to_pointcloud_param.yaml")],
+            respawn=True,
+        ),
     ]
 
     return LaunchDescription(list)
