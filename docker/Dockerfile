@@ -54,6 +54,9 @@ RUN git clone https://github.com/eieioF11/ros2_common_tools.git
 WORKDIR /home/user/$ROS_WS/src/ros2_common_tools
 RUN git submodule update --init --recursive
 
+WORKDIR /home/user/$ROS_WS
+COPY ../ /home/user/$ROS_WS/src/mpc_navigation
+
 # 環境設定
 RUN echo "source /opt/ros/$ROS_DISTRO/setup.bash" >> ~/.bashrc
 RUN echo "source /home/user/$ROS_WS/install/local_setup.bash" >> ~/.bashrc
