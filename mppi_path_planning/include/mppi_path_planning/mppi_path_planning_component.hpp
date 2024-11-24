@@ -36,7 +36,8 @@
 #define USE_ROS2
 #include "common_utils/common_utils.hpp"
 // planner
-#include "mppi/mppi.hpp"
+// #include "mppi/mppi.hpp"
+#include "mppi/mppi_gpu.hpp"
 
 #define _ENABLE_ATOMIC_ALIGNMENT_FIX
 
