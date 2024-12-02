@@ -3,9 +3,9 @@
 <package format="3">
   <name>global_path_planning</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>global path planning node</description>
   <maintainer email="eieioeiji0501@gmail.com">f11</maintainer>
-  <license>TODO: License declaration</license>
+  <license>Apache License 2.0</license>
 
   <buildtool_depend>ament_cmake_auto</buildtool_depend>
 
