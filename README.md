@@ -1,6 +1,6 @@
 # mpc_navigation
 
-![workflow](https://github.com/eieioF11/extension_rviz_plugins/actions/workflows/release.yml/badge.svg)
+![workflow](https://github.com/eieioF11/mpc_navigation/actions/workflows/release.yml/badge.svg)
 # Dependence
 - [ros2_common_tools](https://github.com/eieioF11/ros2_common_tools)
 - [casadi_ros2](https://github.com/eieioF11/casadi_ros2)
