@@ -4,11 +4,11 @@
 namespace planner {
   class ExtensionAStar : public GridPathPlanner {
     double weight_ = 0.04;
+
   public:
-    ExtensionAStar() : GridPathPlanner() {}                             // 入力するマップは0~100の距離場
-    ExtensionAStar(double weight) : GridPathPlanner() {weight_ = weight;}                             // 入力するマップは0~100の距離場
-    std::vector<Eigen::Vector2d> planning(const Eigen::Vector2d& start, const Eigen::Vector2d& end)
-    {
+    ExtensionAStar() : GridPathPlanner() {}                                 // 入力するマップは0~100の距離場
+    ExtensionAStar(double weight) : GridPathPlanner() { weight_ = weight; } // 入力するマップは0~100の距離場
+    std::vector<Eigen::Vector2d> planning(const Eigen::Vector2d& start, const Eigen::Vector2d& end) {
       std::vector<Eigen::Vector2d> path;
       if (!map_) {
         std::cerr << "[ERROR]grid map is not set" << std::endl;
@@ -21,7 +21,7 @@ namespace planner {
         return path;
       }
 
-      if (common_utils::approx_eq<double>(start,end)) {
+      if (common_utils::approx_eq<double>(start, end)) {
         path.push_back(start);
         return path;
       }
@@ -43,21 +43,22 @@ namespace planner {
           return dpath;
         }
         // 基準ノードを選ぶ
-        auto min_itr = std::min_element(std::execution::par_unseq,open.begin(), open.end(), [&](GridNode& a, GridNode& b) { return a.score() < b.score(); });
+        auto min_itr =
+            std::min_element(std::execution::par_unseq, open.begin(), open.end(), [&](GridNode& a, GridNode& b) { return a.score() < b.score(); });
         // スコア最小ノードを基準にする
         GridNode n = *min_itr;
         open.erase(min_itr);
         // 基準ノードをクローズ
         closed.push_back(n);
         // 基準ノードから8方向オープン
-        for (const Eigen::Vector2d & d : nb) {
+        for (const Eigen::Vector2d& d : nb) {
           Eigen::Vector2d np = n.pos + d;
-          if (common_utils::approx_eq<double>(np,end_v)) {
+          if (common_utils::approx_eq<double>(np, end_v)) {
             path.push_back(map_->grid_to_pos(np));
             // closedから逆順にパスを取得
             Eigen::Vector2d parent = closed.back().pos;
             for (auto it = closed.rbegin(); it != closed.rend(); it++) {
-              if (common_utils::approx_eq<double>((*it).pos,parent)) {
+              if (common_utils::approx_eq<double>((*it).pos, parent)) {
                 path.insert(path.begin(), map_->grid_to_pos((*it).pos));
                 parent = (*it).parent;
               }

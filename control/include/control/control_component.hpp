@@ -66,7 +66,7 @@ namespace mpc_navigation {
       std::vector<double> min_vel = param<std::vector<double>>("control.min_vel", std::vector<double>{-0.3, 0.0, -1.0});
       std::vector<double> max_vel = param<std::vector<double>>("control.max_vel", std::vector<double>{0.3, 0.0, 1.0});
       // publisher
-      log_.init_data_logger({"vx", "vy", "w", "u_vx", "u_vy", "u_w", "target_dist", "target_diff_angle","vel","angular"});
+      log_.init_data_logger({"vx", "vy", "w", "u_vx", "u_vy", "u_w", "target_dist", "target_diff_angle", "vel", "angular"});
       set_time_sync("/mpc_nav/control_clock", rclcpp::QoS(10).reliable());
       cmd_vel_pub_      = create_publisher<geometry_msgs::msg::Twist>(CMD_VEL_TOPIC, rclcpp::QoS(10));
       control_time_pub_ = create_publisher<std_msgs::msg::Float32>("control/control_time", rclcpp::QoS(10));
@@ -164,9 +164,7 @@ namespace mpc_navigation {
       }
     }
 
-    ~Control() {
-      cmd_vel_pub_->publish(ros2_utils::stop());
-    }
+    ~Control() { cmd_vel_pub_->publish(ros2_utils::stop()); }
 
   private:
     int THREAD_NUM;

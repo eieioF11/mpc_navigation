@@ -78,7 +78,8 @@ namespace mpc_navigation {
       goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
           TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) { end_ = pose_to_vector2d(msg->pose); });
       map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
-          MAP_TOPIC, rclcpp::QoS(10).reliable(), [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { planner_->set_map(ros2_utils::make_gridmap(*msg)); });
+          MAP_TOPIC, rclcpp::QoS(10).reliable(),
+          [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { planner_->set_map(ros2_utils::make_gridmap(*msg)); });
       timer_     = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
         if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0),
                                          tf2::durationFromSec(1.0))) { // 変換無いよ
@@ -95,7 +96,7 @@ namespace mpc_navigation {
         if (!end_) {
           return;
         }
-        std::vector<Eigen::Vector2d> path = planner_->planning(start,end_.value());
+        std::vector<Eigen::Vector2d> path = planner_->planning(start, end_.value());
         path_pub_->publish(make_path(path));
       });
       reset_srv_ = create_service<std_srvs::srv::SetBool>(
@@ -138,12 +139,12 @@ namespace mpc_navigation {
       return v;
     }
 
-    nav_msgs::msg::Path make_path(const std::vector<Eigen::Vector2d> &path) {
+    nav_msgs::msg::Path make_path(const std::vector<Eigen::Vector2d>& path) {
       nav_msgs::msg::Path path_msg;
       path_msg.header = ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now());
-      for (const Eigen::Vector2d &p : path) {
+      for (const Eigen::Vector2d& p : path) {
         geometry_msgs::msg::PoseStamped pose;
-        pose.header = ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now());
+        pose.header          = ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now());
         pose.pose.position.x = p.x();
         pose.pose.position.y = p.y();
         pose.pose.position.z = 0.0;

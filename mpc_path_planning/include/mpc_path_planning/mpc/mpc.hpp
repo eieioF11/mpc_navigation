@@ -304,7 +304,7 @@ namespace MPC {
         for (size_t t = 0; t < param_.T; ++t) {
           if (global_path_) {
             // グリッドパスプランニングによる初期値設定
-            double glen      = (step_ * (start_index + t));
+            double glen = (step_ * (start_index + t));
             if (glen > path_len_) glen = path_len_;
             Eigen::Vector3d lerp_p = global_path_.value().lerp(glen);
             lerp_p(2)              = x_t(5);
@@ -317,8 +317,8 @@ namespace MPC {
               vel(1)          = 0.0;
               u_init(Sl(), t) = vel;
             }
-            x_init_(Sl(), t + 1) = DM::vertcat({vel, pos});
-            dm_X_ref(Sl(), t + 1) = DM::vertcat({vel, pos});
+            x_init_(Sl(), t + 1)     = DM::vertcat({vel, pos});
+            dm_X_ref(Sl(), t + 1)    = DM::vertcat({vel, pos});
             init_path_.points[t]     = lerp_p;
             init_path_.points[t].z() = (double)pos(2);
           } else {

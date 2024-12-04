@@ -9,8 +9,7 @@ namespace planner {
 
   public:
     WavePropagation(bool use_dist_map = false) : GridPathPlanner() { use_dist_map_ = use_dist_map; }
-    std::vector<Eigen::Vector2d> planning(const Eigen::Vector2d& start, const Eigen::Vector2d& end)
-    {
+    std::vector<Eigen::Vector2d> planning(const Eigen::Vector2d& start, const Eigen::Vector2d& end) {
       std::vector<Eigen::Vector2d> path;
       if (!map_) {
         std::cerr << "[ERROR]grid map is not set" << std::endl;
@@ -23,7 +22,7 @@ namespace planner {
         return path;
       }
 
-      if (common_utils::approx_eq<double>(start,end)) {
+      if (common_utils::approx_eq<double>(start, end)) {
         path.push_back(start);
         return path;
       }

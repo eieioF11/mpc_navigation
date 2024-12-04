@@ -10,11 +10,10 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdio.h>
 #include <unistd.h>
 #include <vector>
-#include <iostream>
-#include <sstream>
 // OpenMP
 #include <omp.h>
 // Eigen
@@ -26,7 +25,8 @@
 #define LOG_LEVEL_WARN 2
 #define LOG_LEVEL_INFO 1
 
-#define LOG_LEVEL LOG_LEVEL_INFO
+// #define LOG_LEVEL LOG_LEVEL_INFO
+#define LOG_LEVEL 0
 
 namespace MPC {
   constexpr int DIM_U = 3;
@@ -35,27 +35,26 @@ namespace MPC {
   typedef Eigen::Matrix<double, DIM_X, 1> vec6_t;
 
   template <typename FLOATING_TYPE = double>
-  inline void set_value(casadi::DM& dm, const std::vector<FLOATING_TYPE>& value,size_t start_index = 0) {
-    std::copy(value.data(), value.data()+value.size(), dm.ptr()+start_index);
+  inline void set_value(casadi::DM& dm, const std::vector<FLOATING_TYPE>& value, size_t start_index = 0) {
+    std::copy(value.data(), value.data() + value.size(), dm.ptr() + start_index);
   }
 
   template <typename FLOATING_TYPE = double>
   inline void set_value(casadi::DM& dm, const Eigen::VectorX<FLOATING_TYPE>& value) {
-    std::copy(value.data(), value.data()+value.size(), dm.ptr());
+    std::copy(value.data(), value.data() + value.size(), dm.ptr());
   }
-
 
   template <typename FLOATING_TYPE = double>
   inline casadi::DM set_value(const std::vector<FLOATING_TYPE>& value) {
     casadi::DM dm = casadi::DM::zeros(value.size());
-    std::copy(value.data(), value.data()+value.size(), dm.ptr());
+    std::copy(value.data(), value.data() + value.size(), dm.ptr());
     return dm;
   }
 
   template <typename FLOATING_TYPE = double>
   inline casadi::DM set_value(const Eigen::VectorX<FLOATING_TYPE>& value) {
     casadi::DM dm = casadi::DM::zeros(value.size());
-    std::copy(value.data(), value.data()+value.size(), dm.ptr());
+    std::copy(value.data(), value.data() + value.size(), dm.ptr());
     return dm;
   }
 

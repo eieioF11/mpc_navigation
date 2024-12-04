@@ -62,29 +62,33 @@ namespace mpc_navigation {
       PLANNING_PERIOD = param<double>("mppi_path_planning.planning_period", 0.1);
       // mppi
       MPPI::param_t mppi_param;
-      mppi_param.T                  = param<int>("mppi_path_planning.mppi.T", 40);
-      mppi_param.K                  = param<int>("mppi_path_planning.mppi.K", 500);
-      mppi_param.J                  = param<double>("mppi_path_planning.mppi.J", 0.1);
-      mppi_param.dt                 = param<double>("mppi_path_planning.mppi.dt", 0.01);
-      mppi_param.lambda             = param<double>("mppi_path_planning.mppi.lambda", 1.0);
-      mppi_param.alpha              = param<double>("mppi_path_planning.mppi.alpha", 0.2);
-      Eigen::VectorXd sigma_vec = common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.sigma", std::vector<double>{0.5, 0.0001, 2.5}));
-      Eigen::VectorXd state_weight_vec = common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.weight.state", std::vector<double>{10.0, 0, 1.0, 800.0, 800.0, 0.0}));
-      Eigen::VectorXd control_weight_vec = common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.weight.control", std::vector<double>{2.0, 0.0, 5.0}));
-      Eigen::VectorXd terminal_weight_vec = common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.weight.terminal", std::vector<double>{0.0, 0.0, 0.0, 1200.0, 1200.0, 1.0}));
-      mppi_param.sigma               = sigma_vec.array().matrix().asDiagonal();
-      mppi_param.Q                   = state_weight_vec.array().matrix().asDiagonal();
-      mppi_param.R                   = control_weight_vec.array().matrix().asDiagonal();
-      mppi_param.Q_T                 = terminal_weight_vec.array().matrix().asDiagonal();
+      mppi_param.T      = param<int>("mppi_path_planning.mppi.T", 40);
+      mppi_param.K      = param<int>("mppi_path_planning.mppi.K", 500);
+      mppi_param.J      = param<double>("mppi_path_planning.mppi.J", 0.1);
+      mppi_param.dt     = param<double>("mppi_path_planning.mppi.dt", 0.01);
+      mppi_param.lambda = param<double>("mppi_path_planning.mppi.lambda", 1.0);
+      mppi_param.alpha  = param<double>("mppi_path_planning.mppi.alpha", 0.2);
+      Eigen::VectorXd sigma_vec =
+          common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.sigma", std::vector<double>{0.5, 0.0001, 2.5}));
+      Eigen::VectorXd state_weight_vec = common_utils::set_vectorx<double>(
+          param<std::vector<double>>("mppi_path_planning.mppi.weight.state", std::vector<double>{10.0, 0, 1.0, 800.0, 800.0, 0.0}));
+      Eigen::VectorXd control_weight_vec =
+          common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.weight.control", std::vector<double>{2.0, 0.0, 5.0}));
+      Eigen::VectorXd terminal_weight_vec = common_utils::set_vectorx<double>(
+          param<std::vector<double>>("mppi_path_planning.mppi.weight.terminal", std::vector<double>{0.0, 0.0, 0.0, 1200.0, 1200.0, 1.0}));
+      mppi_param.sigma = sigma_vec.array().matrix().asDiagonal();
+      mppi_param.Q     = state_weight_vec.array().matrix().asDiagonal();
+      mppi_param.R     = control_weight_vec.array().matrix().asDiagonal();
+      mppi_param.Q_T   = terminal_weight_vec.array().matrix().asDiagonal();
       std::cout << "sigma:\n" << mppi_param.sigma << std::endl;
       std::cout << "Q:\n" << mppi_param.Q << std::endl;
       std::cout << "R:\n" << mppi_param.R << std::endl;
       std::cout << "Q_T:\n" << mppi_param.Q_T << std::endl;
-      mppi_param.window_size       = param<double>("mppi_path_planning.mppi.window_size", 70.0);
-      mppi_param.obstacle_cost     = param<double>("mppi_path_planning.mppi.obstacle_cost", 2000.0);
-      mppi_param.terminal_distance = param<double>("mppi_path_planning.mppi.terminal_distance", 0.1);
-      std::vector<double> min_vel  = param<std::vector<double>>("mppi_path_planning.min_vel", std::vector<double>{-0.3, 0.0, -1.0});
-      std::vector<double> max_vel  = param<std::vector<double>>("mppi_path_planning.max_vel", std::vector<double>{0.3, 0.0, 1.0});
+      mppi_param.window_size         = param<double>("mppi_path_planning.mppi.window_size", 70.0);
+      mppi_param.obstacle_cost       = param<double>("mppi_path_planning.mppi.obstacle_cost", 2000.0);
+      mppi_param.terminal_distance   = param<double>("mppi_path_planning.mppi.terminal_distance", 0.1);
+      std::vector<double> min_vel    = param<std::vector<double>>("mppi_path_planning.min_vel", std::vector<double>{-0.3, 0.0, -1.0});
+      std::vector<double> max_vel    = param<std::vector<double>>("mppi_path_planning.max_vel", std::vector<double>{0.3, 0.0, 1.0});
       mppi_param.use_cost_map        = param<bool>("mppi_path_planning.cost_map", true);
       mppi_param.max_cost_map_value  = param<double>("mppi_path_planning.max_cost_map_value", 0.7);
       mppi_param.min_cost_map_value  = param<double>("mppi_path_planning.min_cost_map_value", 0.5);
@@ -102,11 +106,11 @@ namespace mpc_navigation {
       control_params_.dt              = mppi_param.dt;
       // publisher
       log_.init_data_logger({"vx", "vy", "w", "u_vx", "u_vy", "u_w", "x_t", "y_t", "theta_t", "x_tar", "y_tar", "theta_tar"});
-      publish_clock("/mpc_nav/control_clock", 1ms,rclcpp::QoS(10).reliable());
+      publish_clock("/mpc_nav/control_clock", 1ms, rclcpp::QoS(10).reliable());
       command_pub_            = create_publisher<mpc_msgs::msg::ControlCommand>("/mpc_nav/control_command", rclcpp::QoS(10).reliable());
       opti_path_pub_          = create_publisher<nav_msgs::msg::Path>("mppi/opti_path", rclcpp::QoS(10).reliable());
       sample_path_marker_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("mppi/sample_path", rclcpp::QoS(10));
-      solve_time_pub_     = create_publisher<std_msgs::msg::Float32>("/mpc_nav/solve_time", rclcpp::QoS(10));
+      solve_time_pub_         = create_publisher<std_msgs::msg::Float32>("/mpc_nav/solve_time", rclcpp::QoS(10));
       // subscriber
       map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
           MAP_TOPIC, rclcpp::QoS(10).reliable(),
@@ -326,7 +330,8 @@ namespace mpc_navigation {
     }
 
     visualization_msgs::msg::MarkerArray make_samples_marker(const std_msgs::msg::Header& header,
-                                                             const std::vector<std::vector<MPPI::vec6_t>>& sample_path,const std::vector<double>& cost) {
+                                                             const std::vector<std::vector<MPPI::vec6_t>>& sample_path,
+                                                             const std::vector<double>& cost) {
       double max_cost = *std::max_element(cost.begin(), cost.end());
       double min_cost = *std::min_element(cost.begin(), cost.end());
       visualization_msgs::msg::MarkerArray markers;
@@ -342,7 +347,7 @@ namespace mpc_navigation {
         marker.scale.x            = 0.01;
         marker.color.a            = 0.3;
         marker.color.g            = 0.5;
-        double s = common_utils::transform_range<double>(cost[i], min_cost, max_cost, 0.0, 1.0);
+        double s                  = common_utils::transform_range<double>(cost[i], min_cost, max_cost, 0.0, 1.0);
         marker.color.r            = 1.0 - s;
         marker.color.b            = s;
         size_t path_num           = sample_path[i].size();

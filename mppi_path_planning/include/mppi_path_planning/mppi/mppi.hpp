@@ -196,7 +196,7 @@ namespace MPPI {
       u_.resize(param_.T);
       for (auto& u : u_)
         u = vec3_t::Zero(DIM_U, 1);
-      u_pre_ = u_;
+      u_pre_     = u_;
       u_nominal_ = u_;
       opt_path_.resize(param_.T);
       // inverse calculation
@@ -225,9 +225,7 @@ namespace MPPI {
      *
      * @param u ノミナルシーケンス(制御入力系列)
      */
-    void set_nominal_sqeuence(const std::vector<control_t>& u) {
-      u_nominal_ = u;
-    }
+    void set_nominal_sqeuence(const std::vector<control_t>& u) { u_nominal_ = u; }
     /**
      * @brief 最適化計算
      *
@@ -288,7 +286,7 @@ namespace MPPI {
       size_t U_N = u_.size();
       std::copy(u_.begin() + 1, u_.end(), u_pre_.begin());
       u_pre_[U_N - 1] = u_[U_N - 1];
-      solve_time_      = omp_get_wtime() - ts;
+      solve_time_     = omp_get_wtime() - ts;
       log_info("solve time:%f[s]", solve_time_);
       return u_;
     }

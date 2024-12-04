@@ -10,11 +10,10 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdio.h>
 #include <unistd.h>
 #include <vector>
-#include <iostream>
-#include <sstream>
 // OpenMP
 #include <omp.h>
 // Eigen
@@ -24,7 +23,8 @@
 #define LOG_LEVEL_WARN 2
 #define LOG_LEVEL_INFO 1
 
-#define LOG_LEVEL LOG_LEVEL_INFO
+// #define LOG_LEVEL LOG_LEVEL_INFO
+#define LOG_LEVEL 0
 
 namespace MPPI {
   constexpr int DIM_U = 3;
