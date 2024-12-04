@@ -92,7 +92,7 @@ namespace MPC {
     void set_global_path(ext::Pathd& path) {
       double path_len = path.length();
       if (path_len == -1) {
-        std::cerr << "[ERROR]path has few points" << std::endl;
+        std::cout << common_utils::LogLevel::ERROR << "path has few points" << common_utils::Logger::endl;
         get_global_path_ = false;
         return;
       }
@@ -124,7 +124,7 @@ namespace MPC {
       using namespace common_utils;
       using namespace casadi;
       using Sl = casadi::Slice;
-      log_info("init solver");
+      std::cout << common_utils::LogLevel::INFO << "init solver" << common_utils::Logger::endl;
 
       // 最適化変数、パラメータ
       u_sol_       = native_DM::zeros(3, param_.T);
@@ -152,7 +152,7 @@ namespace MPC {
       Q_final = DM::diag(Q_final_vec);
       R       = DM::diag(R_vec);
       R_d     = DM::diag(R_d_vec);
-      log_info("set objective function");
+      std::cout << common_utils::LogLevel::INFO << "set objective function" << common_utils::Logger::endl;
       // 評価関数
       MX obj = MX::zeros(1);
       for (size_t i = 0; i < param_.T; ++i) {
@@ -175,7 +175,7 @@ namespace MPC {
       if (set_user_functions_) add_cost_function_(obj, X, U);
       opti_.minimize(obj);
 
-      log_info("set constraints");
+      std::cout << common_utils::LogLevel::INFO << "set constraints" << common_utils::Logger::endl;
       // 制約
       opti_.subject_to(X(Sl(), 0) == curr_state_); // 初期状態
       for (size_t i = 0; i < param_.T; ++i) {
@@ -208,7 +208,7 @@ namespace MPC {
       // ユーザー定義制約
       if (set_user_functions_) add_constraints_(opti_, X, U);
 
-      log_info("set solver");
+      std::cout << common_utils::LogLevel::INFO << "set solver" << common_utils::Logger::endl;
       // 最適化ソルバを設定
       opti_.solver("ipopt", param_.solver_option);
 
@@ -219,7 +219,7 @@ namespace MPC {
       init_path_.points.resize(param_.T);
       opt_path_.points.resize(param_.T);
       u_.resize(param_.T);
-      log_info("end init solver");
+      std::cout << common_utils::LogLevel::INFO << "end init solver" << common_utils::Logger::endl;
     }
     /**
      * @brief リセット
@@ -254,12 +254,12 @@ namespace MPC {
       x_tar(5)               = common_utils::normalize_angle(x_tar(5));
       double dist            = diff_T.norm();
       if (dist < param_.terminal_distance) {
-        log_info("terminal mode");
+        std::cout << common_utils::LogLevel::INFO << "terminal mode" << common_utils::Logger::endl;
         terminal = true;
       } else {
         if (!param_.holonomic) x_tar(5) = std::atan2(diff_T(1), diff_T(0)); // 終端まではゴール方向を向くようにする
       }
-      log_info("target angle:%f", x_tar(5));
+      std::cout << common_utils::LogLevel::DEBUG << "target angle:" << x_tar(5) << common_utils::Logger::endl;
       // 初期状態
       DM curr_v         = set_value(Eigen::VectorXd(x_t.head(3))); // 先頭から3つの要素を取得
       DM curr_p         = set_value(Eigen::VectorXd(x_t.tail(3))); // 末尾から3つの要素を取得
@@ -277,12 +277,12 @@ namespace MPC {
       // warm start 判定
       double diff_latest_gpl_norm = (x_t - latest_gpl_pos_).tail(3).head(2).norm();
       double diff_target_norm     = (x_tar - latest_target_pos_).tail(3).head(2).norm();
-      log_info("diff_latest_gpl_norm:%f", diff_latest_gpl_norm);
-      log_info("diff_target_norm:%f", diff_target_norm);
+      std::cout << common_utils::LogLevel::DEBUG << "diff_latest_gpl_norm:" << diff_latest_gpl_norm << common_utils::Logger::endl;
+      std::cout << common_utils::LogLevel::DEBUG << "diff_target_norm:" << diff_target_norm << common_utils::Logger::endl;
 
       if (is_valid_ && diff_target_norm < param_.warm_start_latest_target_norm && diff_latest_gpl_norm < param_.warm_start_latest_gpl_norm &&
           !get_global_path_) {
-        log_info("warm start");
+        std::cout << common_utils::LogLevel::INFO << "warm start" << common_utils::Logger::endl;
         // warm start :前回の求解によるアルゴリズム固有のデータを保存して、求解ごとに行われる高コストな初期化の回避
         opti_.set_initial(U, u_sol_);
         opti_.set_initial(X, x_sol_);
@@ -332,7 +332,7 @@ namespace MPC {
         opti_.set_initial(U, u_init);
         opti_.set_initial(X, x_init_);
         opti_.set_value(X_ref_, dm_X_ref);
-        log_info("initial:%f[s]", omp_get_wtime() - t2);
+        std::cout << common_utils::LogLevel::DEBUG << "initial:" << omp_get_wtime() - t2 << common_utils::Logger::endl;
       }
       // latest_target set
       latest_target_pos_ = x_tar;
@@ -341,7 +341,7 @@ namespace MPC {
       if (lam_g0_) opti_.set_initial(opti_.lam_g(), lam_g0_.value());
       is_valid_ = false;
       // 最適化
-      log_info("Start of optimization");
+      std::cout << common_utils::LogLevel::DEBUG << "Start of optimization" << common_utils::Logger::endl;
       try {
         auto sol    = std::make_unique<casadi::OptiSol>(opti_.solve());
         solve_time_ = omp_get_wtime() - ts;
@@ -359,11 +359,11 @@ namespace MPC {
           opt_path_.points[i] = Eigen::Vector3d(static_cast<double>(x_sol_(Sl(3), i + 1)), static_cast<double>(x_sol_(Sl(4), i + 1)),
                                                 static_cast<double>(x_sol_(Sl(5), i + 1)));
         }
-        log_info("[INFO] Optimization Success! time:%f[s]", solve_time_);
+        std::cout << common_utils::LogLevel::INFO << "Optimization Success! time:" << solve_time_ << "[s]" << common_utils::Logger::endl;
         is_valid_ = true;
         return u_;
       } catch (std::exception& ex) {
-        std::cerr << "[ERROR]" << ex.what() << std::endl;
+        std::cout << common_utils::LogLevel::ERROR << ex.what() << common_utils::Logger::endl;
       }
       return u_;
     }

@@ -66,7 +66,9 @@ namespace mpc_navigation {
       MAP_FRAME   = param<std::string>("mpc_path_planning.tf_frame.map_frame", "map");
       ROBOT_FRAME = param<std::string>("mpc_path_planning.tf_frame.robot_frame", "base_link");
       // setup
-      PLANNING_PERIOD = param<double>("mpc_path_planning.planning_period", 0.001);
+      PLANNING_PERIOD           = param<double>("mpc_path_planning.planning_period", 0.001);
+      std::string LOG_LEVEL_STR = param<std::string>("mpc_path_planning.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
+      common_utils::logger.set_log_level(common_utils::get_log_level(LOG_LEVEL_STR));
       // mpc
       MPC::param_t mpc_param;
       mpc_param.T                    = param<int>("mpc_path_planning.mpc.T", 40);
@@ -75,8 +77,8 @@ namespace mpc_navigation {
       double theta_vel_time_constant = param<double>("mpc_path_planning.mpc.theta_vel_time_constant", 0.0);
       lpf_xy_gain_                   = mpc_param.dt / (mpc_param.dt + xy_vel_time_constant);
       lpf_theta_gain_                = mpc_param.dt / (mpc_param.dt + theta_vel_time_constant);
-      std::cout << "lpf_xy_gain:" << lpf_xy_gain_ << std::endl;
-      std::cout << "lpf_theta_gain:" << lpf_theta_gain_ << std::endl;
+      std::cout << common_utils::LogLevel::INFO << "lpf_xy_gain:" << lpf_xy_gain_ << common_utils::Logger::endl;
+      std::cout << common_utils::LogLevel::INFO << "lpf_theta_gain:" << lpf_theta_gain_ << common_utils::Logger::endl;
       mpc_param.holonomic                     = param<bool>("mpc_path_planning.mpc.holonomic", false);
       mpc_param.pos_error                     = param<double>("mpc_path_planning.mpc.pos_error", 100.0);
       mpc_param.forward_only                  = param<bool>("mpc_path_planning.mpc.forward_only", false);
@@ -105,10 +107,10 @@ namespace mpc_navigation {
           common_utils::set_vectorx<double>(param<std::vector<double>>("mpc_path_planning.mpc.weight.diff_control", std::vector<double>{3, 3, 2}))
               .array()
               .matrix();
-      std::cout << "state_weight:" << mpc_param.state_weight.transpose() << std::endl;
-      std::cout << "final_state_weight:" << mpc_param.final_state_weight.transpose() << std::endl;
-      std::cout << "control_weight:" << mpc_param.control_weight.transpose() << std::endl;
-      std::cout << "diff_control_weight:" << mpc_param.diff_control_weight.transpose() << std::endl;
+      std::cout << common_utils::LogLevel::INFO << "state_weight:" << mpc_param.state_weight.transpose() << common_utils::Logger::endl;
+      std::cout << common_utils::LogLevel::INFO << "final_state_weight:" << mpc_param.final_state_weight.transpose() << common_utils::Logger::endl;
+      std::cout << common_utils::LogLevel::INFO << "control_weight:" << mpc_param.control_weight.transpose() << common_utils::Logger::endl;
+      std::cout << common_utils::LogLevel::INFO << "diff_control_weight:" << mpc_param.diff_control_weight.transpose() << common_utils::Logger::endl;
       std::string IPOPT_SB = param<std::string>("mpc_path_planning.mpc.ipopt.sb", "yes");
       std::string IPOPT_LINEAR_SOLVER =
           param<std::string>("mpc_path_planning.mpc.ipopt.linear_solver", "mumps"); // mumpsは遅い ma27はHSLライブラリ必要
@@ -235,8 +237,8 @@ namespace mpc_navigation {
         if (!x_tar_) {
           return;
         }
-        std::cout << "x_t:" << x_t_.transpose() << std::endl;
-        std::cout << "x_tar:" << x_tar_.value().transpose() << std::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "x_t:" << x_t_.transpose() << common_utils::Logger::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "x_tar:" << x_tar_.value().transpose() << common_utils::Logger::endl;
         // mpc計算
         const std::vector<MPC::vec3_t>& u = mpc_->solve(x_t_, x_tar_.value());
         const ext::Pathd& opt_path        = mpc_->get_opt_path();
@@ -458,9 +460,9 @@ namespace mpc_navigation {
         if (!(0 <= end_cell.x() && end_cell.x() < map_.value().info.width)) end_x = map_.value().info.width;
         if (!(0 <= end_cell.y() && end_cell.y() < map_.value().info.height)) end_y = map_.value().info.height;
 #if defined(OBSTACLE_DETECT_DEBUG_OUTPUT)
-        std::cout << "---------------------------------------------------" << std::endl;
-        std::cout << "start cell:" << start_x << "," << start_y << std::endl;
-        std::cout << "end cell:" << end_x << "," << end_y << std::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "---------------------------------------------------" << common_utils::Logger::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "start cell:" << start_x << "," << start_y << common_utils::Logger::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "end cell:" << end_x << "," << end_y << common_utils::Logger::endl;
 #endif
         // 障害物探索
         for (size_t y = start_y; y < end_y; y++) {
@@ -481,14 +483,14 @@ namespace mpc_navigation {
         double y_size        = MIN_OBSTACLE_SIZE + (obstacle_size - MIN_OBSTACLE_SIZE) * std::abs(std::sin(theta));
         obstacle_size_       = {x_size, y_size, obstacle_size};
 #if defined(OBSTACLE_DETECT_DEBUG_OUTPUT)
-        std::cout << "---------------------------------------------------" << std::endl;
-        std::cout << "vel:" << vel << std::endl;
-        std::cout << "obstacle_size:" << obstacle_size_ << std::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "---------------------------------------------------" << common_utils::Logger::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "vel:" << vel << common_utils::Logger::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "obstacle_size:" << obstacle_size_ << common_utils::Logger::endl;
 #endif
 
 #if defined(OBSTACLE_DETECT_DEBUG_OUTPUT)
-        std::cout << "obstacles size:" << obstacles_.size() << std::endl;
-        std::cout << "obstacles detect time:" << (now() - start).seconds() << std::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "obstacles size:" << obstacles_.size() << common_utils::Logger::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "obstacles detect time:" << (now() - start).seconds() << common_utils::Logger::endl;
 #endif
       }
     }

@@ -63,4 +63,4 @@ namespace MPC {
                         {"expand", true}}
     */
   };
-} // namespace MPPI
+} // namespace MPC

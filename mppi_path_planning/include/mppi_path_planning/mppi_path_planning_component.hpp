@@ -59,7 +59,9 @@ namespace mpc_navigation {
       std::string TARGET_TOPIC = param<std::string>("mppi_path_planning.topic_name.target", "/goal_pose");
       std::string ODOM_TOPIC   = param<std::string>("mppi_path_planning.topic_name.odom", "/odom");
       // param
-      PLANNING_PERIOD = param<double>("mppi_path_planning.planning_period", 0.1);
+      PLANNING_PERIOD           = param<double>("mppi_path_planning.planning_period", 0.1);
+      std::string LOG_LEVEL_STR = param<std::string>("mppi_path_planning.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
+      common_utils::logger.set_log_level(common_utils::get_log_level(LOG_LEVEL_STR));
       // mppi
       MPPI::param_t mppi_param;
       mppi_param.T      = param<int>("mppi_path_planning.mppi.T", 40);
@@ -80,10 +82,10 @@ namespace mpc_navigation {
       mppi_param.Q     = state_weight_vec.array().matrix().asDiagonal();
       mppi_param.R     = control_weight_vec.array().matrix().asDiagonal();
       mppi_param.Q_T   = terminal_weight_vec.array().matrix().asDiagonal();
-      std::cout << "sigma:\n" << mppi_param.sigma << std::endl;
-      std::cout << "Q:\n" << mppi_param.Q << std::endl;
-      std::cout << "R:\n" << mppi_param.R << std::endl;
-      std::cout << "Q_T:\n" << mppi_param.Q_T << std::endl;
+      std::cout << common_utils::LogLevel::INFO << "sigma:\n" << mppi_param.sigma << common_utils::Logger::endl;
+      std::cout << common_utils::LogLevel::INFO << "Q:\n" << mppi_param.Q << common_utils::Logger::endl;
+      std::cout << common_utils::LogLevel::INFO << "R:\n" << mppi_param.R << common_utils::Logger::endl;
+      std::cout << common_utils::LogLevel::INFO << "Q_T:\n" << mppi_param.Q_T << common_utils::Logger::endl;
       mppi_param.window_size         = param<double>("mppi_path_planning.mppi.window_size", 70.0);
       mppi_param.obstacle_cost       = param<double>("mppi_path_planning.mppi.obstacle_cost", 2000.0);
       mppi_param.terminal_distance   = param<double>("mppi_path_planning.mppi.terminal_distance", 0.1);
@@ -175,9 +177,9 @@ namespace mpc_navigation {
         if (!x_tar_) {
           return;
         }
-        std::cout << "MAX threads NUM:" << THREAD_NUM << std::endl;
-        std::cout << "x_t:" << x_t_.transpose() << std::endl;
-        std::cout << "x_tar:" << x_tar_.value().transpose() << std::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "MAX threads NUM:" << THREAD_NUM << common_utils::Logger::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "x_t:" << x_t_.transpose() << common_utils::Logger::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "x_tar:" << x_tar_.value().transpose() << common_utils::Logger::endl;
         // mppi計算
         const std::vector<MPPI::vec3_t>& u                       = mppi_->solve(x_t_, x_tar_.value());
         const std::vector<MPPI::vec6_t>& opt_path                = mppi_->get_opt_path();
@@ -351,7 +353,7 @@ namespace mpc_navigation {
         marker.color.r            = 1.0 - s;
         marker.color.b            = s;
         size_t path_num           = sample_path[i].size();
-        // std::cout << path_num << std::endl;
+        // std::cout << common_utils::LogLevel::INFO << path_num << common_utils::Logger::endl;
         for (int j = 0; j < (int)path_num; j++) {
           geometry_msgs::msg::Point p;
           p.x = sample_path[i][j](3);

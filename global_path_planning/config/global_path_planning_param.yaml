@@ -15,3 +15,4 @@ global_path_planning_node:
       path_planner: "extension_a_star"
       extension_a_star:
         weight: 0.5
+      log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE

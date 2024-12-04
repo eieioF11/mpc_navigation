@@ -20,9 +20,13 @@
 //
 #include "common_utils/common_utils.hpp"
 #include "param.hpp"
-#include "utility.hpp"
 
 namespace MPPI {
+  constexpr int DIM_U = 3;
+  constexpr int DIM_X = 6;
+  typedef Eigen::Matrix<double, DIM_U, 1> vec3_t;
+  typedef Eigen::Matrix<double, DIM_X, 1> vec6_t;
+
   class MPPIPathPlanner {
   private:
     typedef vec3_t control_t;
@@ -132,8 +136,8 @@ namespace MPPI {
         else if (eta < eta_max_)
           lambda *= 1.2;
         inv_lambda_ = 1.0 / lambda;
-        log_info("eta:%f,eta_max:%f", eta, eta_max_);
-        log_info("auto tuning lambda:%f", lambda);
+        std::cout << common_utils::LogLevel::DEBUG << "eta:" << eta << ",eta_max:" << eta_max_ << common_utils::Logger::endl;
+        std::cout << common_utils::LogLevel::DEBUG << "auto tuning lambda:" << lambda << common_utils::Logger::endl;
         eta = 0;
         for (const auto& c : s)
           eta += std::exp(-inv_lambda_ * (c - rho));
@@ -240,11 +244,11 @@ namespace MPPI {
       Eigen::Vector2d diff_T = (x_tar - x_t).tail(3).head(2);
       double dist            = diff_T.norm();
       if (dist < param_.terminal_distance) {
-        log_info("terminal mode");
+        std::cout << common_utils::LogLevel::INFO << "terminal mode" << common_utils::Logger::endl;
       } else {
         if (!param_.holonomic) x_tar(5) = std::atan2(diff_T(1), diff_T(0)); // 終端まではゴール方向を向くようにする
       }
-      log_info("target angle:%f", x_tar(5));
+      std::cout << common_utils::LogLevel::DEBUG << "target angle:" << x_tar(5) << common_utils::Logger::endl;
       // サンプルとコストの計算
 #pragma omp parallel for schedule(dynamic)
       for (size_t k = 0; k < param_.K; ++k) {
@@ -287,7 +291,7 @@ namespace MPPI {
       std::copy(u_.begin() + 1, u_.end(), u_pre_.begin());
       u_pre_[U_N - 1] = u_[U_N - 1];
       solve_time_     = omp_get_wtime() - ts;
-      log_info("solve time:%f[s]", solve_time_);
+      std::cout << common_utils::LogLevel::INFO << "solve time:" << solve_time_ << "[s]" << common_utils::Logger::endl;
       return u_;
     }
     /**

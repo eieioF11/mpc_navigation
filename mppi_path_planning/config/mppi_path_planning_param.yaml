@@ -9,6 +9,7 @@ mppi_path_planning_node:
         target: "/goal_pose"
         odom: "/odom"
       planning_period: 0.25
+      log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
       min_vel: [-0.3, 0.0, -1.0]
       max_vel: [0.3, 0.0, 1.0]
       holonomic: false

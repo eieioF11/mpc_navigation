@@ -99,7 +99,7 @@ namespace planner {
     bool check_time_out() {
       double time = timer_() - start_time_;
       if (time > TIME_OUT) {
-        std::cerr << "[ERROR] path planning timeout" << std::endl;
+        std::cout << common_utils::LogLevel::ERROR << "path planning timeout" << common_utils::Logger::endl;
         time_out_ = true;
         return true;
       }
