@@ -32,6 +32,9 @@ namespace MPPI {
     typedef vec3_t control_t;
     typedef vec6_t state_t;
 
+    // log
+    common_utils::Logger logger;
+
     std::shared_ptr<ext::GridMap> map_;
 
     std::function<state_t(state_t, control_t, double)> f_;
@@ -136,8 +139,8 @@ namespace MPPI {
         else if (eta < eta_max_)
           lambda *= 1.2;
         inv_lambda_ = 1.0 / lambda;
-        std::cout << common_utils::LogLevel::DEBUG << "eta:" << eta << ",eta_max:" << eta_max_ << common_utils::Logger::endl;
-        std::cout << common_utils::LogLevel::DEBUG << "auto tuning lambda:" << lambda << common_utils::Logger::endl;
+        std::cout << logger.DEBUG() << "eta:" << eta << ",eta_max:" << eta_max_ << common_utils::Logger::endl;
+        std::cout << logger.DEBUG() << "auto tuning lambda:" << lambda << common_utils::Logger::endl;
         eta = 0;
         for (const auto& c : s)
           eta += std::exp(-inv_lambda_ * (c - rho));
@@ -209,6 +212,11 @@ namespace MPPI {
       eta_max_    = 0.0;
     }
     /**
+     * @brief ロガーの設定
+     * @param logger common_utils::Logger&
+     */
+    void set_logger(common_utils::Logger& logger) { this->logger = logger; }
+    /**
      * @brief 制御入力の制限設定
      *
      * @param min 最小値
@@ -244,11 +252,11 @@ namespace MPPI {
       Eigen::Vector2d diff_T = (x_tar - x_t).tail(3).head(2);
       double dist            = diff_T.norm();
       if (dist < param_.terminal_distance) {
-        std::cout << common_utils::LogLevel::INFO << "terminal mode" << common_utils::Logger::endl;
+        std::cout << logger.INFO() << "terminal mode" << common_utils::Logger::endl;
       } else {
         if (!param_.holonomic) x_tar(5) = std::atan2(diff_T(1), diff_T(0)); // 終端まではゴール方向を向くようにする
       }
-      std::cout << common_utils::LogLevel::DEBUG << "target angle:" << x_tar(5) << common_utils::Logger::endl;
+      std::cout << logger.DEBUG() << "target angle:" << x_tar(5) << common_utils::Logger::endl;
       // サンプルとコストの計算
 #pragma omp parallel for schedule(dynamic)
       for (size_t k = 0; k < param_.K; ++k) {
@@ -291,7 +299,7 @@ namespace MPPI {
       std::copy(u_.begin() + 1, u_.end(), u_pre_.begin());
       u_pre_[U_N - 1] = u_[U_N - 1];
       solve_time_     = omp_get_wtime() - ts;
-      std::cout << common_utils::LogLevel::INFO << "solve time:" << solve_time_ << "[s]" << common_utils::Logger::endl;
+      std::cout << logger.INFO() << "solve time:" << solve_time_ << "[s]" << common_utils::Logger::endl;
       return u_;
     }
     /**

@@ -59,7 +59,7 @@ namespace mpc_navigation {
       // param
       PLANNING_PERIOD           = param<double>("control.control_period", 0.1);
       std::string LOG_LEVEL_STR = param<std::string>("control.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
-      common_utils::logger.set_log_level(common_utils::get_log_level(LOG_LEVEL_STR));
+      logger.set_log_level(common_utils::get_log_level(LOG_LEVEL_STR));
       // 収束判定
       GOAL_POS_RANGE              = param<double>("control.goal.pos_range", 0.01);
       GOAL_ANGLE_RANGE            = unit_cast<unit::angle::rad>(param<double>("control.goal.angle_range", 0.1));
@@ -120,18 +120,18 @@ namespace mpc_navigation {
           size_t n1 = n0;
           if (n0 + 1 < u_size) n1 += 1;
           vec3_t v1 = make_vec3_t(command_.value()->optimal_twists.twists.at(n1).twist);
-          std::cout << common_utils::LogLevel::DEBUG << "n0:" << n0 << " n1:" << n1 << common_utils::Logger::endl;
-          std::cout << common_utils::LogLevel::DEBUG << "control_time:" << control_time << common_utils::Logger::endl;
-          std::cout << common_utils::LogLevel::DEBUG << "v0:" << v0.transpose() << common_utils::Logger::endl;
-          std::cout << common_utils::LogLevel::DEBUG << "v1:" << v1.transpose() << common_utils::Logger::endl;
+          std::cout << logger.DEBUG() << "n0:" << n0 << " n1:" << n1 << common_utils::Logger::endl;
+          std::cout << logger.DEBUG() << "control_time:" << control_time << common_utils::Logger::endl;
+          std::cout << logger.DEBUG() << "v0:" << v0.transpose() << common_utils::Logger::endl;
+          std::cout << logger.DEBUG() << "v1:" << v1.transpose() << common_utils::Logger::endl;
           double t = (control_time - dt * n0);
           u_t      = v0 + ((v1 - v0) / dt) * t; // 線形補間
           log_.set("u_vx", u_t(0));
           log_.set("u_vy", u_t(1));
           log_.set("u_w", u_t(2));
-          std::cout << common_utils::LogLevel::DEBUG << "t:" << t << common_utils::Logger::endl;
-          std::cout << common_utils::LogLevel::DEBUG << "u_t:" << u_t.transpose() << common_utils::Logger::endl;
-          std::cout << common_utils::LogLevel::DEBUG << "diff_x:" << (x_tar - x_t).tail(3).head(2).transpose() << common_utils::Logger::endl;
+          std::cout << logger.DEBUG() << "t:" << t << common_utils::Logger::endl;
+          std::cout << logger.DEBUG() << "u_t:" << u_t.transpose() << common_utils::Logger::endl;
+          std::cout << logger.DEBUG() << "diff_x:" << (x_tar - x_t).tail(3).head(2).transpose() << common_utils::Logger::endl;
           double target_dist       = (x_tar - x_t).tail(3).head(2).norm();
           double target_diff_angle = std::abs(x_tar.tail(1).norm() - x_t.tail(1).norm());
           double vel               = std::hypot(x_t(0), x_t(1));
@@ -140,7 +140,7 @@ namespace mpc_navigation {
           log_.set("target_diff_angle", target_diff_angle);
           log_.set("vel", vel);
           log_.set("angular", angular);
-          std::cout << common_utils::LogLevel::DEBUG << "target_dist:" << target_dist << " target_diff_angle:" << target_diff_angle
+          std::cout << logger.DEBUG() << "target_dist:" << target_dist << " target_diff_angle:" << target_diff_angle
                     << common_utils::Logger::endl;
           // ゴール判定
           if (target_dist < GOAL_POS_RANGE) {
@@ -180,7 +180,9 @@ namespace mpc_navigation {
     double GOAL_ANGLE_RANGE;
     double GOAL_MIN_VEL_RANGE;
     double GOAL_MIN_ANGULAR_RANGE;
-    // tfHOLONOMIC
+    // log
+    common_utils::Logger logger;
+    // tf
     tf2_ros::Buffer tf_buffer_;
     tf2_ros::TransformListener listener_;
     // timer

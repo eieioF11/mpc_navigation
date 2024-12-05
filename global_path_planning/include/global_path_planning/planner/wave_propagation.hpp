@@ -12,7 +12,7 @@ namespace planner {
     std::vector<Eigen::Vector2d> planning(const Eigen::Vector2d& start, const Eigen::Vector2d& end) {
       std::vector<Eigen::Vector2d> path;
       if (!map_) {
-        std::cout << common_utils::LogLevel::ERROR << "grid map is not set" << common_utils::Logger::endl;
+        std::cout << logger.ERROR() << "grid map is not set" << common_utils::Logger::endl;
         return path;
       }
       Eigen::Vector2d start_v = map_->get_grid_pos(start);
@@ -99,7 +99,7 @@ namespace planner {
 
         if (correct_step_count == 0) {
           // no exist path
-          std::cout << common_utils::LogLevel::ERROR << "no exist path" << common_utils::Logger::endl;
+          std::cout << logger.ERROR() << "no exist path" << common_utils::Logger::endl;
           return std::vector<Eigen::Vector2d>();
         }
 

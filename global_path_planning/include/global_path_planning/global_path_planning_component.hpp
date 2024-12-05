@@ -51,7 +51,7 @@ namespace mpc_navigation {
       std::string PATH_PLANNER  = param<std::string>("global_path_planning.path_planner", "a_star");
       double w                  = param<double>("global_path_planning.extension_a_star.weight", 0.04);
       std::string LOG_LEVEL_STR = param<std::string>("global_path_planning.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
-      common_utils::logger.set_log_level(common_utils::get_log_level(LOG_LEVEL_STR));
+      logger.set_log_level(common_utils::get_log_level(LOG_LEVEL_STR));
       // グリッドパスプランニング設定
       if (PATH_PLANNER.compare("wave_propagation") == 0)
         planner_ = std::make_shared<planner::WavePropagation>();
@@ -118,6 +118,8 @@ namespace mpc_navigation {
     std::string MAP_FRAME;
     std::string ROBOT_FRAME;
     double PLANNING_PERIOD;
+    // log
+    common_utils::Logger logger;
     // timer
     rclcpp::TimerBase::SharedPtr timer_;
     // tf
