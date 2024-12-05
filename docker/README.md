@@ -4,5 +4,5 @@
 
 # Installation
 ```bash
-docker build -t ros:humble .
+docker build -t mpc_nav:ros:humble .
 ```
