@@ -81,7 +81,9 @@ namespace mpc_navigation {
           TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) { end_ = pose_to_vector2d(msg->pose); });
       map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
           MAP_TOPIC, rclcpp::QoS(10).reliable(),
-          [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { planner_->set_map(ros2_utils::make_gridmap(*msg)); });
+          [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+            planner_->set_map(ros2_utils::make_gridmap(*msg));
+        });
       timer_     = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
         if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0),
                                          tf2::durationFromSec(1.0))) { // 変換無いよ
