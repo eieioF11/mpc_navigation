@@ -33,9 +33,6 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get -qq clean
 
-RUN rosdep init && \
-    rosdep update
-
 # ipopt
 RUN apt-get update && apt-get install -y \
     coinor-libipopt-dev \
