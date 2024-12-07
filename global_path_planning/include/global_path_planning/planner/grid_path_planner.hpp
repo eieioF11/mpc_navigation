@@ -27,11 +27,11 @@ namespace planner {
     void set_time_out(double t) { TIME_OUT = t; }
     virtual void reset() { time_out_ = false; }
     bool time_out() { return time_out_; }
-     void set_logger(common_utils::Logger& logger) { this->logger = logger; }
+    void set_logger(ext::Logger& logger) { this->logger = logger; }
 
   protected:
     // log
-    common_utils::Logger logger;
+    ext::Logger logger;
     double TIME_OUT = 10000.0;
     bool time_out_  = false;
     double start_time_;
@@ -102,7 +102,7 @@ namespace planner {
     bool check_time_out() {
       double time = timer_() - start_time_;
       if (time > TIME_OUT) {
-        std::cout << logger.ERROR() << "path planning timeout" << common_utils::Logger::endl;
+        std::cout << logger.ERROR() << "path planning timeout" << ext::Logger::endl;
         time_out_ = true;
         return true;
       }

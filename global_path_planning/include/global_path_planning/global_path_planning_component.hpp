@@ -51,7 +51,7 @@ namespace mpc_navigation {
       std::string PATH_PLANNER  = param<std::string>("global_path_planning.path_planner", "a_star");
       double w                  = param<double>("global_path_planning.extension_a_star.weight", 0.04);
       std::string LOG_LEVEL_STR = param<std::string>("global_path_planning.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
-      logger.set_log_level(common_utils::get_log_level(LOG_LEVEL_STR));
+      logger.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
       // グリッドパスプランニング設定
       if (PATH_PLANNER.compare("wave_propagation") == 0)
         planner_ = std::make_shared<planner::WavePropagation>();
@@ -81,9 +81,7 @@ namespace mpc_navigation {
           TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) { end_ = pose_to_vector2d(msg->pose); });
       map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
           MAP_TOPIC, rclcpp::QoS(10).reliable(),
-          [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
-            planner_->set_map(ros2_utils::make_gridmap(*msg));
-        });
+          [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { planner_->set_map(ros2_utils::make_gridmap(*msg)); });
       timer_     = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
         if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0),
                                          tf2::durationFromSec(1.0))) { // 変換無いよ
@@ -119,7 +117,7 @@ namespace mpc_navigation {
     std::string ROBOT_FRAME;
     double PLANNING_PERIOD;
     // log
-    common_utils::Logger logger;
+    ext::Logger logger;
     // timer
     rclcpp::TimerBase::SharedPtr timer_;
     // tf
