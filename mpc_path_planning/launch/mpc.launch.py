@@ -15,7 +15,7 @@ import launch_ros.actions
 
 def generate_launch_description():
     pkg_dir = get_package_share_directory('mpc_path_planning')
-    idx = pkg_dir.find("/install/mppi_path_planning/share/mppi_path_planning")
+    idx = pkg_dir.find("/install/mpc_path_planning/share/mpc_path_planning")
     ws_dir = pkg_dir[:idx]
     list = [
         launch_ros.actions.SetParameter(name='use_sim_time', value=False),

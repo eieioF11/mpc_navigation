@@ -15,7 +15,7 @@ import launch_ros.actions
 
 def generate_launch_description():
     pkg_dir = get_package_share_directory('mpc_path_planning')
-    idx = pkg_dir.find("/install/mppi_path_planning/share/mppi_path_planning")
+    idx = pkg_dir.find("/install/mpc_path_planning/share/mpc_path_planning")
     ws_dir = pkg_dir[:idx]
     list = [
         launch_ros.actions.SetParameter(name='use_sim_time', value=False),
@@ -42,7 +42,7 @@ def generate_launch_description():
             executable='mpc_path_planning',
             namespace='',
             output="screen",
-            parameters=[os.path.join(pkg_dir, "config", "mpc_path_planning_param.yaml")],
+            parameters=[os.path.join(pkg_dir, "config", "test_mpc_path_planning_param.yaml")],
             # prefix=['valgrind --tool=callgrind'],
             # prefix=['xterm -e valgrind --tool=callgrind'],
             # prefix=['valgrind --tool=callgrind --dump-instr=yes -v --instr-atstart=no --verbose'],
@@ -59,6 +59,20 @@ def generate_launch_description():
         ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
+                [os.path.join(get_package_share_directory('map_loader'), "launch"), "/map_loader.launch.py"]
+            ),
+        ),
+        Node(
+            package='cost_map',
+            executable='cost_map',
+            namespace='',
+            # output="screen",
+            # arguments=['--ros-args', '--log-level', 'WARN'],
+            parameters=[os.path.join(pkg_dir, "config", "test_cost_map_param.yaml")],
+            respawn=True,
+        ),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
                 [os.path.join(pkg_dir, "launch"), "/rviz.launch.py"]
             ),
         ),
@@ -69,7 +83,7 @@ def generate_launch_description():
                 "--x",
                 "0.0",
                 "--y",
-                "0.0",
+                "0.5",
                 "--z",
                 "0.0",
                 "--yaw",

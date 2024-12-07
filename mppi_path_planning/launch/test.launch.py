@@ -48,6 +48,20 @@ def generate_launch_description():
         ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
+                [os.path.join(get_package_share_directory('map_loader'), "launch"), "/map_loader.launch.py"]
+            ),
+        ),
+        Node(
+            package='cost_map',
+            executable='cost_map',
+            namespace='',
+            # output="screen",
+            # arguments=['--ros-args', '--log-level', 'WARN'],
+            parameters=[os.path.join(pkg_dir, "config", "test_cost_map_param.yaml")],
+            respawn=True,
+        ),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
                 [os.path.join(pkg_dir, "launch"), "/rviz.launch.py"]
             ),
         ),
@@ -58,7 +72,7 @@ def generate_launch_description():
                 "--x",
                 "0.0",
                 "--y",
-                "0.0",
+                "0.5",
                 "--z",
                 "0.0",
                 "--yaw",
