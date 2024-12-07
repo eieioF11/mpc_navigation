@@ -15,12 +15,16 @@ import launch_ros.actions
 
 def generate_launch_description():
     pkg_dir = get_package_share_directory('mpc_path_planning')
+    idx = pkg_dir.find("/install/mppi_path_planning/share/mppi_path_planning")
+    ws_dir = pkg_dir[:idx]
     list = [
         launch_ros.actions.SetParameter(name='use_sim_time', value=False),
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(
-                [os.path.join(get_package_share_directory("data_logger"), "launch"), "/data_logger.launch.py"]
-            ),
+        Node(
+            package='data_logger',
+            executable='data_logger',
+            namespace='',
+            parameters=[{"log_dir" : os.path.join(ws_dir,"data_log")}],
+            respawn=True,
         ),
         Node(
             package='global_path_planning',
