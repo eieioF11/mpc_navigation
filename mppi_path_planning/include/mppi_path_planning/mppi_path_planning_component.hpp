@@ -62,6 +62,7 @@ namespace mpc_navigation {
       PLANNING_PERIOD           = param<double>("mppi_path_planning.planning_period", 0.1);
       std::string LOG_LEVEL_STR = param<std::string>("mppi_path_planning.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
       logger.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
+      USE_SUB_GOAL = param<bool>("mppi_path_planning.use_sub_goal", false);
       // mppi
       MPPI::param_t mppi_param;
       mppi_param.T      = param<int>("mppi_path_planning.mppi.T", 40);
@@ -103,6 +104,7 @@ namespace mpc_navigation {
       lpf_theta_gain_                = mppi_param.dt / (mppi_param.dt + theta_vel_time_constant);
       mppi_                          = std::make_shared<MPPI::MPPIPathPlanner>(
           mppi_param, std::bind(&MPPIPathPlanning::f, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+      mppi_->set_log_level(ext::get_log_level(LOG_LEVEL_STR));
       mppi_->set_velocity_limit({min_vel[0], min_vel[1], min_vel[2]}, {max_vel[0], max_vel[1], max_vel[2]});
       control_params_.control_enabled = false;
       control_params_.dt              = mppi_param.dt;
@@ -131,12 +133,13 @@ namespace mpc_navigation {
           });
       // service
       reset_srv_ = create_service<std_srvs::srv::SetBool>(
-          "planner/reset", [&](const std_srvs::srv::SetBool::Request::SharedPtr req, const std_srvs::srv::SetBool::Response::SharedPtr res) {
+          "/planner/reset", [&](const std_srvs::srv::SetBool::Request::SharedPtr req, const std_srvs::srv::SetBool::Response::SharedPtr res) {
             res->success = true;
             res->message = req->data ? "planner reset!" : " ";
             if (req->data) {
               x_tar_ = std::nullopt;
               stop_cmd();
+              sub_goal_end();
               RCLCPP_INFO(get_logger(), "planner reset!");
             }
           });
@@ -146,6 +149,7 @@ namespace mpc_navigation {
             res->message = "planner stop!";
             x_tar_       = std::nullopt;
             stop_cmd();
+            sub_goal_end();
             RCLCPP_INFO(get_logger(), "planner end!");
           });
       // timer
@@ -206,6 +210,16 @@ namespace mpc_navigation {
         log_.publish();
       });
       stop_cmd();
+      if (USE_SUB_GOAL) {
+        sub_goal_end_srv_ = this->create_client<std_srvs::srv::Trigger>("/mpc_nav/sub_goal_generator/end");
+        while (!sub_goal_end_srv_->wait_for_service(1s)) {
+          if (!rclcpp::ok()) {
+            RCLCPP_ERROR(this->get_logger(), "Client interrupted while waiting for service");
+            return;
+          }
+          RCLCPP_INFO(this->get_logger(), "waiting for service...");
+        }
+      }
     }
 
     ~MPPIPathPlanning() { stop_cmd(); }
@@ -219,6 +233,7 @@ namespace mpc_navigation {
     double PLANNING_PERIOD;
     double lpf_xy_gain_;
     double lpf_theta_gain_;
+    bool USE_SUB_GOAL;
     // log
     ext::Logger logger;
     // tf
@@ -239,6 +254,8 @@ namespace mpc_navigation {
     // service
     rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr reset_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr end_srv_;
+    // service
+    rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr sub_goal_end_srv_;
     // vel
     geometry_msgs::msg::Twist odom_vel_;
     // mppi
@@ -294,6 +311,13 @@ namespace mpc_navigation {
       cmd.header                         = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
       cmd.control_params.control_enabled = false;
       command_pub_->publish(cmd);
+    }
+
+    void sub_goal_end() {
+      auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
+      auto result  = sub_goal_end_srv_->async_send_request(request, [&](rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture future) {
+        RCLCPP_INFO(this->get_logger(), "%s", future.get()->message.c_str());
+      });
     }
 
     MPPI::vec6_t pose_to_vec6_t(const geometry_msgs::msg::Pose& pose, double vx = 0.0, double vy = 0.0, double w = 0.0) {

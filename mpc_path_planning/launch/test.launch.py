@@ -57,6 +57,15 @@ def generate_launch_description():
             parameters=[os.path.join(get_package_share_directory('control'), "config", "control_param.yaml")],
             respawn=True,
         ),
+        Node(
+            package='sub_goal_generator',
+            executable='sub_goal_generator',
+            namespace='',
+            # output="screen",
+            # arguments=['--ros-args', '--log-level', 'WARN'],
+            parameters=[os.path.join(get_package_share_directory('sub_goal_generator'), "config", "sub_goal_generator_param.yaml")],
+            respawn=True,
+        ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 [os.path.join(get_package_share_directory('map_loader'), "launch"), "/map_loader.launch.py"]

@@ -13,6 +13,7 @@ mpc_path_planning_node:
         robot_frame: "base_link"
       planning_period: 0.1 #[s]
       log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
+      use_sub_goal: true
       mpc:
         T: 50
         dt: 0.1 #[s] 0.135

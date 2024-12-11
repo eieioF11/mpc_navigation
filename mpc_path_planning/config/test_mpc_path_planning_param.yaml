@@ -3,7 +3,7 @@ mpc_path_planning_node:
     mpc_path_planning:
       topic_name:
         map: "/map"
-        target: "/goal_pose"
+        target: "/mpc_nav/sub_goal"
         odom: "/odom"
         global_path: "/global_path_planning/path"
         init_path: "mpc_path_planning/init_path"
@@ -13,6 +13,7 @@ mpc_path_planning_node:
         robot_frame: "base_link"
       planning_period: 0.1 #[s]
       log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
+      use_sub_goal: true
       mpc:
         T: 50
         dt: 0.1 #[s] 0.135
@@ -47,8 +48,8 @@ mpc_path_planning_node:
           acceptable_tol: 0.000001 #収束許容値 def 0.000001
           compl_inf_tol: 0.0001 #相補性条件の「許容」しきい値 def 0.0001
       obstacle_detect:
-        dist: 5.0 #[m]
-        max_obstacle_size: 1.0 #[m]
-        min_obstacle_size: 0.5 #[m]
+        dist: 3.0 #[m]
+        max_obstacle_size: 2.0 #[m]
+        min_obstacle_size: 0.7 #[m]
         list_size: 50
         nearby_obstacle_limit: 0.5 #[m]

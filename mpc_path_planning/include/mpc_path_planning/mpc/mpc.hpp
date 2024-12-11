@@ -223,10 +223,10 @@ namespace MPC {
       std::cout << logger.INFO() << "end init solver" << ext::Logger::endl;
     }
     /**
-     * @brief ロガーの設定
-     * @param logger ext::Logger&
+     * @brief log levelの設定
+     * @param log_level ext::LogLevel
      */
-    void set_logger(ext::Logger& logger) { this->logger = logger; }
+    void set_log_level(ext::LogLevel log_level) { this->logger.set_log_level(log_level); }
     /**
      * @brief リセット
      */

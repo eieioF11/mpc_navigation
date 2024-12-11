@@ -1,0 +1,12 @@
+sub_goal_generator_node:
+  ros__parameters:
+    sub_goal_generator:
+      tf_frame:
+        map: "map"
+        base_link: "base_link"
+      topic_name:
+        path: "/global_path_planning/path"
+        sub_goal: "/goal"
+      control_period: 0.01
+      log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
+      target_distance: 1.0 # [m]

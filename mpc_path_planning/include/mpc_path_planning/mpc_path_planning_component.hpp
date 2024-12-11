@@ -43,7 +43,7 @@
 #define _ENABLE_ATOMIC_ALIGNMENT_FIX
 
 #define EXECUSION_POINT_VALUE 1000000000.0
-// #define OBSTACLE_DETECT_DEBUG_OUTPUT
+#define OBSTACLE_DETECT_DEBUG_OUTPUT
 
 using namespace std::chrono_literals;
 
@@ -69,6 +69,7 @@ namespace mpc_navigation {
       PLANNING_PERIOD           = param<double>("mpc_path_planning.planning_period", 0.001);
       std::string LOG_LEVEL_STR = param<std::string>("mpc_path_planning.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
       logger.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
+      USE_SUB_GOAL = param<bool>("mpc_path_planning.use_sub_goal", false);
       // mpc
       MPC::param_t mpc_param;
       mpc_param.T                    = param<int>("mpc_path_planning.mpc.T", 40);
@@ -151,6 +152,7 @@ namespace mpc_navigation {
         mpc_ = std::make_shared<MPC::MPCPathPlanner>(mpc_param, two_wheeled_model(mpc_param));
       else
         mpc_ = std::make_shared<MPC::MPCPathPlanner>(mpc_param, omni_directional_model(mpc_param));
+      mpc_->set_log_level(ext::get_log_level(LOG_LEVEL_STR));
       // 追加の制約等設定
       auto init_func      = std::bind(&MPCPathPlanning::init_parameter, this, std::placeholders::_1);
       auto add_cost_func  = std::bind(&MPCPathPlanning::add_cost_function, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
@@ -191,12 +193,13 @@ namespace mpc_navigation {
       publish_clock("/mpc_nav/control_clock", 1ms, rclcpp::QoS(10).reliable());
       // service
       reset_srv_ = create_service<std_srvs::srv::SetBool>(
-          "planner/reset", [&](const std_srvs::srv::SetBool::Request::SharedPtr req, const std_srvs::srv::SetBool::Response::SharedPtr res) {
+          "/planner/reset", [&](const std_srvs::srv::SetBool::Request::SharedPtr req, const std_srvs::srv::SetBool::Response::SharedPtr res) {
             res->success = true;
             res->message = req->data ? "planner reset!" : " ";
             if (req->data) {
               x_tar_ = std::nullopt;
               stop_cmd();
+              sub_goal_end();
               RCLCPP_INFO(get_logger(), "planner reset!");
             }
           });
@@ -206,6 +209,7 @@ namespace mpc_navigation {
             res->message = "planner stop!";
             x_tar_       = std::nullopt;
             stop_cmd();
+            sub_goal_end();
             RCLCPP_INFO(get_logger(), "planner end!");
           });
       timer_ = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
@@ -260,6 +264,16 @@ namespace mpc_navigation {
         // // log設定
         log_.publish();
       });
+      if (USE_SUB_GOAL) {
+        sub_goal_end_srv_ = this->create_client<std_srvs::srv::Trigger>("/mpc_nav/sub_goal_generator/end");
+        while (!sub_goal_end_srv_->wait_for_service(1s)) {
+          if (!rclcpp::ok()) {
+            RCLCPP_ERROR(this->get_logger(), "Client interrupted while waiting for service");
+            return;
+          }
+          RCLCPP_INFO(this->get_logger(), "waiting for service...");
+        }
+      }
     }
 
     ~MPCPathPlanning() { stop_cmd(); }
@@ -271,6 +285,7 @@ namespace mpc_navigation {
     bool planner_running_;
     bool global_planner_running_;
     bool get_clock_;
+    bool USE_SUB_GOAL;
     // param
     std::string MAP_FRAME;
     std::string ROBOT_FRAME;
@@ -306,6 +321,8 @@ namespace mpc_navigation {
     // service
     rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr reset_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr end_srv_;
+    // service
+    rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr sub_goal_end_srv_;
     // vel
     geometry_msgs::msg::Twist odom_vel_;
     // pose
@@ -367,6 +384,13 @@ namespace mpc_navigation {
       cmd.header                         = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
       cmd.control_params.control_enabled = false;
       command_pub_->publish(cmd);
+    }
+
+    void sub_goal_end() {
+      auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
+      auto result  = sub_goal_end_srv_->async_send_request(request, [&](rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture future) {
+        RCLCPP_INFO(this->get_logger(), "%s", future.get()->message.c_str());
+      });
     }
 
     MPC::vec6_t pose_to_vec6_t(const geometry_msgs::msg::Pose& pose, double vx = 0.0, double vy = 0.0, double w = 0.0) {
@@ -487,9 +511,8 @@ namespace mpc_navigation {
 #if defined(OBSTACLE_DETECT_DEBUG_OUTPUT)
         std::cout << logger.DEBUG() << "---------------------------------------------------" << ext::Logger::endl;
         std::cout << logger.DEBUG() << "vel:" << vel << ext::Logger::endl;
-        std::cout << logger.DEBUG() << "obstacle_size:" << obstacle_size_ << ext::Logger::endl;
+        std::cout << logger.DEBUG() << "obstacle_size:" << obstacle_size_.transpose() << ext::Logger::endl;
 #endif
-
 #if defined(OBSTACLE_DETECT_DEBUG_OUTPUT)
         std::cout << logger.DEBUG() << "obstacles size:" << obstacles_.size() << ext::Logger::endl;
         std::cout << logger.DEBUG() << "obstacles detect time:" << (now() - start).seconds() << ext::Logger::endl;

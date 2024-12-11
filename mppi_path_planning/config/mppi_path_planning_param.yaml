@@ -6,10 +6,11 @@ mppi_path_planning_node:
         base_link: "base_link"
       topic_name:
         map: "/mpc_nav/cost_map"
-        target: "/goal_pose"
+        target: "/mpc_nav/sub_goal"
         odom: "/odom"
       planning_period: 0.25
       log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
+      use_sub_goal: true
       min_vel: [-0.3, 0.0, -1.0]
       max_vel: [0.3, 0.0, 1.0]
       holonomic: false
