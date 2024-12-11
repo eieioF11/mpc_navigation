@@ -3,7 +3,7 @@ mpc_path_planning_node:
     mpc_path_planning:
       topic_name:
         map: "/mpc_nav/map"
-        target: "/goal_pose"
+        target: "/mpc_nav/sub_goal"
         odom: "/odom"
         global_path: "/global_path_planning/path"
         init_path: "mpc_path_planning/init_path"
