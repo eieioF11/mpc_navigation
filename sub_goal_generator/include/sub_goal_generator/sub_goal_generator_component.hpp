@@ -48,10 +48,9 @@ namespace mpc_navigation {
       std::string SUB_GOAL_TOPIC   = param<std::string>("sub_goal_generator.topic_name.sub_goal", "/goal");
       std::string TARGET_TOPIC     = param<std::string>("sub_goal_generator.topic_name.target", "/goal_pose");
       // param
-      PLANNING_PERIOD           = param<double>("sub_goal_generator.sub_goal_generator_period", 0.1);
+      PERIOD                    = param<double>("sub_goal_generator.generator_period", 0.1);
       std::string LOG_LEVEL_STR = param<std::string>("sub_goal_generator.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
       TARGET_DISTANCE           = param<double>("sub_goal_generator.target_distance", 1.0);
-      TIME_OUT                  = param<double>("sub_goal_generator.time_out", 2.0);
       logger.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
       // publisher
       set_time_sync("/mpc_nav/control_clock", rclcpp::QoS(10).reliable());
@@ -60,23 +59,34 @@ namespace mpc_navigation {
       global_path_sub_ =
           create_subscription<nav_msgs::msg::Path>(GLOBALPATH_TOPIC, rclcpp::QoS(10).reliable(), [&](const nav_msgs::msg::Path::SharedPtr msg) {
             path_          = ros2_utils::make_path(*msg);
-            time_out_      = false;
-            get_path_time_ = rclcpp::Clock().now();
+            if (path_.value().points.size() <= 2 ) {
+              path_ = std::nullopt;
+              RCLCPP_WARN(get_logger(), "Invalid Path");
+              return;
+            }
           });
       goal_sub_ =
           create_subscription<geometry_msgs::msg::PoseStamped>(TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
             target_ = Eigen::Vector3d(msg->pose.position.x, msg->pose.position.y, tf2::getYaw(msg->pose.orientation));
           });
       // timer
-      timer_ = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
+      timer_ = this->create_wall_timer(1s * PERIOD, [&]() {
         if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0),
                                      tf2::durationFromSec(1.0))) { // 変換無いよ
           RCLCPP_WARN(get_logger(), "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
           return;
         }
         if (!target_) return;
-        auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
         double z              = 0.0;
+        if (!path_) {
+          geometry_msgs::msg::PoseStamped sub_goal;
+          sub_goal.header.frame_id = MAP_FRAME;
+          sub_goal.header.stamp    = now();
+          sub_goal.pose            = ros2_utils::make_geometry_pose(target_.value().x(), target_.value().y(), z, target_.value()(2));
+          sub_goal_pub_->publish(sub_goal);
+          return;
+        }
+        auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
         if (map_to_base_link) {
           Eigen::Vector3d x_t, x_tar;
           auto transform = map_to_base_link.value().transform;
@@ -84,20 +94,6 @@ namespace mpc_navigation {
           x_t.y()        = transform.translation.y;
           z              = transform.translation.z;
           x_t(2)         = tf2::getYaw(transform.rotation);
-          if (!path_ || time_out_) {
-            geometry_msgs::msg::PoseStamped sub_goal;
-            sub_goal.header.frame_id = MAP_FRAME;
-            sub_goal.header.stamp    = now();
-            sub_goal.pose            = ros2_utils::make_geometry_pose(target_.value().x(), target_.value().y(), z, target_.value()(2));
-            sub_goal_pub_->publish(sub_goal);
-            return;
-          }
-          double time = (rclcpp::Clock().now() - get_path_time_).seconds();
-          if (time >= TIME_OUT) {
-            time_out_ = true;
-            RCLCPP_WARN(get_logger(), "path time out!");
-            return;
-          }
           size_t near_index = path_.value().get_nearest_point_index(x_t);
           size_t path_size  = path_.value().points.size();
           for (size_t i = near_index; i < path_size; i++) {
@@ -127,7 +123,6 @@ namespace mpc_navigation {
             res->message = "planner stop!";
             path_        = std::nullopt;
             target_      = std::nullopt;
-            time_out_    = false;
             RCLCPP_INFO(get_logger(), "planner end!");
           });
     }
@@ -137,9 +132,8 @@ namespace mpc_navigation {
     // param
     std::string MAP_FRAME;
     std::string ROBOT_FRAME;
-    double PLANNING_PERIOD;
+    double PERIOD;
     double TARGET_DISTANCE;
-    double TIME_OUT;
     // log
     ext::Logger logger;
     // tf
@@ -157,8 +151,6 @@ namespace mpc_navigation {
     // path
     std::optional<ext::Pathd> path_;
     std::optional<Eigen::Vector3d> target_;
-    bool time_out_;
-    rclcpp::Time get_path_time_;
   };
 } // namespace mpc_navigation
 #include <rclcpp_components/register_node_macro.hpp>
