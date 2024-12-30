@@ -38,8 +38,9 @@ namespace mpc_navigation {
         : ext_rclcpp::ExtensionNode("sub_goal_generator_node", name_space, options), tf_buffer_(get_clock()), listener_(tf_buffer_) {
       using namespace common_utils;
       RCLCPP_INFO(get_logger(), "start sub_goal_generator_node");
-      path_   = std::nullopt;
-      target_ = std::nullopt;
+      path_     = std::nullopt;
+      target_   = std::nullopt;
+      grid_map_ = std::nullopt;
       // frame
       MAP_FRAME   = param<std::string>("sub_goal_generator.tf_frame.map_frame", "map");
       ROBOT_FRAME = param<std::string>("sub_goal_generator.tf_frame.robot_frame", "base_link");
@@ -47,6 +48,7 @@ namespace mpc_navigation {
       std::string GLOBALPATH_TOPIC = param<std::string>("sub_goal_generator.topic_name.path", "global_path_planning/path");
       std::string SUB_GOAL_TOPIC   = param<std::string>("sub_goal_generator.topic_name.sub_goal", "/goal");
       std::string TARGET_TOPIC     = param<std::string>("sub_goal_generator.topic_name.target", "/goal_pose");
+      std::string MAP_TOPIC        = param<std::string>("sub_goal_generator.topic_name.map", "/map");
       // param
       PERIOD                    = param<double>("sub_goal_generator.generator_period", 0.1);
       std::string LOG_LEVEL_STR = param<std::string>("sub_goal_generator.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
@@ -58,8 +60,8 @@ namespace mpc_navigation {
       // subscriber
       global_path_sub_ =
           create_subscription<nav_msgs::msg::Path>(GLOBALPATH_TOPIC, rclcpp::QoS(10).reliable(), [&](const nav_msgs::msg::Path::SharedPtr msg) {
-            path_          = ros2_utils::make_path(*msg);
-            if (path_.value().points.size() <= 2 ) {
+            path_ = ros2_utils::make_path(*msg);
+            if (path_.value().points.size() <= 2) {
               path_ = std::nullopt;
               RCLCPP_WARN(get_logger(), "Invalid Path");
               return;
@@ -69,6 +71,9 @@ namespace mpc_navigation {
           create_subscription<geometry_msgs::msg::PoseStamped>(TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
             target_ = Eigen::Vector3d(msg->pose.position.x, msg->pose.position.y, tf2::getYaw(msg->pose.orientation));
           });
+      map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+          MAP_TOPIC, rclcpp::QoS(10).reliable(),
+          [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { grid_map_ = ros2_utils::make_gridmap(*msg); });
       // timer
       timer_ = this->create_wall_timer(1s * PERIOD, [&]() {
         if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0),
@@ -77,7 +82,7 @@ namespace mpc_navigation {
           return;
         }
         if (!target_) return;
-        double z              = 0.0;
+        double z = 0.0;
         if (!path_) {
           geometry_msgs::msg::PoseStamped sub_goal;
           sub_goal.header.frame_id = MAP_FRAME;
@@ -89,11 +94,11 @@ namespace mpc_navigation {
         auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
         if (map_to_base_link) {
           Eigen::Vector3d x_t, x_tar;
-          auto transform = map_to_base_link.value().transform;
-          x_t.x()        = transform.translation.x;
-          x_t.y()        = transform.translation.y;
-          z              = transform.translation.z;
-          x_t(2)         = tf2::getYaw(transform.rotation);
+          auto transform    = map_to_base_link.value().transform;
+          x_t.x()           = transform.translation.x;
+          x_t.y()           = transform.translation.y;
+          z                 = transform.translation.z;
+          x_t(2)            = tf2::getYaw(transform.rotation);
           size_t near_index = path_.value().get_nearest_point_index(x_t);
           size_t path_size  = path_.value().points.size();
           for (size_t i = near_index; i < path_size; i++) {
@@ -104,7 +109,16 @@ namespace mpc_navigation {
               x_tar(2)                   = std::atan2(x_tar_diff.y(), x_tar_diff.x());
             } else
               x_tar(2) = target_.value()(2);
-            if ((x_tar - x_t).head(2).norm() > TARGET_DISTANCE) break;
+            if ((x_tar - x_t).head(2).norm() > TARGET_DISTANCE) {
+              if (grid_map_) {
+                logger_.DEBUG() << "use grid map" << logger_.endl;
+                if (!grid_map_.value().is_wall(x_tar.head(2)))
+                  break;
+                else
+                  logger_.WARN() << "Target point is wall!" << logger_.endl;
+              } else
+                break;
+            }
           }
           logger_.DEBUG() << "near_index: " << near_index;
           logger_.DEBUG() << "path_size: " << path_size << logger_.endl;
@@ -144,6 +158,7 @@ namespace mpc_navigation {
     // subscriber
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr global_path_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
+    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
     // publisher
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr sub_goal_pub_;
     // service
@@ -151,6 +166,7 @@ namespace mpc_navigation {
     // path
     std::optional<ext::Pathd> path_;
     std::optional<Eigen::Vector3d> target_;
+    std::optional<ext::GridMap> grid_map_;
   };
 } // namespace mpc_navigation
 #include <rclcpp_components/register_node_macro.hpp>

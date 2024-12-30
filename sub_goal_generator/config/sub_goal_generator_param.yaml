@@ -7,6 +7,7 @@ sub_goal_generator_node:
       topic_name:
         path: "/global_path_planning/path"
         sub_goal: "/goal"
+        map: "/mpc_nav/cost_map"
       generator_period: 0.01 #[s]
       log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
       target_distance: 1.0 # [m]
