@@ -209,9 +209,8 @@ namespace mpc_navigation {
         // log設定
         log_.publish();
       });
-      stop_cmd();
       if (USE_SUB_GOAL) {
-        sub_goal_end_srv_ = this->create_client<std_srvs::srv::Trigger>("/mpc_nav/sub_goal_generator/end");
+        sub_goal_end_srv_       = this->create_client<std_srvs::srv::Trigger>("/mpc_nav/sub_goal_generator/end");
         global_planner_end_srv_ = this->create_client<std_srvs::srv::Trigger>("/mpc_nav/global_path_planning/end");
         while (!sub_goal_end_srv_->wait_for_service(1s)) {
           if (!rclcpp::ok()) {
