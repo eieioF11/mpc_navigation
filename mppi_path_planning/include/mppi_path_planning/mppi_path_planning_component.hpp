@@ -212,7 +212,15 @@ namespace mpc_navigation {
       stop_cmd();
       if (USE_SUB_GOAL) {
         sub_goal_end_srv_ = this->create_client<std_srvs::srv::Trigger>("/mpc_nav/sub_goal_generator/end");
+        global_planner_end_srv_ = this->create_client<std_srvs::srv::Trigger>("/mpc_nav/global_path_planning/end");
         while (!sub_goal_end_srv_->wait_for_service(1s)) {
+          if (!rclcpp::ok()) {
+            RCLCPP_ERROR(this->get_logger(), "Client interrupted while waiting for service");
+            return;
+          }
+          RCLCPP_INFO(this->get_logger(), "waiting for service...");
+        }
+        while (!global_planner_end_srv_->wait_for_service(1s)) {
           if (!rclcpp::ok()) {
             RCLCPP_ERROR(this->get_logger(), "Client interrupted while waiting for service");
             return;
@@ -254,8 +262,9 @@ namespace mpc_navigation {
     // service
     rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr reset_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr end_srv_;
-    // service
+    // client
     rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr sub_goal_end_srv_;
+    rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr global_planner_end_srv_;
     // vel
     geometry_msgs::msg::Twist odom_vel_;
     // mppi
@@ -311,11 +320,22 @@ namespace mpc_navigation {
       cmd.header                         = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
       cmd.control_params.control_enabled = false;
       command_pub_->publish(cmd);
+      if (USE_SUB_GOAL) {
+        sub_goal_end();
+        global_planner_end();
+      }
     }
 
     void sub_goal_end() {
       auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
       auto result  = sub_goal_end_srv_->async_send_request(request, [&](rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture future) {
+        RCLCPP_INFO(this->get_logger(), "%s", future.get()->message.c_str());
+      });
+    }
+
+    void global_planner_end() {
+      auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
+      auto result  = global_planner_end_srv_->async_send_request(request, [&](rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture future) {
         RCLCPP_INFO(this->get_logger(), "%s", future.get()->message.c_str());
       });
     }

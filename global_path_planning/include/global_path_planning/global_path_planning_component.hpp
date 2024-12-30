@@ -9,6 +9,7 @@
 #include <vector>
 // ros2
 #include <std_srvs/srv/set_bool.hpp>
+#include <std_srvs/srv/trigger.hpp>
 // extention node
 #include "extension_node/extension_node.hpp"
 // common_utils
@@ -42,7 +43,7 @@ namespace mpc_navigation {
       std::string MAP_TOPIC        = param<std::string>("global_path_planning.topic_name.map", "/map");
       std::string GLOBALPATH_TOPIC = param<std::string>("global_path_planning.topic_name.global_path", "global_path_planning/path");
       std::string TARGET_TOPIC     = param<std::string>("global_path_planning.topic_name.target", "/goal_pose");
-      std::string RESET_SRV        = param<std::string>("global_path_planning.service_name.reset", "global_path_planning/reset");
+      std::string RESET_SRV        = param<std::string>("global_path_planning.service_name.reset", "/global_path_planning/reset");
       // frame
       MAP_FRAME   = param<std::string>("global_path_planning.tf_frame.map_frame", "map");
       ROBOT_FRAME = param<std::string>("global_path_planning.tf_frame.robot_frame", "base_link");
@@ -111,6 +112,13 @@ namespace mpc_navigation {
               RCLCPP_INFO(get_logger(), "planner reset!");
             }
           });
+      end_srv_ = create_service<std_srvs::srv::Trigger>(
+          "/mpc_nav/global_path_planning/end", [&](const std_srvs::srv::Trigger::Request::SharedPtr req, const std_srvs::srv::Trigger::Response::SharedPtr res) {
+            res->success = true;
+            res->message = "global_path_planning stop!";
+            end_ = std::nullopt;
+            RCLCPP_INFO(get_logger(), "global_path_planning end!");
+          });
     }
 
   private:
@@ -132,6 +140,7 @@ namespace mpc_navigation {
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr calc_time_pub_;
     // service
     rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr reset_srv_;
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr end_srv_;
     // planner
     std::shared_ptr<planner::GridPathPlanner> planner_;
 
