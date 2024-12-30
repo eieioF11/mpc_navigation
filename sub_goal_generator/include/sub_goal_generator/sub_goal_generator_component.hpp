@@ -51,7 +51,7 @@ namespace mpc_navigation {
       PERIOD                    = param<double>("sub_goal_generator.generator_period", 0.1);
       std::string LOG_LEVEL_STR = param<std::string>("sub_goal_generator.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
       TARGET_DISTANCE           = param<double>("sub_goal_generator.target_distance", 1.0);
-      logger.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
+      logger_.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
       // publisher
       set_time_sync("/mpc_nav/control_clock", rclcpp::QoS(10).reliable());
       sub_goal_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/mpc_nav/sub_goal", rclcpp::QoS(10));
@@ -106,9 +106,9 @@ namespace mpc_navigation {
               x_tar(2) = target_.value()(2);
             if ((x_tar - x_t).head(2).norm() > TARGET_DISTANCE) break;
           }
-          std::cout << logger.DEBUG() << "near_index: " << near_index;
-          std::cout << logger.DEBUG() << "path_size: " << path_size << logger.endl;
-          std::cout << logger.DEBUG() << "x_tar: " << x_tar.transpose() << logger.endl;
+          logger_.DEBUG() << "near_index: " << near_index;
+          logger_.DEBUG() << "path_size: " << path_size << logger_.endl;
+          logger_.DEBUG() << "x_tar: " << x_tar.transpose() << logger_.endl;
           geometry_msgs::msg::PoseStamped sub_goal;
           sub_goal.header.frame_id = MAP_FRAME;
           sub_goal.header.stamp    = now();
@@ -135,7 +135,7 @@ namespace mpc_navigation {
     double PERIOD;
     double TARGET_DISTANCE;
     // log
-    ext::Logger logger;
+    ext::Logger logger_;
     // tf
     tf2_ros::Buffer tf_buffer_;
     tf2_ros::TransformListener listener_;

@@ -36,7 +36,7 @@ namespace MPC {
 
     const param_t param_;
     // log
-    ext::Logger logger;
+    ext::Logger logger_;
     // model
     casadi::Function kinematics_model_;
     // opti path
@@ -93,7 +93,7 @@ namespace MPC {
     void set_global_path(ext::Pathd& path) {
       double path_len = path.length();
       if (path_len == -1) {
-        std::cout << logger.ERROR() << "path has few points" << ext::Logger::endl;
+        logger_.ERROR() << "path has few points" << ext::Logger::endl;
         get_global_path_ = false;
         return;
       }
@@ -125,7 +125,7 @@ namespace MPC {
       using namespace common_utils;
       using namespace casadi;
       using Sl = casadi::Slice;
-      std::cout << logger.INFO() << "init solver" << ext::Logger::endl;
+      logger_.INFO() << "init solver" << ext::Logger::endl;
 
       // 最適化変数、パラメータ
       u_sol_       = native_DM::zeros(3, param_.T);
@@ -153,7 +153,7 @@ namespace MPC {
       Q_final = DM::diag(Q_final_vec);
       R       = DM::diag(R_vec);
       R_d     = DM::diag(R_d_vec);
-      std::cout << logger.INFO() << "set objective function" << ext::Logger::endl;
+      logger_.INFO() << "set objective function" << ext::Logger::endl;
       // 評価関数
       MX obj = MX::zeros(1);
       for (size_t i = 0; i < param_.T; ++i) {
@@ -176,7 +176,7 @@ namespace MPC {
       if (set_user_functions_) add_cost_function_(obj, X, U);
       opti_.minimize(obj);
 
-      std::cout << logger.INFO() << "set constraints" << ext::Logger::endl;
+      logger_.INFO() << "set constraints" << ext::Logger::endl;
       // 制約
       opti_.subject_to(X(Sl(), 0) == curr_state_); // 初期状態
       for (size_t i = 0; i < param_.T; ++i) {
@@ -209,7 +209,7 @@ namespace MPC {
       // ユーザー定義制約
       if (set_user_functions_) add_constraints_(opti_, X, U);
 
-      std::cout << logger.INFO() << "set solver" << ext::Logger::endl;
+      logger_.INFO() << "set solver" << ext::Logger::endl;
       // 最適化ソルバを設定
       opti_.solver("ipopt", param_.solver_option);
 
@@ -220,13 +220,13 @@ namespace MPC {
       init_path_.points.resize(param_.T);
       opt_path_.points.resize(param_.T);
       u_.resize(param_.T);
-      std::cout << logger.INFO() << "end init solver" << ext::Logger::endl;
+      logger_.INFO() << "end init solver" << ext::Logger::endl;
     }
     /**
      * @brief log levelの設定
      * @param log_level ext::LogLevel
      */
-    void set_log_level(ext::LogLevel log_level) { this->logger.set_log_level(log_level); }
+    void set_log_level(ext::LogLevel log_level) { this->logger_.set_log_level(log_level); }
     /**
      * @brief リセット
      */
@@ -260,12 +260,12 @@ namespace MPC {
       x_tar(5)               = common_utils::normalize_angle(x_tar(5));
       double dist            = diff_T.norm();
       if (dist < param_.terminal_distance) {
-        std::cout << logger.INFO() << "terminal mode" << ext::Logger::endl;
+        logger_.INFO() << "terminal mode" << ext::Logger::endl;
         terminal = true;
       } else {
         if (!param_.holonomic) x_tar(5) = std::atan2(diff_T(1), diff_T(0)); // 終端まではゴール方向を向くようにする
       }
-      std::cout << logger.DEBUG() << "target angle:" << x_tar(5) << ext::Logger::endl;
+      logger_.DEBUG() << "target angle:" << x_tar(5) << ext::Logger::endl;
       // 初期状態
       DM curr_v         = set_value(Eigen::VectorXd(x_t.head(3))); // 先頭から3つの要素を取得
       DM curr_p         = set_value(Eigen::VectorXd(x_t.tail(3))); // 末尾から3つの要素を取得
@@ -283,12 +283,12 @@ namespace MPC {
       // warm start 判定
       double diff_latest_gpl_norm = (x_t - latest_gpl_pos_).tail(3).head(2).norm();
       double diff_target_norm     = (x_tar - latest_target_pos_).tail(3).head(2).norm();
-      std::cout << logger.DEBUG() << "diff_latest_gpl_norm:" << diff_latest_gpl_norm << ext::Logger::endl;
-      std::cout << logger.DEBUG() << "diff_target_norm:" << diff_target_norm << ext::Logger::endl;
+      logger_.DEBUG() << "diff_latest_gpl_norm:" << diff_latest_gpl_norm << ext::Logger::endl;
+      logger_.DEBUG() << "diff_target_norm:" << diff_target_norm << ext::Logger::endl;
 
       if (is_valid_ && diff_target_norm < param_.warm_start_latest_target_norm && diff_latest_gpl_norm < param_.warm_start_latest_gpl_norm &&
           !get_global_path_) {
-        std::cout << logger.INFO() << "warm start" << ext::Logger::endl;
+        logger_.INFO() << "warm start" << ext::Logger::endl;
         // warm start :前回の求解によるアルゴリズム固有のデータを保存して、求解ごとに行われる高コストな初期化の回避
         opti_.set_initial(U, u_sol_);
         opti_.set_initial(X, x_sol_);
@@ -338,7 +338,7 @@ namespace MPC {
         opti_.set_initial(U, u_init);
         opti_.set_initial(X, x_init_);
         opti_.set_value(X_ref_, dm_X_ref);
-        std::cout << logger.DEBUG() << "initial:" << omp_get_wtime() - t2 << ext::Logger::endl;
+        logger_.DEBUG() << "initial:" << omp_get_wtime() - t2 << ext::Logger::endl;
       }
       // latest_target set
       latest_target_pos_ = x_tar;
@@ -347,7 +347,7 @@ namespace MPC {
       if (lam_g0_) opti_.set_initial(opti_.lam_g(), lam_g0_.value());
       is_valid_ = false;
       // 最適化
-      std::cout << logger.DEBUG() << "Start of optimization" << ext::Logger::endl;
+      logger_.DEBUG() << "Start of optimization" << ext::Logger::endl;
       try {
         auto sol    = std::make_unique<casadi::OptiSol>(opti_.solve());
         solve_time_ = omp_get_wtime() - ts;
@@ -365,11 +365,11 @@ namespace MPC {
           opt_path_.points[i] = Eigen::Vector3d(static_cast<double>(x_sol_(Sl(3), i + 1)), static_cast<double>(x_sol_(Sl(4), i + 1)),
                                                 static_cast<double>(x_sol_(Sl(5), i + 1)));
         }
-        std::cout << logger.INFO() << "Optimization Success! time:" << solve_time_ << "[s]" << ext::Logger::endl;
+        logger_.INFO() << "Optimization Success! time:" << solve_time_ << "[s]" << ext::Logger::endl;
         is_valid_ = true;
         return u_;
       } catch (std::exception& ex) {
-        std::cout << logger.ERROR() << ex.what() << ext::Logger::endl;
+        logger_.ERROR() << ex.what() << ext::Logger::endl;
       }
       return u_;
     }

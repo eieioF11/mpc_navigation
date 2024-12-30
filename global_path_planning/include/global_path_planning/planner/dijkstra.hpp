@@ -11,7 +11,7 @@ namespace planner {
     std::vector<Eigen::Vector2d> planning(const Eigen::Vector2d& start, const Eigen::Vector2d& end) {
       std::vector<Eigen::Vector2d> path;
       if (!map_) {
-        std::cout << logger.ERROR() << "grid map is not set" << ext::Logger::endl;
+        logger_.ERROR() << "grid map is not set" << ext::Logger::endl;
         return path;
       }
       Eigen::Vector2d start_v = map_->get_grid_pos(start);

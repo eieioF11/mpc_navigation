@@ -33,7 +33,7 @@ namespace MPPI {
     typedef vec6_t state_t;
 
     // log
-    ext::Logger logger;
+    ext::Logger logger_;
 
     std::shared_ptr<ext::GridMap> map_;
 
@@ -139,8 +139,8 @@ namespace MPPI {
         else if (eta < eta_max_)
           lambda *= 1.2;
         inv_lambda_ = 1.0 / lambda;
-        std::cout << logger.DEBUG() << "eta:" << eta << ",eta_max:" << eta_max_ << ext::Logger::endl;
-        std::cout << logger.DEBUG() << "auto tuning lambda:" << lambda << ext::Logger::endl;
+        logger_.DEBUG() << "eta:" << eta << ",eta_max:" << eta_max_ << ext::Logger::endl;
+        logger_.DEBUG() << "auto tuning lambda:" << lambda << ext::Logger::endl;
         eta = 0;
         for (const auto& c : s)
           eta += std::exp(-inv_lambda_ * (c - rho));
@@ -215,7 +215,7 @@ namespace MPPI {
      * @brief log levelの設定
      * @param log_level ext::LogLevel
      */
-    void set_log_level(ext::LogLevel log_level) { this->logger.set_log_level(log_level); }
+    void set_log_level(ext::LogLevel log_level) { this->logger_.set_log_level(log_level); }
     /**
      * @brief 制御入力の制限設定
      *
@@ -252,11 +252,11 @@ namespace MPPI {
       Eigen::Vector2d diff_T = (x_tar - x_t).tail(3).head(2);
       double dist            = diff_T.norm();
       if (dist < param_.terminal_distance) {
-        std::cout << logger.INFO() << "terminal mode" << ext::Logger::endl;
+        logger_.INFO() << "terminal mode" << ext::Logger::endl;
       } else {
         if (!param_.holonomic) x_tar(5) = std::atan2(diff_T(1), diff_T(0)); // 終端まではゴール方向を向くようにする
       }
-      std::cout << logger.DEBUG() << "target angle:" << x_tar(5) << ext::Logger::endl;
+      logger_.DEBUG() << "target angle:" << x_tar(5) << ext::Logger::endl;
       // サンプルとコストの計算
 #pragma omp parallel for schedule(dynamic)
       for (size_t k = 0; k < param_.K; ++k) {
@@ -299,7 +299,7 @@ namespace MPPI {
       std::copy(u_.begin() + 1, u_.end(), u_pre_.begin());
       u_pre_[U_N - 1] = u_[U_N - 1];
       solve_time_     = omp_get_wtime() - ts;
-      std::cout << logger.INFO() << "solve time:" << solve_time_ << "[s]" << ext::Logger::endl;
+      logger_.INFO() << "solve time:" << solve_time_ << "[s]" << ext::Logger::endl;
       return u_;
     }
     /**
