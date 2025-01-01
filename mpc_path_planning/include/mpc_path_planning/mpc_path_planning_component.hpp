@@ -48,6 +48,10 @@
 using namespace std::chrono_literals;
 
 namespace mpc_navigation {
+  constexpr size_t DIM_U = 3;
+  constexpr size_t DIM_X = 6;
+  typedef Eigen::Matrix<double, DIM_U, 1> control_t;// [vx, vy, w]T
+  typedef Eigen::Matrix<double, DIM_X, 1> state_t; // [vx, vy, w, x, y, theta]T
 
   class MPCPathPlanning : public ext_rclcpp::ExtensionNode {
   public:
@@ -71,7 +75,7 @@ namespace mpc_navigation {
       logger_.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
       USE_SUB_GOAL = param<bool>("mpc_path_planning.use_sub_goal", false);
       // mpc
-      MPC::param_t mpc_param;
+      MPC::param_t<DIM_U, DIM_X> mpc_param;
       mpc_param.T                    = param<int>("mpc_path_planning.mpc.T", 40);
       mpc_param.dt                   = param<double>("mpc_path_planning.mpc.dt", 0.06);
       double xy_vel_time_constant    = param<double>("mpc_path_planning.mpc.xy_vel_time_constant", 0.0);
@@ -149,9 +153,9 @@ namespace mpc_navigation {
       x_tar_                    = std::nullopt;
       obstacles_marker_.markers.resize(OBSTACLES_MAX_SIZE);
       if (!mpc_param.holonomic)
-        mpc_ = std::make_shared<MPC::MPCPathPlanner>(mpc_param, two_wheeled_model(mpc_param));
+        mpc_ = std::make_shared<MPC::MPCPathPlanner<DIM_U, DIM_X>>(mpc_param, two_wheeled_model(mpc_param));
       else
-        mpc_ = std::make_shared<MPC::MPCPathPlanner>(mpc_param, omni_directional_model(mpc_param));
+        mpc_ = std::make_shared<MPC::MPCPathPlanner<DIM_U, DIM_X>>(mpc_param, omni_directional_model(mpc_param));
       mpc_->set_log_level(ext::get_log_level(LOG_LEVEL_STR));
       // 追加の制約等設定
       auto init_func      = std::bind(&MPCPathPlanning::init_parameter, this, std::placeholders::_1);
@@ -242,7 +246,7 @@ namespace mpc_navigation {
         logger_.DEBUG() << "x_t:" << x_t_.transpose() << ext::Logger::endl;
         logger_.DEBUG() << "x_tar:" << x_tar_.value().transpose() << ext::Logger::endl;
         // mpc計算
-        const std::vector<MPC::vec3_t>& u = mpc_->solve(x_t_, x_tar_.value());
+        const std::vector<control_t>& u = mpc_->solve(x_t_, x_tar_.value());
         const ext::Pathd& opt_path        = mpc_->get_opt_path();
         const ext::Pathd& init_path       = mpc_->get_init_path();
         mpc_msgs::msg::ControlCommand cmd;
@@ -335,16 +339,16 @@ namespace mpc_navigation {
     // planner
     std::optional<ext::GridMap> map_;
     mpc_msgs::msg::ControlParams control_params_;
-    std::optional<MPC::vec6_t> x_tar_;
-    MPC::vec6_t x_t_;
-    std::shared_ptr<MPC::MPCPathPlanner> mpc_;
+    std::optional<state_t> x_tar_;
+    state_t x_t_;
+    std::shared_ptr<MPC::MPCPathPlanner<DIM_U, DIM_X>> mpc_;
 
     // model
     // 離散化した全方位移動ロボットモデル
     // 入力量: 各軸方向の速度入力、実際の機体速度はこの入力に遅れが生じたものであるとする
     // 状態量: [vel_x, vel_y, vel_theta, pos_x, pos_y, pos_theta]^T
     // いずれも静止座標系
-    casadi::Function omni_directional_model(MPC::param_t param) {
+    casadi::Function omni_directional_model(MPC::param_t<DIM_U, DIM_X> param) {
       using namespace casadi;
       // 状態量
       MX vel   = MX::sym("vel", 3);
@@ -366,7 +370,7 @@ namespace mpc_navigation {
     // 入力量: 各軸方向の速度入力、実際の機体速度はこの入力に遅れが生じたものであるとする
     // 状態量: [vel_x, vel_y, vel_theta, pos_x, pos_y, pos_theta]^T
     // いずれも静止座標系
-    casadi::Function two_wheeled_model(MPC::param_t param) {
+    casadi::Function two_wheeled_model(MPC::param_t<DIM_U, DIM_X> param) {
       using namespace casadi;
       // 状態量
       MX vel   = MX::sym("vel", 3);
@@ -408,8 +412,8 @@ namespace mpc_navigation {
       });
     }
 
-    MPC::vec6_t pose_to_vec6_t(const geometry_msgs::msg::Pose& pose, double vx = 0.0, double vy = 0.0, double w = 0.0) {
-      MPC::vec6_t v;
+    state_t pose_to_vec6_t(const geometry_msgs::msg::Pose& pose, double vx = 0.0, double vy = 0.0, double w = 0.0) {
+      state_t v;
       v(0) = vx;
       v(1) = vy;
       v(2) = w;
@@ -419,7 +423,7 @@ namespace mpc_navigation {
       return v;
     }
 
-    mpc_msgs::msg::TwistMultiArray make_twist_multi_array(const std_msgs::msg::Header& header, const std::vector<MPC::vec3_t>& u) {
+    mpc_msgs::msg::TwistMultiArray make_twist_multi_array(const std_msgs::msg::Header& header, const std::vector<control_t>& u) {
       mpc_msgs::msg::TwistMultiArray twist_multi_array;
       twist_multi_array.header = header;
       std::vector<geometry_msgs::msg::TwistStamped> twists(u.size());

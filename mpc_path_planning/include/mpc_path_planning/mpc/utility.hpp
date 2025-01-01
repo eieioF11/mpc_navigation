@@ -22,11 +22,6 @@
 #include "casadi/casadi.hpp"
 
 namespace MPC {
-  constexpr int DIM_U = 3;
-  constexpr int DIM_X = 6;
-  typedef Eigen::Matrix<double, DIM_U, 1> vec3_t;
-  typedef Eigen::Matrix<double, DIM_X, 1> vec6_t;
-
   template <typename FLOATING_TYPE = double>
   inline void set_value(casadi::DM& dm, const std::vector<FLOATING_TYPE>& value, size_t start_index = 0) {
     std::copy(value.data(), value.data() + value.size(), dm.ptr() + start_index);

@@ -32,7 +32,7 @@ namespace MPPI {
   // const std::unordered_map<std::string, size_t> VECTOR_MAP = {{"vx", 0}, {"vy", 1}, {"w", 2}, {"x", 3}, {"y", 4}, {"yaw", 5}};
   // map key : vx,vy,vz,x,y,z,roll,pitch,yaw
 
-  template <const int DIM_U, const int DIM_X>
+  template <const size_t DIM_U, const size_t DIM_X>
   class MPPIPathPlanner {
   private:
     typedef Eigen::Matrix<double, DIM_U, 1> control_t;

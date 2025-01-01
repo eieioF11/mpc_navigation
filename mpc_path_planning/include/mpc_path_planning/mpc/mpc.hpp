@@ -29,12 +29,13 @@ namespace MPC {
       void add_constraints(casadi::Opti &opti, const casadi::MX &X, const casadi::MX &U) {}
       void set_user_param(casadi::Opti &opti) {}
   */
+  template <const size_t DIM_U, const size_t DIM_X>
   class MPCPathPlanner {
   private:
-    typedef vec3_t control_t;
-    typedef vec6_t state_t;
+    typedef Eigen::Matrix<double, DIM_U, 1> control_t;
+    typedef Eigen::Matrix<double, DIM_X, 1> state_t;
 
-    const param_t param_;
+    const param_t<DIM_U, DIM_X> param_;
     // log
     ext::Logger logger_;
     // model
@@ -85,7 +86,7 @@ namespace MPC {
           {"ipopt.sb", "yes"}, {"ipopt.max_iter", 500}, {"ipopt.print_level", 0}, {"print_time", false}, {"ipopt.warm_start_init_point", "yes"},
       };
     }
-    MPCPathPlanner(const param_t& param, casadi::Function kinematics_model) : param_(param), kinematics_model_(kinematics_model) {}
+    MPCPathPlanner(const param_t<DIM_U, DIM_X>& param, casadi::Function kinematics_model) : param_(param), kinematics_model_(kinematics_model) {}
     /**
      * @brief global pathを設定
      * @param path std::vector<state_t>
@@ -128,23 +129,23 @@ namespace MPC {
       logger_.INFO() << "init solver" << ext::Logger::endl;
 
       // 最適化変数、パラメータ
-      u_sol_       = native_DM::zeros(3, param_.T);
-      x_sol_       = native_DM::zeros(6, param_.T + 1);
+      u_sol_       = native_DM::zeros(DIM_U, param_.T);
+      x_sol_       = native_DM::zeros(DIM_X, param_.T + 1);
       x_init_      = native_DM::zeros(x_sol_.size());
-      U            = opti_.variable(3, param_.T);
-      X            = opti_.variable(6, param_.T + 1);
-      X_target_    = opti_.parameter(6, 1);
-      X_ref_       = opti_.parameter(6, param_.T + 1); // 初期値経路
-      curr_state_  = opti_.parameter(6, 1);
-      state_error_ = opti_.parameter(6, 1);
+      U            = opti_.variable(DIM_U, param_.T);
+      X            = opti_.variable(DIM_X, param_.T + 1);
+      X_target_    = opti_.parameter(DIM_X, 1);
+      X_ref_       = opti_.parameter(DIM_X, param_.T + 1); // 初期値経路
+      curr_state_  = opti_.parameter(DIM_X, 1);
+      state_error_ = opti_.parameter(DIM_X, 1);
 
       if (set_user_functions_) init_parameter_(opti_); // ユーザー定義パラメータ
 
       // 重み
-      DM R_vec       = DM::zeros(3);
-      DM R_d_vec     = DM::zeros(3);
-      DM Q_vec       = DM::zeros(6);
-      DM Q_final_vec = DM::zeros(6);
+      DM R_vec       = DM::zeros(DIM_U);
+      DM R_d_vec     = DM::zeros(DIM_U);
+      DM Q_vec       = DM::zeros(DIM_X);
+      DM Q_final_vec = DM::zeros(DIM_X);
       std::copy(param_.control_weight.data(), param_.control_weight.data() + param_.control_weight.size(), R_vec.ptr());
       std::copy(param_.diff_control_weight.data(), param_.diff_control_weight.data() + param_.diff_control_weight.size(), R_d_vec.ptr());
       std::copy(param_.state_weight.data(), param_.state_weight.data() + param_.state_weight.size(), Q_vec.ptr());
@@ -255,7 +256,7 @@ namespace MPC {
       using Sl               = casadi::Slice;
       double ts              = omp_get_wtime();
       bool terminal          = false;
-      Eigen::Vector2d diff_T = (x_tar - x_t).tail(3).head(2);
+      Eigen::Vector2d diff_T = (x_tar - x_t).tail(DIM_U).head(2);
       x_t(5)                 = common_utils::normalize_angle(x_t(5));
       x_tar(5)               = common_utils::normalize_angle(x_tar(5));
       double dist            = diff_T.norm();
@@ -397,6 +398,6 @@ namespace MPC {
      *
      * @return param_t パラメータ
      */
-    param_t get_param() { return param_; }
+    param_t<DIM_U, DIM_X> get_param() { return param_; }
   };
 } // namespace MPC

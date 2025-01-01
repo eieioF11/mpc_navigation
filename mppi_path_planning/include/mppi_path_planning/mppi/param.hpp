@@ -17,7 +17,7 @@
 #include <Eigen/Dense>
 
 namespace MPPI {
-  template <int DIM_U, int DIM_X>
+  template <const size_t DIM_U, const size_t DIM_X>
   struct param_t {
     size_t T;      // time horizon
     size_t K;      // number of samples

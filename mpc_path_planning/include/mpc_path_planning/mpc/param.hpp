@@ -18,6 +18,7 @@
 #include "casadi/casadi.hpp"
 
 namespace MPC {
+  template <const size_t DIM_U, const size_t DIM_X>
   struct param_t {
     // 離散化情報
     size_t T;
@@ -33,10 +34,10 @@ namespace MPC {
     bool forward_only;      // 非ホロノーミックモードのみ有効
 
     // 重み
-    Eigen::Matrix<double, 6, 1> state_weight;
-    Eigen::Matrix<double, 6, 1> final_state_weight;
-    Eigen::Matrix<double, 3, 1> control_weight;
-    Eigen::Matrix<double, 3, 1> diff_control_weight;
+    Eigen::Matrix<double, DIM_X, 1> state_weight;
+    Eigen::Matrix<double, DIM_X, 1> final_state_weight;
+    Eigen::Matrix<double, DIM_U, 1> control_weight;
+    Eigen::Matrix<double, DIM_U, 1> diff_control_weight;
 
     double terminal_distance;
     double pos_error; //[m] 初期経路との差の制限

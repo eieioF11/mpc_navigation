@@ -42,8 +42,8 @@
 
 using namespace std::chrono_literals;
 namespace mpc_navigation {
-  constexpr int DIM_U = 3;
-  constexpr int DIM_X = 6;
+  constexpr size_t DIM_U = 3;
+  constexpr size_t DIM_X = 6;
   typedef Eigen::Matrix<double, DIM_U, 1> control_t;// [vx, vy, w]T
   typedef Eigen::Matrix<double, DIM_X, 1> state_t; // [vx, vy, w, x, y, theta]T
   const std::unordered_map<std::string, size_t> VECTOR_MAP = {{"vx", 0}, {"vy", 1}, {"w", 2}, {"x", 3}, {"y", 4}, {"yaw", 5}};
