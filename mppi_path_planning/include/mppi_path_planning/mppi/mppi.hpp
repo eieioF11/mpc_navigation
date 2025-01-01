@@ -45,7 +45,7 @@ namespace MPPI {
 
     std::function<state_t(state_t, control_t, double)> f_; // f(x_t, u_t, dt) -> x_t+1
     state_t x_t;
-    param_t<DIM_U, DIM_X> param_;
+    const param_t<DIM_U, DIM_X> param_;
     std::vector<size_t> angle_index_;
     double ganmma_;
     double inv_lambda_;
@@ -201,9 +201,8 @@ namespace MPPI {
      * @param param MPPIのパラメータ
      * @param f 運動学モデル
      */
-    MPPIPathPlanner(param_t<DIM_U, DIM_X> param, std::function<state_t(state_t, control_t, double)> f, bool lambda_auto_tuning = true) {
+    MPPIPathPlanner(const param_t<DIM_U, DIM_X> param, std::function<state_t(state_t, control_t, double)> f, bool lambda_auto_tuning = true) : param_(param) {
       f_                  = f;
-      param_              = param;
       lambda_auto_tuning_ = lambda_auto_tuning;
       ganmma_             = param_.lambda * (1.0 - param_.alpha);
       // メモリ確保
