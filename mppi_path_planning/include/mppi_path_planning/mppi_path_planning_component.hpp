@@ -42,6 +42,12 @@
 
 using namespace std::chrono_literals;
 namespace mpc_navigation {
+  constexpr int DIM_U = 3;
+  constexpr int DIM_X = 6;
+  typedef Eigen::Matrix<double, DIM_U, 1> control_t;// [vx, vy, w]T
+  typedef Eigen::Matrix<double, DIM_X, 1> state_t; // [vx, vy, w, x, y, theta]T
+  const std::unordered_map<std::string, size_t> VECTOR_MAP = {{"vx", 0}, {"vy", 1}, {"w", 2}, {"x", 3}, {"y", 4}, {"yaw", 5}};
+
   class MPPIPathPlanning : public ext_rclcpp::ExtensionNode {
   public:
     MPPIPathPlanning(const rclcpp::NodeOptions& options) : MPPIPathPlanning("", options) {}
@@ -64,7 +70,7 @@ namespace mpc_navigation {
       logger_.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
       USE_SUB_GOAL = param<bool>("mppi_path_planning.use_sub_goal", false);
       // mppi
-      MPPI::param_t mppi_param;
+      MPPI::param_t<DIM_U,DIM_X> mppi_param;
       mppi_param.T      = param<int>("mppi_path_planning.mppi.T", 40);
       mppi_param.K      = param<int>("mppi_path_planning.mppi.K", 500);
       mppi_param.J      = param<double>("mppi_path_planning.mppi.J", 0.1);
@@ -97,12 +103,14 @@ namespace mpc_navigation {
       mppi_param.min_cost_map_value  = param<double>("mppi_path_planning.min_cost_map_value", 0.5);
       double xy_vel_time_constant    = param<double>("mppi_path_planning.xy_vel_time_constant", 0.0);
       double theta_vel_time_constant = param<double>("mppi_path_planning.theta_vel_time_constant", 0.0);
+      mppi_param.angle_normalization = param<bool>("mppi_path_planning.mppi.angle_normalization", true);
+      mppi_param.vector_map          = VECTOR_MAP;
       HOLONOMIC                      = param<bool>("mppi_path_planning.holonomic", false);
       mppi_param.holonomic           = HOLONOMIC;
       control_params_.holonomic      = HOLONOMIC;
       lpf_xy_gain_                   = mppi_param.dt / (mppi_param.dt + xy_vel_time_constant);
       lpf_theta_gain_                = mppi_param.dt / (mppi_param.dt + theta_vel_time_constant);
-      mppi_                          = std::make_shared<MPPI::MPPIPathPlanner>(
+      mppi_                          = std::make_shared<MPPI::MPPIPathPlanner<DIM_U,DIM_X>>(
           mppi_param, std::bind(&MPPIPathPlanning::f, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
       mppi_->set_log_level(ext::get_log_level(LOG_LEVEL_STR));
       mppi_->set_velocity_limit({min_vel[0], min_vel[1], min_vel[2]}, {max_vel[0], max_vel[1], max_vel[2]});
@@ -185,10 +193,10 @@ namespace mpc_navigation {
         logger_.DEBUG() << "x_t:" << x_t_.transpose() << ext::Logger::endl;
         logger_.DEBUG() << "x_tar:" << x_tar_.value().transpose() << ext::Logger::endl;
         // mppi計算
-        const std::vector<MPPI::vec3_t>& u                       = mppi_->solve(x_t_, x_tar_.value());
-        const std::vector<MPPI::vec6_t>& opt_path                = mppi_->get_opt_path();
-        const std::vector<std::vector<MPPI::vec6_t>> sample_path = mppi_->get_sample_path();
-        const std::vector<double>& cost                          = mppi_->get_cost();
+        const std::vector<control_t>& u                     = mppi_->solve(x_t_, x_tar_.value());
+        const std::vector<state_t>& opt_path                = mppi_->get_opt_path();
+        const std::vector<std::vector<state_t>> sample_path = mppi_->get_sample_path();
+        const std::vector<double>& cost                     = mppi_->get_cost();
         mpc_msgs::msg::ControlCommand cmd;
         cmd.header                      = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
         control_params_.header          = cmd.header;
@@ -268,30 +276,30 @@ namespace mpc_navigation {
     geometry_msgs::msg::Twist odom_vel_;
     // mppi
     mpc_msgs::msg::ControlParams control_params_;
-    std::optional<MPPI::vec6_t> x_tar_;
-    MPPI::vec6_t x_t_;
-    std::shared_ptr<MPPI::MPPIPathPlanner> mppi_;
+    std::optional<state_t> x_tar_;
+    state_t x_t_;
+    std::shared_ptr<MPPI::MPPIPathPlanner<DIM_U, DIM_X>> mppi_;
     // kinematic model
-    MPPI::vec6_t f(MPPI::vec6_t x_t, MPPI::vec3_t u_t, double dt) {
-      MPPI::vec3_t v_t, v_next;
+    state_t f(state_t x_t, control_t u_t, double dt) {
+      control_t v_t, v_next;
       // 速度の一時遅れ計算(ローパスフィルタ)
-      MPPI::vec3_t MJ_v, MMJ_v;
+      control_t MJ_v, MMJ_v;
       v_t << x_t(0), x_t(1), x_t(2);
       MJ_v << lpf_xy_gain_, lpf_xy_gain_, lpf_theta_gain_;
-      MMJ_v                           = MPPI::vec3_t::Ones(3, 1) - MJ_v;
-      Eigen::Matrix<double, 3, 3> MJ  = MJ_v.array().matrix().asDiagonal();
-      Eigen::Matrix<double, 3, 3> MMJ = MMJ_v.array().matrix().asDiagonal();
+      MMJ_v                           = control_t::Ones(3, 1) - MJ_v;
+      Eigen::Matrix<double, DIM_U, DIM_U> MJ  = MJ_v.array().matrix().asDiagonal();
+      Eigen::Matrix<double, DIM_U, DIM_U> MMJ = MMJ_v.array().matrix().asDiagonal();
       v_next                          = MMJ * v_t + MJ * u_t;
       // 次の状態量計算
-      MPPI::vec6_t x_next;
-      Eigen::Matrix<double, 6, 6> A;
+      state_t x_next;
+      Eigen::Matrix<double, DIM_X, DIM_X> A;
       A << 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
           0.0, 1.0, 0.0, 0.0, 0.0, 0.0,  //
           0.0, 0.0, 1.0, 0.0, 0.0, 0.0,  //
           0.0, 0.0, 0.0, 1.0, 0.0, 0.0,  //
           0.0, 0.0, 0.0, 0.0, 1.0, 0.0,  //
           0.0, 0.0, 0.0, 0.0, 0.0, 1.0;
-      Eigen::Matrix<double, 6, 3> B;
+      Eigen::Matrix<double, DIM_X, DIM_U> B;
       if (HOLONOMIC) {
         B << 0.0, 0.0, 0.0,                           //
             0.0, 0.0, 0.0,                            //
@@ -339,8 +347,8 @@ namespace mpc_navigation {
       });
     }
 
-    MPPI::vec6_t pose_to_vec6_t(const geometry_msgs::msg::Pose& pose, double vx = 0.0, double vy = 0.0, double w = 0.0) {
-      MPPI::vec6_t v;
+    state_t pose_to_vec6_t(const geometry_msgs::msg::Pose& pose, double vx = 0.0, double vy = 0.0, double w = 0.0) {
+      state_t v;
       v(0) = vx;
       v(1) = vy;
       v(2) = w;
@@ -350,7 +358,7 @@ namespace mpc_navigation {
       return v;
     }
 
-    mpc_msgs::msg::TwistMultiArray make_twist_multi_array(const std_msgs::msg::Header& header, const std::vector<MPPI::vec3_t>& u) {
+    mpc_msgs::msg::TwistMultiArray make_twist_multi_array(const std_msgs::msg::Header& header, const std::vector<control_t>& u) {
       mpc_msgs::msg::TwistMultiArray twist_multi_array;
       twist_multi_array.header = header;
       std::vector<geometry_msgs::msg::TwistStamped> twists(u.size());
@@ -364,7 +372,7 @@ namespace mpc_navigation {
       return twist_multi_array;
     }
 
-    nav_msgs::msg::Path make_nav_path(const std_msgs::msg::Header& header, const std::vector<MPPI::vec6_t>& path) {
+    nav_msgs::msg::Path make_nav_path(const std_msgs::msg::Header& header, const std::vector<state_t>& path) {
       nav_msgs::msg::Path ppath;
       ppath.header = header;
       std::vector<geometry_msgs::msg::PoseStamped> poses(path.size());
@@ -377,8 +385,7 @@ namespace mpc_navigation {
     }
 
     visualization_msgs::msg::MarkerArray make_samples_marker(const std_msgs::msg::Header& header,
-                                                             const std::vector<std::vector<MPPI::vec6_t>>& sample_path,
-                                                             const std::vector<double>& cost) {
+                                                             const std::vector<std::vector<state_t>>& sample_path, const std::vector<double>& cost) {
       double max_cost = *std::max_element(cost.begin(), cost.end());
       double min_cost = *std::min_element(cost.begin(), cost.end());
       visualization_msgs::msg::MarkerArray markers;
