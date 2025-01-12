@@ -170,6 +170,7 @@ namespace mpc_navigation {
       command_pub_    = create_publisher<mpc_msgs::msg::ControlCommand>("/mpc_nav/control_command", rclcpp::QoS(10).reliable());
       solve_time_pub_ = create_publisher<std_msgs::msg::Float32>("/mpc_nav/solve_time", rclcpp::QoS(5));
       obstacles_pub_  = create_publisher<visualization_msgs::msg::MarkerArray>("mpc_path_planning/obstacles", rclcpp::QoS(5));
+      nav_status_pub_ = create_publisher<std_msgs::msg::String>("/mpc_nav/nav_status", rclcpp::QoS(5));
       // subscriber
       goal_sub_ =
           create_subscription<geometry_msgs::msg::PoseStamped>(TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
@@ -204,6 +205,7 @@ namespace mpc_navigation {
               x_tar_ = std::nullopt;
               stop_cmd();
               RCLCPP_INFO(get_logger(), "planner reset!");
+              nav_status_pub_->publish(ros2_utils::make_string("reset"));
             }
           });
       end_srv_ = create_service<std_srvs::srv::Trigger>(
@@ -213,6 +215,7 @@ namespace mpc_navigation {
             x_tar_       = std::nullopt;
             stop_cmd();
             RCLCPP_INFO(get_logger(), "planner end!");
+            nav_status_pub_->publish(ros2_utils::make_string("end"));
           });
       timer_                  = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
         if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0),
@@ -241,8 +244,10 @@ namespace mpc_navigation {
           log_.set("theta_t", x_t_(5));
         }
         if (!x_tar_) {
+          nav_status_pub_->publish(ros2_utils::make_string("standby"));
           return;
         }
+        nav_status_pub_->publish(ros2_utils::make_string("running"));
         logger_.DEBUG() << "x_t:" << x_t_.transpose() << ext::Logger::endl;
         logger_.DEBUG() << "x_tar:" << x_tar_.value().transpose() << ext::Logger::endl;
         // mpc計算
@@ -328,6 +333,7 @@ namespace mpc_navigation {
     rclcpp::Publisher<mpc_msgs::msg::ControlCommand>::SharedPtr command_pub_;
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr solve_time_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr obstacles_pub_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr nav_status_pub_;
     // service
     rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr reset_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr end_srv_;
