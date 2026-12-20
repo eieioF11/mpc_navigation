@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cctype>
 #include <execution>
 #include <iostream>
 #include <mutex>
@@ -7,6 +9,9 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+// spdlog
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
 // ros2
 #include <std_srvs/srv/set_bool.hpp>
 #include <std_srvs/srv/trigger.hpp>
@@ -51,8 +56,8 @@ namespace mpc_navigation {
       PLANNING_PERIOD           = param<double>("global_path_planning.planning_period", 0.1);
       std::string PATH_PLANNER  = param<std::string>("global_path_planning.path_planner", "a_star");
       double w                  = param<double>("global_path_planning.extension_a_star.weight", 0.04);
-      std::string LOG_LEVEL_STR = param<std::string>("global_path_planning.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
-      logger_.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
+      std::string LOG_LEVEL_STR = param<std::string>("global_path_planning.log_level", "DEBUG"); // TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
+      logger_                   = init_logger("global_path_planning_node", LOG_LEVEL_STR);
       // グリッドパスプランニング設定
       if (PATH_PLANNER.compare("wave_propagation") == 0)
         planner_ = std::make_shared<planner::WavePropagation>();
@@ -71,7 +76,7 @@ namespace mpc_navigation {
         return;
       }
       RCLCPP_INFO(get_logger(), "path planner: %s", PATH_PLANNER.c_str());
-      planner_->set_log_level(logger_.get_log_level());
+      planner_->set_log_level(logger_->level());
       planner_->set_timer([&]() { return now().seconds(); });
       planner_->set_time_out(param<double>("global_path_planning.time_out", 2.0));
       // init
@@ -126,7 +131,7 @@ namespace mpc_navigation {
     std::string ROBOT_FRAME;
     double PLANNING_PERIOD;
     // log
-    ext::Logger logger_;
+    std::shared_ptr<spdlog::logger> logger_;
     // timer
     rclcpp::TimerBase::SharedPtr timer_;
     // tf
@@ -145,6 +150,30 @@ namespace mpc_navigation {
     std::shared_ptr<planner::GridPathPlanner> planner_;
 
     std::optional<Eigen::Vector2d> end_;
+
+    static spdlog::level::level_enum parse_log_level(std::string level_str) {
+      std::transform(level_str.begin(), level_str.end(), level_str.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+      if (level_str == "TRACE") return spdlog::level::trace;
+      if (level_str == "DEBUG") return spdlog::level::debug;
+      if (level_str == "INFO") return spdlog::level::info;
+      if (level_str == "WARN" || level_str == "WARNING") return spdlog::level::warn;
+      if (level_str == "ERROR" || level_str == "ERR") return spdlog::level::err;
+      if (level_str == "CRITICAL") return spdlog::level::critical;
+      if (level_str == "NONE" || level_str == "OFF") return spdlog::level::off;
+      return spdlog::level::info;
+    }
+
+    static std::shared_ptr<spdlog::logger> init_logger(const std::string& name, const std::string& level_str) {
+      auto logger = spdlog::get(name);
+      if (!logger) {
+        logger = spdlog::stdout_color_mt(name);
+      }
+      const auto level = parse_log_level(level_str);
+      logger->set_level(level);
+      spdlog::set_level(level);
+      return logger;
+    }
 
     Eigen::Vector2d pose_to_vector2d(const geometry_msgs::msg::Pose& pose) {
       Eigen::Vector2d v;

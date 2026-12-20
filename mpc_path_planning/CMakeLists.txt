@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.8)
-project(mppi_path_planning)
+project(mpc_path_planning)
 
 add_compile_options(-O3)
 add_compile_options(-pg)
@@ -27,8 +27,7 @@ if(OPENMP_FOUND)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
 endif()
 
-if(NOT TARGET spdlog)
-  # Stand-alone build
+if(NOT TARGET spdlog::spdlog)
   find_package(spdlog REQUIRED)
 endif()
 
@@ -41,11 +40,12 @@ ament_auto_add_library(${PROJECT_NAME}_component SHARED
 target_include_directories(${PROJECT_NAME}_component PRIVATE include)
 
 rclcpp_components_register_node(${PROJECT_NAME}_component
-  PLUGIN "mpc_navigation::MPPIPathPlanning"
+  PLUGIN "mpc_navigation::MPCPathPlanning"
   EXECUTABLE ${PROJECT_NAME}
 )
 target_link_libraries(${PROJECT_NAME}_component
   tbb
+  spdlog::spdlog
 )
 
 # install config

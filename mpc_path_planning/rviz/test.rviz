@@ -206,7 +206,7 @@ Visualization Manager:
         Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /mppi/opti_path
+        Value: /mpc/opti_path
       Value: true
     - Class: rviz_default_plugins/TF
       Enabled: true
@@ -279,11 +279,11 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /mppi/sample_path
+        Value: /mpc/sample_path
       Value: true
     - Class: jsk_rviz_plugin/PieChart
       Enabled: true
-      Name: mppi[s]
+      Name: mpc[s]
       Topic:
         Depth: 5
         Durability Policy: Volatile

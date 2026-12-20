@@ -1,10 +1,13 @@
 #pragma once
+#include <algorithm>
+#include <cctype>
 #include <execution>
 #include <iostream>
 #include <limits>
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -12,6 +15,9 @@
 // Eigen
 #include <Eigen/Dense>
 #include <Eigen/Eigenvalues>
+// spdlog
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
 // ROS
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
@@ -58,8 +64,8 @@ namespace mpc_navigation {
       std::string CMD_VEL_TOPIC = param<std::string>("control.topic_name.cmd_vel", "/auto/cmd_vel");
       // param
       PLANNING_PERIOD           = param<double>("control.control_period", 0.1);
-      std::string LOG_LEVEL_STR = param<std::string>("control.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
-      logger_.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
+      std::string LOG_LEVEL_STR = param<std::string>("control.log_level", "DEBUG"); // TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
+      logger_                   = init_logger("control_node", LOG_LEVEL_STR);
       // 収束判定
       GOAL_POS_RANGE              = param<double>("control.goal.pos_range", 0.01);
       GOAL_ANGLE_RANGE            = unit_cast<unit::angle::rad>(param<double>("control.goal.angle_range", 0.1));
@@ -120,18 +126,18 @@ namespace mpc_navigation {
           size_t n1 = n0;
           if (n0 + 1 < u_size) n1 += 1;
           vec3_t v1 = make_vec3_t(command_.value()->optimal_twists.twists.at(n1).twist);
-          logger_.DEBUG() << "n0:" << n0 << " n1:" << n1 << ext::Logger::endl;
-          logger_.DEBUG() << "control_time:" << control_time << ext::Logger::endl;
-          logger_.DEBUG() << "v0:" << v0.transpose() << ext::Logger::endl;
-          logger_.DEBUG() << "v1:" << v1.transpose() << ext::Logger::endl;
+          logger_->debug("n0: {} n1: {}", n0, n1);
+          logger_->debug("control_time: {}", control_time);
+          logger_->debug("v0: {}", eigen_to_string(v0.transpose()));
+          logger_->debug("v1: {}", eigen_to_string(v1.transpose()));
           double t = (control_time - dt * n0);
           u_t      = v0 + ((v1 - v0) / dt) * t; // 線形補間
           log_.set("u_vx", u_t(0));
           log_.set("u_vy", u_t(1));
           log_.set("u_w", u_t(2));
-          logger_.DEBUG() << "t:" << t << ext::Logger::endl;
-          logger_.DEBUG() << "u_t:" << u_t.transpose() << ext::Logger::endl;
-          logger_.DEBUG() << "diff_x:" << (x_tar - x_t).tail(3).head(2).transpose() << ext::Logger::endl;
+          logger_->debug("t: {}", t);
+          logger_->debug("u_t: {}", eigen_to_string(u_t.transpose()));
+          logger_->debug("diff_x: {}", eigen_to_string((x_tar - x_t).tail(3).head(2).transpose()));
           double target_dist       = (x_tar - x_t).tail(3).head(2).norm();
           double target_diff_angle = std::abs(x_tar.tail(1).norm() - x_t.tail(1).norm());
           double vel               = std::hypot(x_t(0), x_t(1));
@@ -140,7 +146,7 @@ namespace mpc_navigation {
           log_.set("target_diff_angle", target_diff_angle);
           log_.set("vel", vel);
           log_.set("angular", angular);
-          logger_.DEBUG() << "target_dist:" << target_dist << " target_diff_angle:" << target_diff_angle << ext::Logger::endl;
+          logger_->debug("target_dist: {} target_diff_angle: {}", target_dist, target_diff_angle);
           // ゴール判定
           if (target_dist < GOAL_POS_RANGE) {
             if (target_diff_angle < GOAL_ANGLE_RANGE) {
@@ -180,7 +186,7 @@ namespace mpc_navigation {
     double GOAL_MIN_VEL_RANGE;
     double GOAL_MIN_ANGULAR_RANGE;
     // log
-    ext::Logger logger_;
+    std::shared_ptr<spdlog::logger> logger_;
     // tf
     tf2_ros::Buffer tf_buffer_;
     tf2_ros::TransformListener listener_;
@@ -199,6 +205,37 @@ namespace mpc_navigation {
     // command
     std::optional<mpc_msgs::msg::ControlCommand::SharedPtr> command_;
     // function
+    static spdlog::level::level_enum parse_log_level(std::string level_str) {
+      std::transform(level_str.begin(), level_str.end(), level_str.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+      if (level_str == "TRACE") return spdlog::level::trace;
+      if (level_str == "DEBUG") return spdlog::level::debug;
+      if (level_str == "INFO") return spdlog::level::info;
+      if (level_str == "WARN" || level_str == "WARNING") return spdlog::level::warn;
+      if (level_str == "ERROR" || level_str == "ERR") return spdlog::level::err;
+      if (level_str == "CRITICAL") return spdlog::level::critical;
+      if (level_str == "NONE" || level_str == "OFF") return spdlog::level::off;
+      return spdlog::level::info;
+    }
+
+    static std::shared_ptr<spdlog::logger> init_logger(const std::string& name, const std::string& level_str) {
+      auto logger = spdlog::get(name);
+      if (!logger) {
+        logger = spdlog::stdout_color_mt(name);
+      }
+      const auto level = parse_log_level(level_str);
+      logger->set_level(level);
+      spdlog::set_level(level);
+      return logger;
+    }
+
+    template <typename Derived>
+    static std::string eigen_to_string(const Eigen::EigenBase<Derived>& m) {
+      std::ostringstream oss;
+      oss << m.derived();
+      return oss.str();
+    }
+
     void end() {
       auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
       auto result  = end_srv_->async_send_request(request, [&](rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture future) {

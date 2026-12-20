@@ -1,7 +1,9 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -14,14 +16,17 @@ namespace mpc_navigation {
   template <const size_t DIM_U, const size_t DIM_X, typename Scalar = double>
   class BasePathPlanner {
   public:
-    using control_t = Eigen::Matrix<Scalar, DIM_U, 1>;
-    using state_t   = Eigen::Matrix<Scalar, DIM_X, 1>;
+    using control_t  = Eigen::Matrix<Scalar, DIM_U, 1>;
+    using state_t    = Eigen::Matrix<Scalar, DIM_X, 1>;
+    using DynamicsFn = std::function<state_t(state_t, control_t, Scalar)>;
 
     virtual ~BasePathPlanner() = default;
 
+    virtual std::string name() const                                                       = 0;
     virtual void set_u_limit(std::array<Scalar, DIM_U> min, std::array<Scalar, DIM_U> max) = 0;
     virtual void set_map(const ext::GridMap& map)                                          = 0;
     virtual void set_nominal_sequence(const std::vector<control_t>& u)                     = 0;
+    virtual void reset()                                                                   = 0;
     virtual std::vector<control_t> solve(state_t x_t, state_t x_tar)                       = 0;
 
     virtual Scalar get_solve_time() const                                    = 0;

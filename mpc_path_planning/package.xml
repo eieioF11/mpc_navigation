@@ -1,9 +1,9 @@
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
-  <name>mppi_path_planning</name>
+  <name>mpc_path_planning</name>
   <version>0.0.0</version>
-  <description>mppi path planning node</description>
+  <description>mpc path planning node</description>
   <maintainer email="eieioeiji0501@gmail.com">f11</maintainer>
   <license>Apache License 2.0</license>
 

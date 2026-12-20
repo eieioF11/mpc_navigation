@@ -1,24 +1,24 @@
 import os
-import sys
-from glob import glob
-from launch_ros.descriptions import ComposableNode
-from launch_ros.actions import Node
-from launch_ros.actions import ComposableNodeContainer
-from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
-from launch.actions import DeclareLaunchArgument
-from launch.actions import IncludeLaunchDescription
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-import launch_ros.actions
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node, SetParameter
 
 
-def generate_launch_description():
-    pkg_dir = get_package_share_directory('mppi_path_planning')
-    idx = pkg_dir.find("/install/mppi_path_planning/share/mppi_path_planning")
-    ws_dir = pkg_dir[:idx]
-    list = [
-        launch_ros.actions.SetParameter(name='use_sim_time', value=False),
+def launch_setup(context, *args, **kwargs):
+    pkg_dir = get_package_share_directory('mpc_path_planning')
+    idx = pkg_dir.find("/install/mpc_path_planning/share/mpc_path_planning")
+    ws_dir = pkg_dir[:idx] if idx != -1 else pkg_dir
+
+    planner_type = LaunchConfiguration('planner_type').perform(context)
+    mpc_params = [os.path.join(pkg_dir, "config", "mpc_path_planning_param.yaml")]
+    if planner_type:
+        mpc_params.append({"mpc_path_planning.planner_type": planner_type})
+
+    return [
+        SetParameter(name='use_sim_time', value=False),
         Node(
             package='data_logger',
             executable='data_logger',
@@ -27,12 +27,11 @@ def generate_launch_description():
             respawn=True,
         ),
         Node(
-            package='mppi_path_planning',
-            executable='mppi_path_planning',
+            package='mpc_path_planning',
+            executable='mpc_path_planning',
             namespace='',
             output="screen",
-            parameters=[os.path.join(
-                pkg_dir, "config", "mppi_path_planning_param.yaml")],
+            parameters=mpc_params,
             # prefix=['valgrind --tool=callgrind'],
             # prefix=['xterm -e valgrind --tool=callgrind'],
             # prefix=['valgrind --tool=callgrind --dump-instr=yes -v --instr-atstart=no --verbose'],
@@ -116,4 +115,13 @@ def generate_launch_description():
         ),
     ]
 
-    return LaunchDescription(list)
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'planner_type',
+            default_value='',
+            description='Planner type override (e.g. mppi, ilqr). Empty uses YAML setting.',
+        ),
+        OpaqueFunction(function=launch_setup),
+    ])

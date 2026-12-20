@@ -1,10 +1,13 @@
 #pragma once
+#include <algorithm>
+#include <cctype>
 #include <execution>
 #include <iostream>
 #include <limits>
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -12,6 +15,9 @@
 // Eigen
 #include <Eigen/Dense>
 #include <Eigen/Eigenvalues>
+// spdlog
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
 // ROS
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
@@ -51,9 +57,9 @@ namespace mpc_navigation {
       std::string MAP_TOPIC        = param<std::string>("sub_goal_generator.topic_name.map", "/map");
       // param
       PERIOD                    = param<double>("sub_goal_generator.generator_period", 0.1);
-      std::string LOG_LEVEL_STR = param<std::string>("sub_goal_generator.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
+      std::string LOG_LEVEL_STR = param<std::string>("sub_goal_generator.log_level", "DEBUG"); // TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
       TARGET_DISTANCE           = param<double>("sub_goal_generator.target_distance", 1.0);
-      logger_.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
+      logger_                   = init_logger("sub_goal_generator_node", LOG_LEVEL_STR);
       // publisher
       set_time_sync("/mpc_nav/control_clock", rclcpp::QoS(10).reliable());
       sub_goal_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/mpc_nav/sub_goal", rclcpp::QoS(10));
@@ -111,18 +117,17 @@ namespace mpc_navigation {
               x_tar(2) = target_.value()(2);
             if ((x_tar - x_t).head(2).norm() > TARGET_DISTANCE) {
               if (grid_map_) {
-                logger_.DEBUG() << "use grid map" << logger_.endl;
+                logger_->debug("use grid map");
                 if (!grid_map_.value().is_wall(x_tar.head(2)))
                   break;
                 else
-                  logger_.WARN() << "Target point is wall!" << logger_.endl;
+                  logger_->warn("Target point is wall!");
               } else
                 break;
             }
           }
-          logger_.DEBUG() << "near_index: " << near_index;
-          logger_.DEBUG() << "path_size: " << path_size << logger_.endl;
-          logger_.DEBUG() << "x_tar: " << x_tar.transpose() << logger_.endl;
+          logger_->debug("near_index: {}, path_size: {}", near_index, path_size);
+          logger_->debug("x_tar: {}", eigen_to_string(x_tar.transpose()));
           geometry_msgs::msg::PoseStamped sub_goal;
           sub_goal.header.frame_id = MAP_FRAME;
           sub_goal.header.stamp    = now();
@@ -149,7 +154,7 @@ namespace mpc_navigation {
     double PERIOD;
     double TARGET_DISTANCE;
     // log
-    ext::Logger logger_;
+    std::shared_ptr<spdlog::logger> logger_;
     // tf
     tf2_ros::Buffer tf_buffer_;
     tf2_ros::TransformListener listener_;
@@ -167,6 +172,37 @@ namespace mpc_navigation {
     std::optional<ext::Pathd> path_;
     std::optional<Eigen::Vector3d> target_;
     std::optional<ext::GridMap> grid_map_;
+
+    static spdlog::level::level_enum parse_log_level(std::string level_str) {
+      std::transform(level_str.begin(), level_str.end(), level_str.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+      if (level_str == "TRACE") return spdlog::level::trace;
+      if (level_str == "DEBUG") return spdlog::level::debug;
+      if (level_str == "INFO") return spdlog::level::info;
+      if (level_str == "WARN" || level_str == "WARNING") return spdlog::level::warn;
+      if (level_str == "ERROR" || level_str == "ERR") return spdlog::level::err;
+      if (level_str == "CRITICAL") return spdlog::level::critical;
+      if (level_str == "NONE" || level_str == "OFF") return spdlog::level::off;
+      return spdlog::level::info;
+    }
+
+    static std::shared_ptr<spdlog::logger> init_logger(const std::string& name, const std::string& level_str) {
+      auto logger = spdlog::get(name);
+      if (!logger) {
+        logger = spdlog::stdout_color_mt(name);
+      }
+      const auto level = parse_log_level(level_str);
+      logger->set_level(level);
+      spdlog::set_level(level);
+      return logger;
+    }
+
+    template <typename Derived>
+    static std::string eigen_to_string(const Eigen::EigenBase<Derived>& m) {
+      std::ostringstream oss;
+      oss << m.derived();
+      return oss.str();
+    }
   };
 } // namespace mpc_navigation
 #include <rclcpp_components/register_node_macro.hpp>

@@ -1,7 +1,7 @@
-mppi_path_planning_node:
+mpc_path_planning_node:
   ros__parameters:
-    mppi_path_planning:
-      # "mppi" または "ilqr" で切り替え
+    mpc_path_planning:
+      # プランナーの切り替え ("mppi" または "ilqr")
       planner_type: "ilqr"
       # planner_type: "mppi"
       planning_period: 0.1
@@ -32,20 +32,16 @@ mppi_path_planning_node:
         map: "/mpc_nav/cost_map"
         target: "/mpc_nav/sub_goal"
         odom: "/odom"
+        opti_path: "mpc/opti_path"
+        sample_path: "mpc/sample_path"
 
-      # MPPI および共通コスト・ホライズン設定
-      mppi:
+      # 共通 MPC コスト・ホライズン設定
+      mpc:
         T: 100 #40
-        K: 500
-        J: 0.1
         dt: 0.01
-        lambda: 1.0
-        alpha: 0.2
-        window_size: 70.0
         obstacle_cost: 5000.0
         terminal_distance: 0.1
         angle_normalization: true
-        sigma: [0.5, 0.0001, 2.5]
         weight:
           # [vx, vy, w, x, y, yaw]
           # 対向二輪で目標方向を向けるように yaw 重みを追加
@@ -53,10 +49,22 @@ mppi_path_planning_node:
           control: [2.0, 1.0, 5.0]
           terminal: [0.0, 0.0, 0.0, 1200.0, 1200.0, 100.0]
 
+      # MPPI 固有パラメータ
+      mppi:
+        K: 500
+        J: 0.1
+        lambda: 1.0
+        alpha: 0.2
+        window_size: 70.0
+        lambda_auto_tuning: true
+        sigma: [0.5, 0.0001, 2.5]
+
       # iLQR 固有パラメータ
       ilqr:
         max_iter: 15
         reg_init: 1.0e-3
         reg_factor: 10.0
+        reg_min: 1.0e-7
+        reg_max: 1.0e6
         cost_tol: 1.0e-4
         fd_eps: 1.0e-6

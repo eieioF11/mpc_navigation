@@ -18,8 +18,6 @@
 // Eigen
 #include <Eigen/Dense>
 // spdlog
-#include <spdlog/fmt/ostr.h>
-#include <spdlog/sinks/ringbuffer_sink.h>
 #include <spdlog/spdlog.h>
 //
 #include "base_path_planner.hpp"
@@ -139,7 +137,7 @@ namespace mpc_navigation {
         eta += std::exp(-inv_lambda_ * (c - rho));
       }
       if (lambda_auto_tuning_) {
-        Scalar lambda = static_cast<Scalar>(param_.lambda);
+        Scalar lambda = static_cast<Scalar>(param_.mppi.lambda);
         if (eta > eta_max_) {
           eta_max_ = eta;
           lambda *= static_cast<Scalar>(0.9);
@@ -153,7 +151,7 @@ namespace mpc_navigation {
         }
       }
       const Scalar inv_eta = static_cast<Scalar>(1.0) / eta;
-      for (size_t i = 0; i < param_.K; ++i) {
+      for (size_t i = 0; i < param_.mppi.K; ++i) {
         weight_[i] = inv_eta * std::exp(-inv_lambda_ * (s[i] - rho));
       }
     }
@@ -182,14 +180,14 @@ namespace mpc_navigation {
     }
 
   public:
-    MPPIPathPlanner(const param_t<DIM_U, DIM_X> param, DynamicsFn f, bool lambda_auto_tuning = true)
-        : f_(std::move(f)), param_(param), lambda_auto_tuning_(lambda_auto_tuning), rng_(std::random_device{}()) {
-      gamma_ = static_cast<Scalar>(param_.lambda) * (static_cast<Scalar>(1.0) - static_cast<Scalar>(param_.alpha));
+    MPPIPathPlanner(const param_t<DIM_U, DIM_X>& param, DynamicsFn f)
+        : f_(std::move(f)), param_(param), lambda_auto_tuning_(param.mppi.lambda_auto_tuning), rng_(std::random_device{}()) {
+      gamma_ = static_cast<Scalar>(param_.mppi.lambda) * (static_cast<Scalar>(1.0) - static_cast<Scalar>(param_.mppi.alpha));
 
-      epsilon_.resize(param_.K, std::vector<control_t>(param_.T, control_t::Zero()));
-      sample_path_.resize(param_.K, std::vector<state_t>(param_.T, state_t::Zero()));
-      cost_.assign(param_.K, static_cast<Scalar>(0.0));
-      weight_.assign(param_.K, static_cast<Scalar>(0.0));
+      epsilon_.resize(param_.mppi.K, std::vector<control_t>(param_.T, control_t::Zero()));
+      sample_path_.resize(param_.mppi.K, std::vector<state_t>(param_.T, state_t::Zero()));
+      cost_.assign(param_.mppi.K, static_cast<Scalar>(0.0));
+      weight_.assign(param_.mppi.K, static_cast<Scalar>(0.0));
 
       u_.assign(param_.T, control_t::Zero());
       u_pre_     = u_;
@@ -199,12 +197,12 @@ namespace mpc_navigation {
       VEL_MIN.fill(static_cast<Scalar>(-1.0));
       VEL_MAX.fill(static_cast<Scalar>(1.0));
 
-      const auto sigma_mat = param_.sigma.template cast<Scalar>();
+      const auto sigma_mat = param_.mppi.sigma.template cast<Scalar>();
       inv_sigma_           = sigma_mat.inverse();
       Eigen::LLT<Eigen::Matrix<Scalar, DIM_U, DIM_U>> llt(sigma_mat);
       sigma_chol_L_ = llt.matrixL();
 
-      inv_lambda_ = static_cast<Scalar>(1.0) / static_cast<Scalar>(param_.lambda);
+      inv_lambda_ = static_cast<Scalar>(1.0) / static_cast<Scalar>(param_.mppi.lambda);
       eta_max_    = static_cast<Scalar>(0.0);
 
       if (param_.angle_normalization) {
@@ -218,6 +216,8 @@ namespace mpc_navigation {
       }
     }
 
+    std::string name() const override { return "mppi"; }
+
     void set_u_limit(std::array<Scalar, DIM_U> min, std::array<Scalar, DIM_U> max) override {
       VEL_MIN = min;
       VEL_MAX = max;
@@ -226,6 +226,15 @@ namespace mpc_navigation {
     void set_map(const ext::GridMap& map) override { map_ = std::make_shared<ext::GridMap>(map); }
 
     void set_nominal_sequence(const std::vector<control_t>& u) override { u_nominal_ = u; }
+
+    void reset() override {
+      std::fill(u_.begin(), u_.end(), control_t::Zero());
+      std::fill(u_pre_.begin(), u_pre_.end(), control_t::Zero());
+      std::fill(u_nominal_.begin(), u_nominal_.end(), control_t::Zero());
+      std::fill(opt_path_.begin(), opt_path_.end(), state_t::Zero());
+      inv_lambda_ = static_cast<Scalar>(1.0) / static_cast<Scalar>(param_.mppi.lambda);
+      eta_max_    = static_cast<Scalar>(0.0);
+    }
 
     std::vector<control_t> solve(state_t x_t, state_t x_tar) override {
       const double ts = omp_get_wtime();
@@ -244,7 +253,7 @@ namespace mpc_navigation {
       }
 
 #pragma omp parallel for schedule(dynamic) num_threads(param_.num_threads)
-      for (size_t k = 0; k < param_.K; ++k) {
+      for (size_t k = 0; k < param_.mppi.K; ++k) {
         cost_[k]  = static_cast<Scalar>(0.0);
         state_t x = x_t;
         for (size_t t = 0; t < param_.T; ++t) {
@@ -252,7 +261,7 @@ namespace mpc_navigation {
           control_t v    = u_[t] + epsilon_[k][t];
           if (k == 0) {
             v.setZero();
-          } else if (k < static_cast<size_t>((static_cast<Scalar>(1.0) - static_cast<Scalar>(param_.J)) * static_cast<Scalar>(param_.K))) {
+          } else if (k < static_cast<size_t>((static_cast<Scalar>(1.0) - static_cast<Scalar>(param_.mppi.J)) * static_cast<Scalar>(param_.mppi.K))) {
             v = epsilon_[k][t];
           }
           x                       = f_(x, clamp(v), static_cast<Scalar>(param_.dt));
@@ -267,11 +276,11 @@ namespace mpc_navigation {
 
       std::vector<control_t> w_epsilon(param_.T, control_t::Zero());
       for (size_t t = 0; t < param_.T; ++t) {
-        for (size_t k = 0; k < param_.K; ++k) {
+        for (size_t k = 0; k < param_.mppi.K; ++k) {
           w_epsilon[t] += weight_[k] * epsilon_[k][t];
         }
       }
-      w_epsilon = moving_average(w_epsilon, static_cast<size_t>(param_.window_size));
+      w_epsilon = moving_average(w_epsilon, static_cast<size_t>(param_.mppi.window_size));
 
       state_t x = x_t;
       for (size_t t = 0; t < param_.T; ++t) {

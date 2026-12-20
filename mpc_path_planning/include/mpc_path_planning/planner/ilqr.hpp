@@ -32,14 +32,14 @@ namespace mpc_navigation {
     using LuxMat     = Eigen::Matrix<Scalar, DIM_U, DIM_X>;
 
     // 運動モデル: f(x, u, dt) -> x_next
-    using DynamicsFn = std::function<state_t(state_t, control_t, Scalar)>;
+    using DynamicsFn = typename BasePathPlanner<DIM_U, DIM_X, Scalar>::DynamicsFn;
     // 解析的ヤコビアン（任意指定。未指定時は数値微分）
     using DynamicsJacFn = std::function<void(const state_t&, const control_t&, Scalar, FxMat&, FuMat&)>;
     // 追加/カスタム ステージコスト・終端コスト（任意指定）
     using StageCostFn    = std::function<Scalar(size_t, const state_t&, const control_t&, const state_t&, const std::shared_ptr<ext::GridMap>&)>;
     using TerminalCostFn = std::function<Scalar(const state_t&, const state_t&, const std::shared_ptr<ext::GridMap>&)>;
 
-    iLQRPathPlanner(const param_t<DIM_U, DIM_X> param, DynamicsFn f, StageCostFn extra_stage_cost = nullptr,
+    iLQRPathPlanner(const param_t<DIM_U, DIM_X>& param, DynamicsFn f, StageCostFn extra_stage_cost = nullptr,
                     TerminalCostFn extra_terminal_cost = nullptr, DynamicsJacFn dynamics_jac = nullptr)
         : param_(param), f_(std::move(f)), extra_stage_cost_(std::move(extra_stage_cost)), extra_terminal_cost_(std::move(extra_terminal_cost)),
           dynamics_jac_(std::move(dynamics_jac)) {
@@ -72,6 +72,8 @@ namespace mpc_navigation {
       allocate_buffers(param_.T);
     }
 
+    std::string name() const override { return "ilqr"; }
+
     void set_u_limit(std::array<Scalar, DIM_U> min, std::array<Scalar, DIM_U> max) override {
       VEL_MIN = min;
       VEL_MAX = max;
@@ -83,6 +85,15 @@ namespace mpc_navigation {
     }
 
     void set_nominal_sequence(const std::vector<control_t>& u) override { u_nominal_ = u; }
+
+    void reset() override {
+      std::fill(u_bar_.begin(), u_bar_.end(), control_t::Zero());
+      std::fill(u_cand_.begin(), u_cand_.end(), control_t::Zero());
+      std::fill(opt_path_.begin(), opt_path_.end(), state_t::Zero());
+      u_nominal_.clear();
+      cost_history_.clear();
+      in_terminal_zone_ = false;
+    }
 
     void set_dynamics_jacobian(DynamicsJacFn jac_fn) { dynamics_jac_ = std::move(jac_fn); }
 
@@ -180,19 +191,19 @@ namespace mpc_navigation {
       Scalar current_cost = rollout(x_t, u_bar_, x_traj_, x_tar_cur_);
       cost_history_.assign(1, current_cost);
 
-      Scalar reg                         = static_cast<Scalar>(param_.ilqr_reg_init);
+      Scalar reg                         = static_cast<Scalar>(param_.ilqr.reg_init);
       const std::array<Scalar, 5> alphas = {static_cast<Scalar>(1.0), static_cast<Scalar>(0.5), static_cast<Scalar>(0.25), static_cast<Scalar>(0.1),
                                             static_cast<Scalar>(0.02)};
 
-      for (size_t iter = 0; iter < param_.ilqr_max_iter; ++iter) {
+      for (size_t iter = 0; iter < param_.ilqr.max_iter; ++iter) {
         bool backward_ok = false;
         linearize_trajectory(N);
-        while (reg <= static_cast<Scalar>(param_.ilqr_reg_max)) {
+        while (reg <= static_cast<Scalar>(param_.ilqr.reg_max)) {
           if (backward_pass(N, reg)) {
             backward_ok = true;
             break;
           }
-          reg *= static_cast<Scalar>(param_.ilqr_reg_factor);
+          reg *= static_cast<Scalar>(param_.ilqr.reg_factor);
         }
 
         if (!backward_ok) {
@@ -217,13 +228,13 @@ namespace mpc_navigation {
           const Scalar rel_impr = (current_cost - best_cost) / std::max(static_cast<Scalar>(1.0), std::abs(current_cost));
           current_cost          = best_cost;
           cost_history_.push_back(current_cost);
-          reg = std::max(static_cast<Scalar>(param_.ilqr_reg_min), reg / static_cast<Scalar>(3.0));
-          if (rel_impr < static_cast<Scalar>(param_.ilqr_cost_tol)) {
+          reg = std::max(static_cast<Scalar>(param_.ilqr.reg_min), reg / static_cast<Scalar>(3.0));
+          if (rel_impr < static_cast<Scalar>(param_.ilqr.cost_tol)) {
             break;
           }
         } else {
-          reg = std::min(static_cast<Scalar>(param_.ilqr_reg_max), reg * static_cast<Scalar>(param_.ilqr_reg_factor));
-          if (reg >= static_cast<Scalar>(param_.ilqr_reg_max)) {
+          reg = std::min(static_cast<Scalar>(param_.ilqr.reg_max), reg * static_cast<Scalar>(param_.ilqr.reg_factor));
+          if (reg >= static_cast<Scalar>(param_.ilqr.reg_max)) {
             break;
           }
         }
@@ -433,7 +444,7 @@ namespace mpc_navigation {
     }
 
     void linearize_trajectory(size_t N) {
-      const Scalar eps = static_cast<Scalar>(param_.ilqr_fd_eps);
+      const Scalar eps = static_cast<Scalar>(param_.ilqr.fd_eps);
       const Scalar dt  = static_cast<Scalar>(param_.dt);
 
 #pragma omp parallel for schedule(static) num_threads(param_.num_threads) if (N >= 16)
@@ -527,7 +538,7 @@ namespace mpc_navigation {
       add_map_obstacle_derivatives(xN, Vx, Vxx);
 
       if (extra_terminal_cost_) {
-        const Scalar eps   = static_cast<Scalar>(param_.ilqr_fd_eps);
+        const Scalar eps   = static_cast<Scalar>(param_.ilqr.fd_eps);
         const Scalar cf0   = extra_terminal_cost_(xN, x_tar_cur_, map_);
         state_t grad_ext_x = state_t::Zero();
         for (Eigen::Index i = 0; i < static_cast<Eigen::Index>(DIM_X); ++i) {

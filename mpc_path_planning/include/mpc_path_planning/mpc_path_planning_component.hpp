@@ -1,11 +1,15 @@
 #pragma once
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <execution>
 #include <iostream>
 #include <limits>
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -13,11 +17,15 @@
 // Eigen
 #include <Eigen/Dense>
 #include <Eigen/Eigenvalues>
+// spdlog
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
 // ROS
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <nav2_msgs/action/navigate_to_pose.hpp>
 #include <nav_msgs/msg/path.hpp>
+#include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
@@ -37,9 +45,8 @@
 #define USE_ROS2
 #include "common_utils/common_utils.hpp"
 // planner
-#include "mppi/base_path_planner.hpp"
-#include "mppi/ilqr.hpp"
-#include "mppi/mppi.hpp"
+#include "planner/base_path_planner.hpp"
+#include "planner/planner_factory.hpp"
 
 #define _ENABLE_ATOMIC_ALIGNMENT_FIX
 
@@ -51,104 +58,138 @@ namespace mpc_navigation {
   typedef Eigen::Matrix<double, DIM_X, 1> state_t;   // [vx, vy, w, x, y, theta]T
   const std::unordered_map<std::string, size_t> VECTOR_MAP = {{"vx", 0}, {"vy", 1}, {"w", 2}, {"x", 3}, {"y", 4}, {"yaw", 5}};
 
-  class MPPIPathPlanning : public ext_rclcpp::ExtensionNode {
+  class MPCPathPlanning : public ext_rclcpp::ExtensionNode {
   public:
-    MPPIPathPlanning(const rclcpp::NodeOptions& options) : MPPIPathPlanning("", options) {}
-    MPPIPathPlanning(const std::string& name_space = "", const rclcpp::NodeOptions& options = rclcpp::NodeOptions())
-        : ext_rclcpp::ExtensionNode("mppi_path_planning_node", name_space, options), tf_buffer_(get_clock()), listener_(tf_buffer_) {
+    MPCPathPlanning(const rclcpp::NodeOptions& options) : MPCPathPlanning("", options) {}
+    MPCPathPlanning(const std::string& name_space = "", const rclcpp::NodeOptions& options = rclcpp::NodeOptions())
+        : ext_rclcpp::ExtensionNode("mpc_path_planning_node", name_space, options), tf_buffer_(get_clock()), listener_(tf_buffer_) {
       using namespace common_utils;
-      RCLCPP_INFO(get_logger(), "start mppi_path_planning_node");
+      RCLCPP_INFO(get_logger(), "start mpc_path_planning_node");
       THREAD_NUM = omp_get_max_threads();
       x_tar_     = std::nullopt;
       // frame
-      MAP_FRAME   = param<std::string>("mppi_path_planning.tf_frame.map_frame", "map");
-      ROBOT_FRAME = param<std::string>("mppi_path_planning.tf_frame.robot_frame", "base_link");
+      MAP_FRAME   = param<std::string>("mpc_path_planning.tf_frame.map_frame", "map");
+      ROBOT_FRAME = param<std::string>("mpc_path_planning.tf_frame.robot_frame", "base_link");
       // topic name
-      std::string MAP_TOPIC    = param<std::string>("mppi_path_planning.topic_name.map", "/lrf/storage_map");
-      std::string TARGET_TOPIC = param<std::string>("mppi_path_planning.topic_name.target", "/goal_pose");
-      std::string ODOM_TOPIC   = param<std::string>("mppi_path_planning.topic_name.odom", "/odom");
+      std::string MAP_TOPIC         = param<std::string>("mpc_path_planning.topic_name.map", "/lrf/storage_map");
+      std::string TARGET_TOPIC      = param<std::string>("mpc_path_planning.topic_name.target", "/goal_pose");
+      std::string ODOM_TOPIC        = param<std::string>("mpc_path_planning.topic_name.odom", "/odom");
+      std::string OPTI_PATH_TOPIC   = param<std::string>("mpc_path_planning.topic_name.opti_path", "mpc/opti_path");
+      std::string SAMPLE_PATH_TOPIC = param<std::string>("mpc_path_planning.topic_name.sample_path", "mpc/sample_path");
       // param
-      PLANNING_PERIOD           = param<double>("mppi_path_planning.planning_period", 0.1);
-      std::string LOG_LEVEL_STR = param<std::string>("mppi_path_planning.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
-      logger_.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
-      USE_SUB_GOAL = param<bool>("mppi_path_planning.use_sub_goal", false);
-      PLANNER_TYPE = param<std::string>("mppi_path_planning.planner_type", "mppi"); // "mppi" or "ilqr"
-      // planner param
-      mpc_navigation::param_t<DIM_U, DIM_X> mppi_param;
-      mppi_param.T      = param<int>("mppi_path_planning.mppi.T", 40);
-      mppi_param.K      = param<int>("mppi_path_planning.mppi.K", 500);
-      mppi_param.J      = param<double>("mppi_path_planning.mppi.J", 0.1);
-      mppi_param.dt     = param<double>("mppi_path_planning.mppi.dt", 0.01);
-      mppi_param.lambda = param<double>("mppi_path_planning.mppi.lambda", 1.0);
-      mppi_param.alpha  = param<double>("mppi_path_planning.mppi.alpha", 0.2);
-      Eigen::VectorXd sigma_vec =
-          common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.sigma", std::vector<double>{0.5, 0.0001, 2.5}));
+      PLANNING_PERIOD           = param<double>("mpc_path_planning.planning_period", 0.1);
+      std::string LOG_LEVEL_STR = param<std::string>("mpc_path_planning.log_level", "DEBUG"); // TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
+      logger_                   = init_logger("mpc_path_planning_node", LOG_LEVEL_STR);
+      USE_SUB_GOAL = param<bool>("mpc_path_planning.use_sub_goal", false);
+      PLANNER_TYPE = param<std::string>("mpc_path_planning.planner_type", "mppi"); // "mppi" or "ilqr"
+
+      // 共通 MPC パラメータ
+      mpc_param_.T  = static_cast<size_t>(param<int>("mpc_path_planning.mpc.T", 40));
+      mpc_param_.dt = param<double>("mpc_path_planning.mpc.dt", 0.01);
       Eigen::VectorXd state_weight_vec = common_utils::set_vectorx<double>(
-          param<std::vector<double>>("mppi_path_planning.mppi.weight.state", std::vector<double>{10.0, 0, 1.0, 800.0, 800.0, 0.0}));
+          param<std::vector<double>>("mpc_path_planning.mpc.weight.state", std::vector<double>{10.0, 0.0, 1.0, 800.0, 800.0, 0.0}));
       Eigen::VectorXd control_weight_vec =
-          common_utils::set_vectorx<double>(param<std::vector<double>>("mppi_path_planning.mppi.weight.control", std::vector<double>{2.0, 0.0, 5.0}));
+          common_utils::set_vectorx<double>(param<std::vector<double>>("mpc_path_planning.mpc.weight.control", std::vector<double>{2.0, 0.0, 5.0}));
       Eigen::VectorXd terminal_weight_vec = common_utils::set_vectorx<double>(
-          param<std::vector<double>>("mppi_path_planning.mppi.weight.terminal", std::vector<double>{0.0, 0.0, 0.0, 1200.0, 1200.0, 1.0}));
-      mppi_param.sigma = sigma_vec.array().matrix().asDiagonal();
-      mppi_param.Q     = state_weight_vec.array().matrix().asDiagonal();
-      mppi_param.R     = control_weight_vec.array().matrix().asDiagonal();
-      mppi_param.Q_T   = terminal_weight_vec.array().matrix().asDiagonal();
-      logger_.INFO() << "sigma:\n" << mppi_param.sigma << ext::Logger::endl;
-      logger_.INFO() << "Q:\n" << mppi_param.Q << ext::Logger::endl;
-      logger_.INFO() << "R:\n" << mppi_param.R << ext::Logger::endl;
-      logger_.INFO() << "Q_T:\n" << mppi_param.Q_T << ext::Logger::endl;
-      mppi_param.window_size         = param<double>("mppi_path_planning.mppi.window_size", 70.0);
-      mppi_param.obstacle_cost       = param<double>("mppi_path_planning.mppi.obstacle_cost", 2000.0);
-      mppi_param.terminal_distance   = param<double>("mppi_path_planning.mppi.terminal_distance", 0.1);
-      std::vector<double> min_vel    = param<std::vector<double>>("mppi_path_planning.min_vel", std::vector<double>{-0.3, 0.0, -1.0});
-      std::vector<double> max_vel    = param<std::vector<double>>("mppi_path_planning.max_vel", std::vector<double>{0.3, 0.0, 1.0});
-      mppi_param.use_cost_map        = param<bool>("mppi_path_planning.cost_map", true);
-      mppi_param.max_cost_map_value  = param<double>("mppi_path_planning.max_cost_map_value", 0.7);
-      mppi_param.min_cost_map_value  = param<double>("mppi_path_planning.min_cost_map_value", 0.5);
-      double xy_vel_time_constant    = param<double>("mppi_path_planning.xy_vel_time_constant", 0.0);
-      double theta_vel_time_constant = param<double>("mppi_path_planning.theta_vel_time_constant", 0.0);
-      mppi_param.angle_normalization = param<bool>("mppi_path_planning.mppi.angle_normalization", true);
-      mppi_param.vector_map          = VECTOR_MAP;
-      HOLONOMIC                      = param<bool>("mppi_path_planning.holonomic", false);
-      mppi_param.holonomic           = HOLONOMIC;
+          param<std::vector<double>>("mpc_path_planning.mpc.weight.terminal", std::vector<double>{0.0, 0.0, 0.0, 1200.0, 1200.0, 1.0}));
+      mpc_param_.Q                   = state_weight_vec.array().matrix().asDiagonal();
+      mpc_param_.R                   = control_weight_vec.array().matrix().asDiagonal();
+      mpc_param_.Q_T                 = terminal_weight_vec.array().matrix().asDiagonal();
+      mpc_param_.obstacle_cost       = param<double>("mpc_path_planning.mpc.obstacle_cost", 2000.0);
+      mpc_param_.terminal_distance   = param<double>("mpc_path_planning.mpc.terminal_distance", 0.1);
+      mpc_param_.angle_normalization = param<bool>("mpc_path_planning.mpc.angle_normalization", true);
+      mpc_param_.use_cost_map        = param<bool>("mpc_path_planning.cost_map", true);
+      mpc_param_.max_cost_map_value  = param<double>("mpc_path_planning.max_cost_map_value", 0.7);
+      mpc_param_.min_cost_map_value  = param<double>("mpc_path_planning.min_cost_map_value", 0.5);
+      mpc_param_.num_threads         = param<int>("mpc_path_planning.num_threads", std::min(THREAD_NUM, 2));
+      mpc_param_.vector_map          = VECTOR_MAP;
+      HOLONOMIC                      = param<bool>("mpc_path_planning.holonomic", false);
+      mpc_param_.holonomic           = HOLONOMIC;
       control_params_.holonomic      = HOLONOMIC;
-      lpf_xy_gain_                   = mppi_param.dt / (mppi_param.dt + xy_vel_time_constant);
-      lpf_theta_gain_                = mppi_param.dt / (mppi_param.dt + theta_vel_time_constant);
 
-      // iLQR optional parameters
-      mppi_param.ilqr_max_iter   = static_cast<size_t>(param<int>("mppi_path_planning.ilqr.max_iter", 15));
-      mppi_param.ilqr_reg_init   = param<double>("mppi_path_planning.ilqr.reg_init", 1e-3);
-      mppi_param.ilqr_reg_factor = param<double>("mppi_path_planning.ilqr.reg_factor", 10.0);
-      mppi_param.ilqr_cost_tol   = param<double>("mppi_path_planning.ilqr.cost_tol", 1e-4);
-      mppi_param.ilqr_fd_eps     = param<double>("mppi_path_planning.ilqr.fd_eps", 1e-6);
-      mppi_param.num_threads     = param<int>("mppi_path_planning.num_threads", std::min(THREAD_NUM, 2));
+      std::vector<double> min_vel    = param<std::vector<double>>("mpc_path_planning.min_vel", std::vector<double>{-0.3, 0.0, -1.0});
+      std::vector<double> max_vel    = param<std::vector<double>>("mpc_path_planning.max_vel", std::vector<double>{0.3, 0.0, 1.0});
+      min_vel_                       = {min_vel[0], min_vel[1], min_vel[2]};
+      max_vel_                       = {max_vel[0], max_vel[1], max_vel[2]};
+      double xy_vel_time_constant    = param<double>("mpc_path_planning.xy_vel_time_constant", 0.0);
+      double theta_vel_time_constant = param<double>("mpc_path_planning.theta_vel_time_constant", 0.0);
+      lpf_xy_gain_                   = mpc_param_.dt / (mpc_param_.dt + xy_vel_time_constant);
+      lpf_theta_gain_                = mpc_param_.dt / (mpc_param_.dt + theta_vel_time_constant);
 
-      RCLCPP_INFO(get_logger(), "planner=%s, holonomic=%s, use_sub_goal=%s, target_topic=%s, map_topic=%s", PLANNER_TYPE.c_str(),
-                  HOLONOMIC ? "true" : "false", USE_SUB_GOAL ? "true" : "false", TARGET_TOPIC.c_str(), MAP_TOPIC.c_str());
+      // MPPI 固有パラメータ
+      mpc_param_.mppi.K                  = static_cast<size_t>(param<int>("mpc_path_planning.mppi.K", 500));
+      mpc_param_.mppi.J                  = param<double>("mpc_path_planning.mppi.J", 0.1);
+      mpc_param_.mppi.lambda             = param<double>("mpc_path_planning.mppi.lambda", 1.0);
+      mpc_param_.mppi.alpha              = param<double>("mpc_path_planning.mppi.alpha", 0.2);
+      mpc_param_.mppi.window_size        = param<double>("mpc_path_planning.mppi.window_size", 70.0);
+      mpc_param_.mppi.lambda_auto_tuning = param<bool>("mpc_path_planning.mppi.lambda_auto_tuning", true);
+      Eigen::VectorXd sigma_vec          = common_utils::set_vectorx<double>(
+          param<std::vector<double>>("mpc_path_planning.mppi.sigma", std::vector<double>{0.5, 0.0001, 2.5}));
+      mpc_param_.mppi.sigma = sigma_vec.array().matrix().asDiagonal();
 
-      auto dyn_fn = [this](state_t x_s, control_t u_s, double dt) { return this->f(x_s, u_s, dt); };
-      if (PLANNER_TYPE == "ilqr") {
-        RCLCPP_INFO(get_logger(), "Using iLQRPathPlanner");
-        planner_ = std::make_shared<mpc_navigation::iLQRPathPlanner<DIM_U, DIM_X>>(mppi_param, dyn_fn);
-      } else {
-        RCLCPP_INFO(get_logger(), "Using MPPIPathPlanner");
-        planner_ = std::make_shared<mpc_navigation::MPPIPathPlanner<DIM_U, DIM_X>>(mppi_param, dyn_fn);
+      // iLQR 固有パラメータ
+      mpc_param_.ilqr.max_iter   = static_cast<size_t>(param<int>("mpc_path_planning.ilqr.max_iter", 15));
+      mpc_param_.ilqr.reg_init   = param<double>("mpc_path_planning.ilqr.reg_init", 1e-3);
+      mpc_param_.ilqr.reg_factor = param<double>("mpc_path_planning.ilqr.reg_factor", 10.0);
+      mpc_param_.ilqr.reg_min    = param<double>("mpc_path_planning.ilqr.reg_min", 1e-7);
+      mpc_param_.ilqr.reg_max    = param<double>("mpc_path_planning.ilqr.reg_max", 1e6);
+      mpc_param_.ilqr.cost_tol   = param<double>("mpc_path_planning.ilqr.cost_tol", 1e-4);
+      mpc_param_.ilqr.fd_eps     = param<double>("mpc_path_planning.ilqr.fd_eps", 1e-6);
+
+      logger_->info("sigma:\n{}", eigen_to_string(mpc_param_.mppi.sigma));
+      logger_->info("Q:\n{}", eigen_to_string(mpc_param_.Q));
+      logger_->info("R:\n{}", eigen_to_string(mpc_param_.R));
+      logger_->info("Q_T:\n{}", eigen_to_string(mpc_param_.Q_T));
+
+      RCLCPP_INFO(get_logger(), "planner=%s (available: [%s]), holonomic=%s, use_sub_goal=%s, target_topic=%s, map_topic=%s", PLANNER_TYPE.c_str(),
+                  PlannerFactory<DIM_U, DIM_X>::available_planners_str().c_str(), HOLONOMIC ? "true" : "false", USE_SUB_GOAL ? "true" : "false",
+                  TARGET_TOPIC.c_str(), MAP_TOPIC.c_str());
+
+      dyn_fn_ = [this](state_t x_s, control_t u_s, double dt) { return this->f(x_s, u_s, dt); };
+      if (!switch_planner(PLANNER_TYPE)) {
+        throw std::invalid_argument("Unsupported planner_type: " + PLANNER_TYPE);
       }
-      planner_->set_u_limit({min_vel[0], min_vel[1], min_vel[2]}, {max_vel[0], max_vel[1], max_vel[2]});
+
       control_params_.control_enabled = false;
-      control_params_.dt              = mppi_param.dt;
+      control_params_.dt              = mpc_param_.dt;
       // publisher
       log_.init_data_logger({"vx", "vy", "w", "u_vx", "u_vy", "u_w", "x_t", "y_t", "theta_t", "x_tar", "y_tar", "theta_tar"});
       publish_clock("/mpc_nav/control_clock", 1ms, rclcpp::QoS(10).reliable());
       command_pub_            = create_publisher<mpc_msgs::msg::ControlCommand>("/mpc_nav/control_command", rclcpp::QoS(10).reliable());
-      opti_path_pub_          = create_publisher<nav_msgs::msg::Path>("mppi/opti_path", rclcpp::QoS(10).reliable());
-      sample_path_marker_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("mppi/sample_path", rclcpp::QoS(10));
+      opti_path_pub_          = create_publisher<nav_msgs::msg::Path>(OPTI_PATH_TOPIC, rclcpp::QoS(10).reliable());
+      sample_path_marker_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(SAMPLE_PATH_TOPIC, rclcpp::QoS(10));
       solve_time_pub_         = create_publisher<std_msgs::msg::Float32>("/mpc_nav/solve_time", rclcpp::QoS(10));
       nav_status_pub_         = create_publisher<std_msgs::msg::String>("/mpc_nav/nav_status", rclcpp::QoS(5));
+      // dynamic parameter callback (実行中のプランナー切り替えに対応)
+      param_cb_handle_ = this->add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter>& params) {
+        rcl_interfaces::msg::SetParametersResult result;
+        result.successful = true;
+        for (const auto& p : params) {
+          if (p.get_name() == "mpc_path_planning.planner_type") {
+            if (p.get_type() != rclcpp::ParameterType::PARAMETER_STRING) {
+              result.successful = false;
+              result.reason     = "mpc_path_planning.planner_type must be a string";
+              return result;
+            }
+            const std::string next_type = p.as_string();
+            if (!switch_planner(next_type)) {
+              result.successful = false;
+              result.reason     = "Unsupported planner_type '" + next_type +
+                              "'. Available: " + PlannerFactory<DIM_U, DIM_X>::available_planners_str();
+              return result;
+            }
+          }
+        }
+        return result;
+      });
       // subscriber
       map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
-          MAP_TOPIC, rclcpp::QoS(10).reliable(),
-          [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { planner_->set_map(ros2_utils::make_gridmap(*msg)); });
+          MAP_TOPIC, rclcpp::QoS(10).reliable(), [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+            ext::GridMap grid_map = ros2_utils::make_gridmap(*msg);
+            std::lock_guard<std::mutex> lock(planner_mutex_);
+            latest_map_ = grid_map;
+            if (planner_) planner_->set_map(grid_map);
+          });
       odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(ODOM_TOPIC, rclcpp::QoS(10),
                                                                [&](nav_msgs::msg::Odometry::SharedPtr msg) { odom_vel_ = msg->twist.twist; });
       goal_sub_ =
@@ -168,6 +209,10 @@ namespace mpc_navigation {
             res->message = req->data ? "planner reset!" : " ";
             if (req->data) {
               x_tar_ = std::nullopt;
+              {
+                std::lock_guard<std::mutex> lock(planner_mutex_);
+                if (planner_) planner_->reset();
+              }
               stop_cmd();
               RCLCPP_INFO(get_logger(), "planner reset!");
               nav_status_pub_->publish(ros2_utils::make_string("reset"));
@@ -179,6 +224,10 @@ namespace mpc_navigation {
             res->success = true;
             res->message = "planner stop!";
             x_tar_       = std::nullopt;
+            {
+              std::lock_guard<std::mutex> lock(planner_mutex_);
+              if (planner_) planner_->reset();
+            }
             stop_cmd();
             RCLCPP_INFO(get_logger(), "planner end!");
             nav_status_pub_->publish(ros2_utils::make_string("end"));
@@ -212,14 +261,25 @@ namespace mpc_navigation {
           return;
         }
         nav_status_pub_->publish(ros2_utils::make_string("running"));
-        logger_.DEBUG() << "MAX threads NUM:" << THREAD_NUM << ext::Logger::endl;
-        logger_.DEBUG() << "x_t:" << x_t_.transpose() << ext::Logger::endl;
-        logger_.DEBUG() << "x_tar:" << x_tar_.value().transpose() << ext::Logger::endl;
+        logger_->debug("MAX threads NUM: {}", THREAD_NUM);
+        logger_->debug("x_t: {}", eigen_to_string(x_t_.transpose()));
+        logger_->debug("x_tar: {}", eigen_to_string(x_tar_.value().transpose()));
 
-        const std::vector<control_t>& u                      = planner_->solve(x_t_, x_tar_.value());
-        const std::vector<state_t>& opt_path                 = planner_->get_opt_path();
-        const std::vector<std::vector<state_t>>& sample_path = planner_->get_sample_path();
-        const std::vector<double>& cost                      = planner_->get_cost();
+        std::vector<control_t> u;
+        std::vector<state_t> opt_path;
+        std::vector<std::vector<state_t>> sample_path;
+        std::vector<double> cost;
+        double solve_time = 0.0;
+        {
+          std::lock_guard<std::mutex> lock(planner_mutex_);
+          if (!planner_) return;
+          u           = planner_->solve(x_t_, x_tar_.value());
+          opt_path    = planner_->get_opt_path();
+          sample_path = planner_->get_sample_path();
+          cost        = planner_->get_cost();
+          solve_time  = planner_->get_solve_time();
+        }
+        if (u.empty()) return;
 
         mpc_msgs::msg::ControlCommand cmd;
         cmd.header                      = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
@@ -232,7 +292,7 @@ namespace mpc_navigation {
         log_.set("u_vx", u[0](0));
         log_.set("u_vy", u[0](1));
         log_.set("u_w", u[0](2));
-        solve_time_pub_->publish(ros2_utils::make_float32(planner_->get_solve_time()));
+        solve_time_pub_->publish(ros2_utils::make_float32(solve_time));
         nav_msgs::msg::Path opti_path_msg = make_nav_path(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), opt_path);
         opti_path_pub_->publish(opti_path_msg);
         if (!sample_path.empty() && !cost.empty()) {
@@ -262,7 +322,7 @@ namespace mpc_navigation {
       }
     }
 
-    ~MPPIPathPlanning() { stop_cmd(); }
+    ~MPCPathPlanning() { stop_cmd(); }
 
   private:
     int THREAD_NUM;
@@ -275,13 +335,18 @@ namespace mpc_navigation {
     double lpf_xy_gain_;
     double lpf_theta_gain_;
     bool USE_SUB_GOAL;
+    mpc_navigation::param_t<DIM_U, DIM_X> mpc_param_;
+    std::array<double, DIM_U> min_vel_;
+    std::array<double, DIM_U> max_vel_;
     // log
-    ext::Logger logger_;
+    std::shared_ptr<spdlog::logger> logger_;
     // tf
     tf2_ros::Buffer tf_buffer_;
     tf2_ros::TransformListener listener_;
     // timer
     rclcpp::TimerBase::SharedPtr timer_;
+    // parameter callback
+    rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_handle_;
     // subscriber
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
@@ -304,7 +369,76 @@ namespace mpc_navigation {
     mpc_msgs::msg::ControlParams control_params_;
     std::optional<state_t> x_tar_;
     state_t x_t_;
+    std::optional<ext::GridMap> latest_map_;
+    BasePathPlanner<DIM_U, DIM_X>::DynamicsFn dyn_fn_;
+    std::mutex planner_mutex_;
     std::shared_ptr<mpc_navigation::BasePathPlanner<DIM_U, DIM_X>> planner_;
+
+    static spdlog::level::level_enum parse_log_level(std::string level_str) {
+      std::transform(level_str.begin(), level_str.end(), level_str.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+      if (level_str == "TRACE") return spdlog::level::trace;
+      if (level_str == "DEBUG") return spdlog::level::debug;
+      if (level_str == "INFO") return spdlog::level::info;
+      if (level_str == "WARN" || level_str == "WARNING") return spdlog::level::warn;
+      if (level_str == "ERROR" || level_str == "ERR") return spdlog::level::err;
+      if (level_str == "CRITICAL") return spdlog::level::critical;
+      if (level_str == "NONE" || level_str == "OFF") return spdlog::level::off;
+      return spdlog::level::info;
+    }
+
+    static std::shared_ptr<spdlog::logger> init_logger(const std::string& name, const std::string& level_str) {
+      auto logger = spdlog::get(name);
+      if (!logger) {
+        logger = spdlog::stdout_color_mt(name);
+      }
+      const auto level = parse_log_level(level_str);
+      logger->set_level(level);
+      spdlog::set_level(level);
+      return logger;
+    }
+
+    template <typename Derived>
+    static std::string eigen_to_string(const Eigen::EigenBase<Derived>& m) {
+      std::ostringstream oss;
+      oss << m.derived();
+      return oss.str();
+    }
+
+    bool switch_planner(const std::string& planner_type) {
+      if (!PlannerFactory<DIM_U, DIM_X>::is_supported(planner_type)) {
+        RCLCPP_ERROR(get_logger(), "Unsupported planner_type: '%s'. Available planners: [%s]", planner_type.c_str(),
+                     PlannerFactory<DIM_U, DIM_X>::available_planners_str().c_str());
+        return false;
+      }
+
+      auto new_planner = PlannerFactory<DIM_U, DIM_X>::create(planner_type, mpc_param_, dyn_fn_);
+      new_planner->set_u_limit(min_vel_, max_vel_);
+
+      {
+        std::lock_guard<std::mutex> lock(planner_mutex_);
+        if (latest_map_) {
+          new_planner->set_map(latest_map_.value());
+        }
+        planner_     = std::move(new_planner);
+        PLANNER_TYPE = planner_type;
+      }
+
+      clear_samples_marker();
+      RCLCPP_INFO(get_logger(), "Active planner: %s", planner_type.c_str());
+      return true;
+    }
+
+    void clear_samples_marker() {
+      if (!sample_path_marker_pub_) return;
+      visualization_msgs::msg::MarkerArray markers;
+      visualization_msgs::msg::Marker marker;
+      marker.header = ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now());
+      marker.ns     = "sample_path";
+      marker.action = visualization_msgs::msg::Marker::DELETEALL;
+      markers.markers.push_back(marker);
+      sample_path_marker_pub_->publish(markers);
+    }
 
     // kinematic model
     state_t f(state_t x_s, control_t u_s, double dt) {
@@ -335,6 +469,7 @@ namespace mpc_navigation {
 
     // utility
     void stop_cmd() {
+      if (!command_pub_) return;
       mpc_msgs::msg::ControlCommand cmd;
       cmd.header                         = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
       cmd.control_params.control_enabled = false;
@@ -433,4 +568,4 @@ namespace mpc_navigation {
   };
 } // namespace mpc_navigation
 #include <rclcpp_components/register_node_macro.hpp>
-RCLCPP_COMPONENTS_REGISTER_NODE(mpc_navigation::MPPIPathPlanning)
+RCLCPP_COMPONENTS_REGISTER_NODE(mpc_navigation::MPCPathPlanning)

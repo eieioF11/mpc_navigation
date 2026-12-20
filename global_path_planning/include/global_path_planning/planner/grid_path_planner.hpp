@@ -13,6 +13,9 @@
 #include <omp.h>
 // Eigen
 #include <Eigen/Dense>
+// spdlog
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
 // common_utils
 #include "common_utils/common_utils.hpp"
 #include "common_utils/ext/grid_map.hpp"
@@ -20,21 +23,25 @@
 namespace planner {
   class GridPathPlanner {
   public:
-    GridPathPlanner() {}
+    GridPathPlanner() {
+      logger_ = spdlog::get("GridPathPlanner");
+      if (!logger_) {
+        logger_ = spdlog::stdout_color_mt("GridPathPlanner");
+      }
+    }
     void set_map(const ext::GridMap& map) { map_ = std::make_shared<ext::GridMap>(map); }
     virtual std::vector<Eigen::Vector2d> planning(const Eigen::Vector2d& start, const Eigen::Vector2d& end) = 0;
     void set_timer(const std::function<double()>& t) { timer_ = t; } // timer = [&]() { return now().seconds(); };
     void set_time_out(double t) { TIME_OUT = t; }
     virtual void reset() { time_out_ = false; }
     bool time_out() { return time_out_; }
-    void set_log_level(ext::LogLevel log_level) {
-      logger_.set_name("GridPathPlanner");
-      logger_.set_log_level(log_level);
+    void set_log_level(spdlog::level::level_enum log_level) {
+      if (logger_) logger_->set_level(log_level);
     }
 
   protected:
     // log
-    ext::Logger logger_;
+    std::shared_ptr<spdlog::logger> logger_;
     double TIME_OUT = 10000.0;
     bool time_out_  = false;
     double start_time_;
@@ -105,7 +112,7 @@ namespace planner {
     bool check_time_out() {
       double time = timer_() - start_time_;
       if (time > TIME_OUT) {
-        logger_.ERROR() << "path planning timeout" << ext::Logger::endl;
+        logger_->error("path planning timeout");
         time_out_ = true;
         return true;
       }
