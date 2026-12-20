@@ -1,0 +1,33 @@
+#pragma once
+
+#include <array>
+#include <memory>
+#include <vector>
+
+#include <Eigen/Dense>
+
+#include "common_utils/common_utils.hpp"
+#include "param.hpp"
+
+namespace mpc_navigation {
+
+  template <const size_t DIM_U, const size_t DIM_X, typename Scalar = double>
+  class BasePathPlanner {
+  public:
+    using control_t = Eigen::Matrix<Scalar, DIM_U, 1>;
+    using state_t   = Eigen::Matrix<Scalar, DIM_X, 1>;
+
+    virtual ~BasePathPlanner() = default;
+
+    virtual void set_u_limit(std::array<Scalar, DIM_U> min, std::array<Scalar, DIM_U> max) = 0;
+    virtual void set_map(const ext::GridMap& map)                                          = 0;
+    virtual void set_nominal_sequence(const std::vector<control_t>& u)                     = 0;
+    virtual std::vector<control_t> solve(state_t x_t, state_t x_tar)                       = 0;
+
+    virtual Scalar get_solve_time() const                                    = 0;
+    virtual const std::vector<state_t>& get_opt_path() const                 = 0;
+    virtual const std::vector<std::vector<state_t>>& get_sample_path() const = 0;
+    virtual const std::vector<Scalar>& get_cost() const                      = 0;
+  };
+
+} // namespace mpc_navigation

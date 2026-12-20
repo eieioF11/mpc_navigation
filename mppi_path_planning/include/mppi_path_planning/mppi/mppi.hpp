@@ -1,6 +1,7 @@
 #pragma once
 // std
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -10,351 +11,289 @@
 #include <memory>
 #include <optional>
 #include <random>
-#include <stdio.h>
-#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 // OpenMP
 #include <omp.h>
 // Eigen
 #include <Eigen/Dense>
+// spdlog
+#include <spdlog/fmt/ostr.h>
+#include <spdlog/sinks/ringbuffer_sink.h>
+#include <spdlog/spdlog.h>
 //
+#include "base_path_planner.hpp"
 #include "common_utils/common_utils.hpp"
 #include "param.hpp"
 
-namespace MPPI {
+namespace mpc_navigation {
 
-  // Example :
-  // constexpr int DIM_U = 3;
-  // constexpr int DIM_X = 6;
-  // typedef Eigen::Matrix<double, DIM_U, 1> control_t; // [vx, vy, w]T
-  // typedef Eigen::Matrix<double, DIM_X, 1> state_t;   // [vx, vy, w, x, y, yaw]T
-  // const std::unordered_map<std::string, size_t> VECTOR_MAP = {{"vx", 0}, {"vy", 1}, {"w", 2}, {"x", 3}, {"y", 4}, {"yaw", 5}};
-  // map key : vx,vy,vz,x,y,z,roll,pitch,yaw
+  template <const size_t DIM_U, const size_t DIM_X, typename Scalar = double>
+  class MPPIPathPlanner : public BasePathPlanner<DIM_U, DIM_X, Scalar> {
+  public:
+    using control_t  = typename BasePathPlanner<DIM_U, DIM_X, Scalar>::control_t;
+    using state_t    = typename BasePathPlanner<DIM_U, DIM_X, Scalar>::state_t;
+    using DynamicsFn = std::function<state_t(state_t, control_t, Scalar)>;
 
-  template <const size_t DIM_U, const size_t DIM_X>
-  class MPPIPathPlanner {
   private:
-    typedef Eigen::Matrix<double, DIM_U, 1> control_t;
-    typedef Eigen::Matrix<double, DIM_X, 1> state_t;
-
-    // log
-    ext::Logger logger_;
-
     std::shared_ptr<ext::GridMap> map_;
-
-    std::function<state_t(state_t, control_t, double)> f_; // f(x_t, u_t, dt) -> x_t+1
-    state_t x_t;
+    DynamicsFn f_;
     const param_t<DIM_U, DIM_X> param_;
     std::vector<size_t> angle_index_;
-    double ganmma_;
-    double inv_lambda_;
-    double eta_max_;
-
+    Scalar gamma_;
+    Scalar inv_lambda_;
+    Scalar eta_max_;
     bool lambda_auto_tuning_;
+    Scalar solve_time_ = 0.0;
 
-    double solve_time_;
-
-    Eigen::Matrix<double, DIM_U, DIM_U> inv_sigma_;
-    std::array<double, DIM_U> VEL_MAX;
-    std::array<double, DIM_U> VEL_MIN;
+    Eigen::Matrix<Scalar, DIM_U, DIM_U> inv_sigma_;
+    Eigen::Matrix<Scalar, DIM_U, DIM_U> sigma_chol_L_;
+    std::array<Scalar, DIM_U> VEL_MAX;
+    std::array<Scalar, DIM_U> VEL_MIN;
     std::vector<control_t> u_, u_pre_, u_nominal_;
     std::vector<state_t> opt_path_;
     std::vector<std::vector<state_t>> sample_path_;
     std::vector<std::vector<control_t>> epsilon_;
+    std::vector<Scalar> weight_;
+    std::vector<Scalar> cost_;
 
-    std::vector<double> weight_;
-    std::vector<double> cost_;
+    std::mt19937_64 rng_;
+    std::normal_distribution<Scalar> norm_dist_{static_cast<Scalar>(0.0), static_cast<Scalar>(1.0)};
 
-    void angle_normalize(state_t& x) {
+    void angle_normalize(state_t& x) const {
       if (!param_.angle_normalization) return;
-      for (const auto& index : angle_index_)
+      for (const auto& index : angle_index_) {
         x(index) = common_utils::normalize_angle(x(index));
+      }
     }
 
-    control_t clamp(const control_t& v) {
+    control_t clamp(const control_t& v) const {
       control_t res;
-      for (int i = 0; i < DIM_U; ++i)
-        res(i) = std::clamp(v(i), VEL_MIN[i], VEL_MAX[i]);
+      for (size_t i = 0; i < DIM_U; ++i) {
+        res(static_cast<Eigen::Index>(i)) = std::clamp(v(static_cast<Eigen::Index>(i)), VEL_MIN[i], VEL_MAX[i]);
+      }
       return res;
     }
-    // ノイズ計算
+
     control_t noise() {
-      // std::mt19937 engine((std::random_device())());
-      std::mt19937_64 engine((std::random_device())());
-      std::normal_distribution<> dist(0.0, 1.0);
-      Eigen::LLT<Eigen::MatrixXd> llt(param_.sigma);
-      Eigen::MatrixXd L = llt.matrixL();
       control_t n;
-      for (size_t i = 0; i < DIM_U; ++i)
-        n(i) = dist(engine);
-      return L * n;
+      for (size_t i = 0; i < DIM_U; ++i) {
+        n(static_cast<Eigen::Index>(i)) = norm_dist_(rng_);
+      }
+      return sigma_chol_L_ * n;
     }
-    // 　コスト関数
-    double C(const state_t& x_t, const control_t& u_t, const state_t& x_tar) {
-      double stage_cost = 0.0;
-      state_t diff_x    = x_t - x_tar;
+
+    Scalar C(const state_t& x_s, const control_t& u_s, const state_t& x_tar) const {
+      Scalar stage_cost = static_cast<Scalar>(0.0);
+      state_t diff_x    = x_s - x_tar;
       angle_normalize(diff_x);
-      // diff_x(5)         = common_utils::normalize_angle(diff_x(5));
-      stage_cost += diff_x.transpose() * param_.Q * diff_x;
-      stage_cost += u_t.transpose() * param_.R * u_t;
+      stage_cost += diff_x.transpose() * param_.Q.template cast<Scalar>() * diff_x;
+      stage_cost += u_s.transpose() * param_.R.template cast<Scalar>() * u_s;
       if (map_) {
-        Eigen::Vector2d gpos = map_->get_grid_pos(x_t(3), x_t(4));
+        const Eigen::Vector2d gpos = map_->get_grid_pos(static_cast<double>(x_s(3)), static_cast<double>(x_s(4)));
         if (map_->is_contain(gpos)) {
-          double cost = static_cast<double>(map_->at(gpos)) / static_cast<double>(ext::GridMap::WALL_VALUE);
-          if (cost <= param_.min_cost_map_value)
-            cost = 0.0;
-          else if (cost >= param_.max_cost_map_value)
-            cost = 1.0;
-          if (param_.use_cost_map)
-            stage_cost += param_.obstacle_cost * cost;
-          else if (map_->is_wall(gpos))
-            stage_cost += param_.obstacle_cost;
+          Scalar obs = static_cast<Scalar>(map_->at(gpos)) / static_cast<Scalar>(ext::GridMap::WALL_VALUE);
+          if (obs <= static_cast<Scalar>(param_.min_cost_map_value)) {
+            obs = static_cast<Scalar>(0.0);
+          } else if (obs >= static_cast<Scalar>(param_.max_cost_map_value)) {
+            obs = static_cast<Scalar>(1.0);
+          }
+          if (param_.use_cost_map) {
+            stage_cost += static_cast<Scalar>(param_.obstacle_cost) * obs;
+          } else if (map_->is_wall(gpos)) {
+            stage_cost += static_cast<Scalar>(param_.obstacle_cost);
+          }
         }
       }
       return stage_cost;
     }
-    double phi(const state_t& x_t, const state_t& x_tar) {
-      double terminal_cost = 0.0;
-      state_t diff_x       = x_t - x_tar;
+
+    Scalar phi(const state_t& x_s, const state_t& x_tar) const {
+      Scalar terminal_cost = static_cast<Scalar>(0.0);
+      state_t diff_x       = x_s - x_tar;
       angle_normalize(diff_x);
-      // diff_x(5)            = common_utils::normalize_angle(diff_x(5));
-      terminal_cost += diff_x.transpose() * param_.Q_T * diff_x;
+      terminal_cost += diff_x.transpose() * param_.Q_T.template cast<Scalar>() * diff_x;
       if (map_) {
-        Eigen::Vector2d gpos = map_->get_grid_pos(x_t(3), x_t(4));
+        const Eigen::Vector2d gpos = map_->get_grid_pos(static_cast<double>(x_s(3)), static_cast<double>(x_s(4)));
         if (map_->is_contain(gpos)) {
-          double cost = static_cast<double>(map_->at(gpos)) / static_cast<double>(ext::GridMap::WALL_VALUE);
-          if (cost <= param_.min_cost_map_value)
-            cost = 0.0;
-          else if (cost >= param_.max_cost_map_value)
-            cost = 1.0;
-          if (param_.use_cost_map)
-            terminal_cost += param_.obstacle_cost * cost;
-          else if (map_->is_wall(gpos))
-            terminal_cost += param_.obstacle_cost;
+          Scalar obs = static_cast<Scalar>(map_->at(gpos)) / static_cast<Scalar>(ext::GridMap::WALL_VALUE);
+          if (obs <= static_cast<Scalar>(param_.min_cost_map_value)) {
+            obs = static_cast<Scalar>(0.0);
+          } else if (obs >= static_cast<Scalar>(param_.max_cost_map_value)) {
+            obs = static_cast<Scalar>(1.0);
+          }
+          if (param_.use_cost_map) {
+            terminal_cost += static_cast<Scalar>(param_.obstacle_cost) * obs;
+          } else if (map_->is_wall(gpos)) {
+            terminal_cost += static_cast<Scalar>(param_.obstacle_cost);
+          }
         }
       }
       return terminal_cost;
     }
-    // 重み計算
-    void calc_weight(const std::vector<double>& s) {
-      auto min_element = std::min_element(s.begin(), s.end());
-      double rho       = *min_element;
-      // 正規化項計算
-      double eta = 0;
-      // #pragma omp parallel for reduction(+ : eta) schedule(dynamic)
-      for (const auto& c : s)
+
+    void calc_weight(const std::vector<Scalar>& s) {
+      const Scalar rho = *std::min_element(s.begin(), s.end());
+      Scalar eta       = static_cast<Scalar>(0.0);
+      for (const auto& c : s) {
         eta += std::exp(-inv_lambda_ * (c - rho));
-      // 温度パラメータ自動調整
-      if (lambda_auto_tuning_) {
-        double lambda = param_.lambda;
-        if (eta > eta_max_) eta_max_ = eta; // 最大値更新
-        if (eta > eta_max_)
-          lambda *= 0.9;
-        else if (eta < eta_max_)
-          lambda *= 1.2;
-        inv_lambda_ = 1.0 / lambda;
-        logger_.DEBUG() << "eta:" << eta << ",eta_max:" << eta_max_ << ext::Logger::endl;
-        logger_.DEBUG() << "auto tuning lambda:" << lambda << ext::Logger::endl;
-        eta = 0;
-        for (const auto& c : s)
-          eta += std::exp(-inv_lambda_ * (c - rho));
       }
-      double inv_eta = 1.0 / eta;
-      // 重み計算
-      // #pragma omp parallel for schedule(dynamic)
-      for (size_t i = 0; i < param_.K; ++i)
+      if (lambda_auto_tuning_) {
+        Scalar lambda = static_cast<Scalar>(param_.lambda);
+        if (eta > eta_max_) {
+          eta_max_ = eta;
+          lambda *= static_cast<Scalar>(0.9);
+        } else if (eta < eta_max_) {
+          lambda *= static_cast<Scalar>(1.2);
+        }
+        inv_lambda_ = static_cast<Scalar>(1.0) / lambda;
+        eta         = static_cast<Scalar>(0.0);
+        for (const auto& c : s) {
+          eta += std::exp(-inv_lambda_ * (c - rho));
+        }
+      }
+      const Scalar inv_eta = static_cast<Scalar>(1.0) / eta;
+      for (size_t i = 0; i < param_.K; ++i) {
         weight_[i] = inv_eta * std::exp(-inv_lambda_ * (s[i] - rho));
+      }
     }
 
-    std::vector<control_t> moveing_average(const std::vector<control_t>& xx, const size_t& window_size) {
+    std::vector<control_t> moving_average(const std::vector<control_t>& xx, size_t window_size) const {
       const size_t n = xx.size();
-      std::vector<control_t> xx_mean(n, control_t::Zero(DIM_U, 1));
-      std::vector<double> window(window_size, 1.0 / window_size);
-#pragma omp parallel for schedule(dynamic)
+      window_size    = std::max<size_t>(1, std::min(window_size, n));
+      std::vector<control_t> xx_mean(n, control_t::Zero());
+      const Scalar w_val = static_cast<Scalar>(1.0) / static_cast<Scalar>(window_size);
+
       for (size_t d = 0; d < DIM_U; ++d) {
-        std::vector<double> temp(n + window_size - 1, 0.0);
-        // Padding the temp array with the first and last values
-        for (size_t i = 0; i < n; ++i)
-          temp[i + window_size * 0.5] = xx[i](d);
+        std::vector<Scalar> temp(n + window_size - 1, static_cast<Scalar>(0.0));
+        const size_t pad = window_size / 2;
         for (size_t i = 0; i < n; ++i) {
-          double sum = 0.0;
-          for (size_t j = 0; j < window_size; ++j) {
-            sum += temp[i + j] * window[j];
-          }
-          xx_mean[i](d) = sum;
+          temp[i + pad] = xx[i](static_cast<Eigen::Index>(d));
         }
-        size_t n_conv = std::ceil(window_size / 2.0);
-        xx_mean[0](d) *= window_size / n_conv;
-        for (size_t i = 1; i < n_conv; ++i) {
-          xx_mean[i](d) *= window_size / (i + n_conv);
-          xx_mean[n - i - 1](d) *= window_size / (i + n_conv - (window_size % 2));
+        for (size_t i = 0; i < n; ++i) {
+          Scalar sum = static_cast<Scalar>(0.0);
+          for (size_t j = 0; j < window_size; ++j) {
+            sum += temp[i + j] * w_val;
+          }
+          xx_mean[i](static_cast<Eigen::Index>(d)) = sum;
         }
       }
       return xx_mean;
     }
 
   public:
-    /**
-     * @brief Construct a new MPPIPathPlanner object
-     *
-     * @param param MPPIのパラメータ
-     * @param f 運動学モデル
-     */
-    MPPIPathPlanner(const param_t<DIM_U, DIM_X> param, std::function<state_t(state_t, control_t, double)> f, bool lambda_auto_tuning = true) : param_(param) {
-      f_                  = f;
-      lambda_auto_tuning_ = lambda_auto_tuning;
-      ganmma_             = param_.lambda * (1.0 - param_.alpha);
-      // メモリ確保
-      epsilon_.resize(param_.K);
-      sample_path_.resize(param_.K);
-      for (size_t i = 0; i < param_.K; ++i) {
-        epsilon_[i].resize(param_.T);
-        sample_path_[i].resize(param_.T);
-      }
-      cost_.resize(param_.K);
-      weight_.resize(param_.K);
-      u_.resize(param_.T);
-      for (auto& u : u_)
-        u = control_t::Zero(DIM_U, 1);
+    MPPIPathPlanner(const param_t<DIM_U, DIM_X> param, DynamicsFn f, bool lambda_auto_tuning = true)
+        : f_(std::move(f)), param_(param), lambda_auto_tuning_(lambda_auto_tuning), rng_(std::random_device{}()) {
+      gamma_ = static_cast<Scalar>(param_.lambda) * (static_cast<Scalar>(1.0) - static_cast<Scalar>(param_.alpha));
+
+      epsilon_.resize(param_.K, std::vector<control_t>(param_.T, control_t::Zero()));
+      sample_path_.resize(param_.K, std::vector<state_t>(param_.T, state_t::Zero()));
+      cost_.assign(param_.K, static_cast<Scalar>(0.0));
+      weight_.assign(param_.K, static_cast<Scalar>(0.0));
+
+      u_.assign(param_.T, control_t::Zero());
       u_pre_     = u_;
       u_nominal_ = u_;
-      opt_path_.resize(param_.T);
-      for (auto& min_vel : VEL_MIN)
-        min_vel = -1.0;
-      for (auto& max_vel : VEL_MAX)
-        max_vel = 1.0;
-      // inverse calculation
-      inv_sigma_  = param_.sigma.inverse();
-      inv_lambda_ = 1.0 / param_.lambda;
-      eta_max_    = 0.0;
+      opt_path_.assign(param_.T, state_t::Zero());
+
+      VEL_MIN.fill(static_cast<Scalar>(-1.0));
+      VEL_MAX.fill(static_cast<Scalar>(1.0));
+
+      const auto sigma_mat = param_.sigma.template cast<Scalar>();
+      inv_sigma_           = sigma_mat.inverse();
+      Eigen::LLT<Eigen::Matrix<Scalar, DIM_U, DIM_U>> llt(sigma_mat);
+      sigma_chol_L_ = llt.matrixL();
+
+      inv_lambda_ = static_cast<Scalar>(1.0) / static_cast<Scalar>(param_.lambda);
+      eta_max_    = static_cast<Scalar>(0.0);
 
       if (param_.angle_normalization) {
-        std::cout << "angle normalization" << std::endl;
-        std::vector<size_t> angle_index(3);
-        angle_index[0] = param_.index("roll");
-        angle_index[1] = param_.index("pitch");
-        angle_index[2] = param_.index("yaw");
-        for (auto& index : angle_index)
-          if (index != -1) angle_index_.push_back(index);
-        std::cout << "angle index:" << common_utils::to_string(angle_index_) << std::endl;
-      }
-    }
-    /**
-     * @brief log levelの設定
-     * @param log_level ext::LogLevel
-     */
-    void set_log_level(ext::LogLevel log_level) { this->logger_.set_log_level(log_level); }
-    /**
-     * @brief 制御入力の制限設定
-     *
-     * @param min 最小値
-     * @param max 最大値
-     */
-    void set_velocity_limit(std::array<double, DIM_U> min, std::array<double, DIM_U> max) {
-      VEL_MAX = max;
-      VEL_MIN = min;
-    }
-    /**
-     * @brief グリッドマップの設定
-     *
-     * @param map グリッドマップ
-     */
-    void set_map(const ext::GridMap& map) { map_ = std::make_shared<ext::GridMap>(map); }
-    /**
-     * @brief ノミナルシーケンスの設定
-     *
-     * @param u ノミナルシーケンス(制御入力系列)
-     */
-    void set_nominal_sqeuence(const std::vector<control_t>& u) { u_nominal_ = u; }
-    /**
-     * @brief 最適化計算
-     *
-     * @param x_t 現在の状態
-     * @param x_tar 目標地点の状態
-     * @return std::vector<control_t> 制御入力
-     */
-    std::vector<control_t> solve(state_t x_t, state_t x_tar) {
-      double ts = omp_get_wtime();
-      angle_normalize(x_t);
-      u_                     = u_pre_;
-      Eigen::Vector2d diff_T = (x_tar - x_t).tail(DIM_U).head(2);
-      double dist            = diff_T.norm();
-      if (dist < param_.terminal_distance) {
-        logger_.INFO() << "terminal mode" << ext::Logger::endl;
-      } else {
-        if (!param_.holonomic && param_.index("yaw") != -1)
-          x_tar(param_.index("yaw")) = std::atan2(diff_T.x(), diff_T.y()); // 終端まではゴール方向を向くようにする
-      }
-      if (param_.index("yaw") != -1) logger_.DEBUG() << "target angle:" << x_tar(param_.index("yaw")) << ext::Logger::endl;
-        // サンプルとコストの計算
-#pragma omp parallel for schedule(dynamic)
-      for (size_t k = 0; k < param_.K; ++k) {
-        cost_[k]  = 0.0;
-        state_t x = x_t;
-        for (size_t t = 1; t < param_.T + 1; ++t) {
-          // ノイズ生成
-          epsilon_[k][t - 1] = noise();
-          // ノイズ付き制御入力計算
-          control_t v = u_[t - 1] + epsilon_[k][t - 1];
-          if (k == 0) v = control_t::Zero(DIM_U, 1);
-          if (k < (1.0 - param_.J) * param_.K && k != 0) v = epsilon_[k][t - 1];
-          // 状態計算
-          x = f_(x, clamp(v), param_.dt);
-          // ステージコスト計算
-          cost_[k] += C(x, v, x_tar) + ganmma_ * (u_[t - 1] - u_nominal_[t - 1]).transpose() * inv_sigma_ * v; // ステージコスト
-          // debug
-          sample_path_[k][t - 1] = x;
+        const std::array<std::string, 3> keys = {"roll", "pitch", "yaw"};
+        for (const auto& k : keys) {
+          const size_t idx = param_.index(k);
+          if (idx != static_cast<size_t>(-1)) {
+            angle_index_.push_back(idx);
+          }
         }
-        // 終端コスト計算
+      }
+    }
+
+    void set_u_limit(std::array<Scalar, DIM_U> min, std::array<Scalar, DIM_U> max) override {
+      VEL_MIN = min;
+      VEL_MAX = max;
+    }
+
+    void set_map(const ext::GridMap& map) override { map_ = std::make_shared<ext::GridMap>(map); }
+
+    void set_nominal_sequence(const std::vector<control_t>& u) override { u_nominal_ = u; }
+
+    std::vector<control_t> solve(state_t x_t, state_t x_tar) override {
+      const double ts = omp_get_wtime();
+      angle_normalize(x_t);
+      u_ = u_pre_;
+
+      const size_t x_idx   = param_.index("x");
+      const size_t y_idx   = param_.index("y");
+      const size_t yaw_idx = param_.index("yaw");
+      if (!param_.holonomic && x_idx < DIM_X && y_idx < DIM_X && yaw_idx < DIM_X) {
+        const Scalar dx = x_tar(static_cast<Eigen::Index>(x_idx)) - x_t(static_cast<Eigen::Index>(x_idx));
+        const Scalar dy = x_tar(static_cast<Eigen::Index>(y_idx)) - x_t(static_cast<Eigen::Index>(y_idx));
+        if (std::hypot(dx, dy) >= static_cast<Scalar>(param_.terminal_distance)) {
+          x_tar(static_cast<Eigen::Index>(yaw_idx)) = std::atan2(dy, dx);
+        }
+      }
+
+#pragma omp parallel for schedule(dynamic) num_threads(param_.num_threads)
+      for (size_t k = 0; k < param_.K; ++k) {
+        cost_[k]  = static_cast<Scalar>(0.0);
+        state_t x = x_t;
+        for (size_t t = 0; t < param_.T; ++t) {
+          epsilon_[k][t] = noise();
+          control_t v    = u_[t] + epsilon_[k][t];
+          if (k == 0) {
+            v.setZero();
+          } else if (k < static_cast<size_t>((static_cast<Scalar>(1.0) - static_cast<Scalar>(param_.J)) * static_cast<Scalar>(param_.K))) {
+            v = epsilon_[k][t];
+          }
+          x                       = f_(x, clamp(v), static_cast<Scalar>(param_.dt));
+          const control_t u_nom_k = (t < u_nominal_.size()) ? u_nominal_[t] : control_t::Zero();
+          cost_[k] += C(x, v, x_tar) + gamma_ * ((u_[t] - u_nom_k).transpose() * inv_sigma_ * v)(0, 0);
+          sample_path_[k][t] = x;
+        }
         cost_[k] += phi(x, x_tar);
       }
+
       calc_weight(cost_);
-      std::vector<control_t> w_epsilon(param_.T);
-      // #pragma omp parallel for schedule(dynamic)
+
+      std::vector<control_t> w_epsilon(param_.T, control_t::Zero());
       for (size_t t = 0; t < param_.T; ++t) {
-        w_epsilon[t] = control_t::Zero(DIM_U, 1);
-        for (size_t k = 0; k < param_.K; ++k)
+        for (size_t k = 0; k < param_.K; ++k) {
           w_epsilon[t] += weight_[k] * epsilon_[k][t];
+        }
       }
-      w_epsilon = moveing_average(w_epsilon, param_.window_size);
+      w_epsilon = moving_average(w_epsilon, static_cast<size_t>(param_.window_size));
+
       state_t x = x_t;
       for (size_t t = 0; t < param_.T; ++t) {
         u_[t]        = clamp(u_[t] + w_epsilon[t]);
-        x            = f_(x, u_[t], param_.dt);
+        x            = f_(x, u_[t], static_cast<Scalar>(param_.dt));
         opt_path_[t] = x;
       }
-      // 前回の制御入力シーケンスを更新（左に1ステップシフト）
-      size_t U_N = u_.size();
-      std::copy(u_.begin() + 1, u_.end(), u_pre_.begin());
-      u_pre_[U_N - 1] = u_[U_N - 1];
-      solve_time_     = omp_get_wtime() - ts;
-      logger_.INFO() << "solve time:" << solve_time_ << "[s]" << ext::Logger::endl;
+
+      if (!u_.empty()) {
+        std::copy(u_.begin() + 1, u_.end(), u_pre_.begin());
+        u_pre_.back() = u_.back();
+      }
+
+      solve_time_ = static_cast<Scalar>(omp_get_wtime() - ts);
+      spdlog::debug("MPPI solve time: {} [s]", solve_time_);
       return u_;
     }
-    /**
-     * @brief 計算時間の取得
-     *
-     * @return double 計算時間
-     */
-    double get_solve_time() { return solve_time_; }
-    /**
-     * @brief 最適経路の取得
-     *
-     * @return std::vector<state_t> 最適経路
-     */
-    std::vector<state_t> get_opt_path() { return opt_path_; }
-    /**
-     * @brief サンプル経路の取得
-     *
-     * @return std::vector<std::vector<state_t>> サンプル経路
-     */
-    std::vector<std::vector<state_t>> get_sample_path() { return sample_path_; }
-    /**
-     * @brief コストの取得
-     *
-     * @return std::vector<double> コスト
-     */
-    std::vector<double> get_cost() { return cost_; }
+
+    Scalar get_solve_time() const override { return solve_time_; }
+    const std::vector<state_t>& get_opt_path() const override { return opt_path_; }
+    const std::vector<std::vector<state_t>>& get_sample_path() const override { return sample_path_; }
+    const std::vector<Scalar>& get_cost() const override { return cost_; }
   };
-} // namespace MPPI
+
+} // namespace mpc_navigation

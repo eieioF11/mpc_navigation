@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <execution>
 #include <iostream>
 #include <limits>
@@ -36,6 +37,8 @@
 #define USE_ROS2
 #include "common_utils/common_utils.hpp"
 // planner
+#include "mppi/base_path_planner.hpp"
+#include "mppi/ilqr.hpp"
 #include "mppi/mppi.hpp"
 
 #define _ENABLE_ATOMIC_ALIGNMENT_FIX
@@ -69,8 +72,9 @@ namespace mpc_navigation {
       std::string LOG_LEVEL_STR = param<std::string>("mppi_path_planning.log_level", "DEBUG"); // DEBUG, INFO, WARN, ERROR, NONE
       logger_.set_log_level(ext::get_log_level(LOG_LEVEL_STR));
       USE_SUB_GOAL = param<bool>("mppi_path_planning.use_sub_goal", false);
-      // mppi
-      MPPI::param_t<DIM_U, DIM_X> mppi_param;
+      PLANNER_TYPE = param<std::string>("mppi_path_planning.planner_type", "mppi"); // "mppi" or "ilqr"
+      // planner param
+      mpc_navigation::param_t<DIM_U, DIM_X> mppi_param;
       mppi_param.T      = param<int>("mppi_path_planning.mppi.T", 40);
       mppi_param.K      = param<int>("mppi_path_planning.mppi.K", 500);
       mppi_param.J      = param<double>("mppi_path_planning.mppi.J", 0.1);
@@ -110,10 +114,27 @@ namespace mpc_navigation {
       control_params_.holonomic      = HOLONOMIC;
       lpf_xy_gain_                   = mppi_param.dt / (mppi_param.dt + xy_vel_time_constant);
       lpf_theta_gain_                = mppi_param.dt / (mppi_param.dt + theta_vel_time_constant);
-      mppi_                          = std::make_shared<MPPI::MPPIPathPlanner<DIM_U, DIM_X>>(
-          mppi_param, std::bind(&MPPIPathPlanning::f, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
-      mppi_->set_log_level(ext::get_log_level(LOG_LEVEL_STR));
-      mppi_->set_velocity_limit({min_vel[0], min_vel[1], min_vel[2]}, {max_vel[0], max_vel[1], max_vel[2]});
+
+      // iLQR optional parameters
+      mppi_param.ilqr_max_iter   = static_cast<size_t>(param<int>("mppi_path_planning.ilqr.max_iter", 15));
+      mppi_param.ilqr_reg_init   = param<double>("mppi_path_planning.ilqr.reg_init", 1e-3);
+      mppi_param.ilqr_reg_factor = param<double>("mppi_path_planning.ilqr.reg_factor", 10.0);
+      mppi_param.ilqr_cost_tol   = param<double>("mppi_path_planning.ilqr.cost_tol", 1e-4);
+      mppi_param.ilqr_fd_eps     = param<double>("mppi_path_planning.ilqr.fd_eps", 1e-6);
+      mppi_param.num_threads     = param<int>("mppi_path_planning.num_threads", std::min(THREAD_NUM, 2));
+
+      RCLCPP_INFO(get_logger(), "planner=%s, holonomic=%s, use_sub_goal=%s, target_topic=%s, map_topic=%s", PLANNER_TYPE.c_str(),
+                  HOLONOMIC ? "true" : "false", USE_SUB_GOAL ? "true" : "false", TARGET_TOPIC.c_str(), MAP_TOPIC.c_str());
+
+      auto dyn_fn = [this](state_t x_s, control_t u_s, double dt) { return this->f(x_s, u_s, dt); };
+      if (PLANNER_TYPE == "ilqr") {
+        RCLCPP_INFO(get_logger(), "Using iLQRPathPlanner");
+        planner_ = std::make_shared<mpc_navigation::iLQRPathPlanner<DIM_U, DIM_X>>(mppi_param, dyn_fn);
+      } else {
+        RCLCPP_INFO(get_logger(), "Using MPPIPathPlanner");
+        planner_ = std::make_shared<mpc_navigation::MPPIPathPlanner<DIM_U, DIM_X>>(mppi_param, dyn_fn);
+      }
+      planner_->set_u_limit({min_vel[0], min_vel[1], min_vel[2]}, {max_vel[0], max_vel[1], max_vel[2]});
       control_params_.control_enabled = false;
       control_params_.dt              = mppi_param.dt;
       // publisher
@@ -127,7 +148,7 @@ namespace mpc_navigation {
       // subscriber
       map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
           MAP_TOPIC, rclcpp::QoS(10).reliable(),
-          [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { mppi_->set_map(ros2_utils::make_gridmap(*msg)); });
+          [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { planner_->set_map(ros2_utils::make_gridmap(*msg)); });
       odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(ODOM_TOPIC, rclcpp::QoS(10),
                                                                [&](nav_msgs::msg::Odometry::SharedPtr msg) { odom_vel_ = msg->twist.twist; });
       goal_sub_ =
@@ -148,25 +169,23 @@ namespace mpc_navigation {
             if (req->data) {
               x_tar_ = std::nullopt;
               stop_cmd();
-              sub_goal_end();
               RCLCPP_INFO(get_logger(), "planner reset!");
               nav_status_pub_->publish(ros2_utils::make_string("reset"));
             }
           });
       end_srv_ = create_service<std_srvs::srv::Trigger>(
           "/planner/end", [&](const std_srvs::srv::Trigger::Request::SharedPtr req, const std_srvs::srv::Trigger::Response::SharedPtr res) {
+            (void)req;
             res->success = true;
             res->message = "planner stop!";
             x_tar_       = std::nullopt;
             stop_cmd();
-            sub_goal_end();
             RCLCPP_INFO(get_logger(), "planner end!");
             nav_status_pub_->publish(ros2_utils::make_string("end"));
           });
       // timer
       timer_ = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
-        if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0),
-                                     tf2::durationFromSec(1.0))) { // 変換無いよ
+        if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0), tf2::durationFromSec(1.0))) {
           RCLCPP_WARN(get_logger(), "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
           stop_cmd();
           return;
@@ -181,7 +200,6 @@ namespace mpc_navigation {
           x_t_(3)        = transform.translation.x;
           x_t_(4)        = transform.translation.y;
           x_t_(5)        = tf2::getYaw(transform.rotation);
-          // log設定
           log_.set("vx", x_t_(0));
           log_.set("vy", x_t_(1));
           log_.set("w", x_t_(2));
@@ -197,11 +215,12 @@ namespace mpc_navigation {
         logger_.DEBUG() << "MAX threads NUM:" << THREAD_NUM << ext::Logger::endl;
         logger_.DEBUG() << "x_t:" << x_t_.transpose() << ext::Logger::endl;
         logger_.DEBUG() << "x_tar:" << x_tar_.value().transpose() << ext::Logger::endl;
-        // mppi計算
-        const std::vector<control_t>& u                     = mppi_->solve(x_t_, x_tar_.value());
-        const std::vector<state_t>& opt_path                = mppi_->get_opt_path();
-        const std::vector<std::vector<state_t>> sample_path = mppi_->get_sample_path();
-        const std::vector<double>& cost                     = mppi_->get_cost();
+
+        const std::vector<control_t>& u                      = planner_->solve(x_t_, x_tar_.value());
+        const std::vector<state_t>& opt_path                 = planner_->get_opt_path();
+        const std::vector<std::vector<state_t>>& sample_path = planner_->get_sample_path();
+        const std::vector<double>& cost                      = planner_->get_cost();
+
         mpc_msgs::msg::ControlCommand cmd;
         cmd.header                      = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
         control_params_.header          = cmd.header;
@@ -209,17 +228,18 @@ namespace mpc_navigation {
         cmd.control_params              = control_params_;
         cmd.optimal_twists              = make_twist_multi_array(cmd.header, u);
         command_pub_->publish(cmd);
-        // log設定
+
         log_.set("u_vx", u[0](0));
         log_.set("u_vy", u[0](1));
         log_.set("u_w", u[0](2));
-        solve_time_pub_->publish(ros2_utils::make_float32(mppi_->get_solve_time()));
+        solve_time_pub_->publish(ros2_utils::make_float32(planner_->get_solve_time()));
         nav_msgs::msg::Path opti_path_msg = make_nav_path(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), opt_path);
         opti_path_pub_->publish(opti_path_msg);
-        visualization_msgs::msg::MarkerArray samples_marker =
-            make_samples_marker(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), sample_path, cost);
-        sample_path_marker_pub_->publish(samples_marker);
-        // log設定
+        if (!sample_path.empty() && !cost.empty()) {
+          visualization_msgs::msg::MarkerArray samples_marker =
+              make_samples_marker(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), sample_path, cost);
+          sample_path_marker_pub_->publish(samples_marker);
+        }
         log_.publish();
       });
       if (USE_SUB_GOAL) {
@@ -248,6 +268,7 @@ namespace mpc_navigation {
     int THREAD_NUM;
     // param
     bool HOLONOMIC;
+    std::string PLANNER_TYPE;
     std::string MAP_FRAME;
     std::string ROBOT_FRAME;
     double PLANNING_PERIOD;
@@ -269,7 +290,6 @@ namespace mpc_navigation {
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr opti_path_pub_;
     rclcpp::Publisher<mpc_msgs::msg::ControlCommand>::SharedPtr command_pub_;
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr solve_time_pub_;
-    // rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr sample_path_marker_pub_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr nav_status_pub_;
     // service
@@ -280,53 +300,39 @@ namespace mpc_navigation {
     rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr global_planner_end_srv_;
     // vel
     geometry_msgs::msg::Twist odom_vel_;
-    // mppi
+    // planner
     mpc_msgs::msg::ControlParams control_params_;
     std::optional<state_t> x_tar_;
     state_t x_t_;
-    std::shared_ptr<MPPI::MPPIPathPlanner<DIM_U, DIM_X>> mppi_;
+    std::shared_ptr<mpc_navigation::BasePathPlanner<DIM_U, DIM_X>> planner_;
+
     // kinematic model
-    state_t f(state_t x_t, control_t u_t, double dt) {
+    state_t f(state_t x_s, control_t u_s, double dt) {
       control_t v_t, v_next;
-      // 速度の一時遅れ計算(ローパスフィルタ)
+      v_t << x_s(0), x_s(1), x_s(2);
       control_t MJ_v, MMJ_v;
-      v_t << x_t(0), x_t(1), x_t(2);
       MJ_v << lpf_xy_gain_, lpf_xy_gain_, lpf_theta_gain_;
       MMJ_v                                   = control_t::Ones(3, 1) - MJ_v;
       Eigen::Matrix<double, DIM_U, DIM_U> MJ  = MJ_v.array().matrix().asDiagonal();
       Eigen::Matrix<double, DIM_U, DIM_U> MMJ = MMJ_v.array().matrix().asDiagonal();
-      v_next                                  = MMJ * v_t + MJ * u_t;
-      // 次の状態量計算
+      v_next                                  = MMJ * v_t + MJ * u_s;
+
       state_t x_next;
-      Eigen::Matrix<double, DIM_X, DIM_X> A;
-      A << 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
-          0.0, 1.0, 0.0, 0.0, 0.0, 0.0,  //
-          0.0, 0.0, 1.0, 0.0, 0.0, 0.0,  //
-          0.0, 0.0, 0.0, 1.0, 0.0, 0.0,  //
-          0.0, 0.0, 0.0, 0.0, 1.0, 0.0,  //
-          0.0, 0.0, 0.0, 0.0, 0.0, 1.0;
+      Eigen::Matrix<double, DIM_X, DIM_X> A = Eigen::Matrix<double, DIM_X, DIM_X>::Identity();
       Eigen::Matrix<double, DIM_X, DIM_U> B;
       if (HOLONOMIC) {
-        B << 0.0, 0.0, 0.0,                           //
-            0.0, 0.0, 0.0,                            //
-            0.0, 0.0, 0.0,                            //
-            std::cos(x_t(5)), -std::sin(x_t(5)), 0.0, //
-            std::sin(x_t(5)), std::cos(x_t(5)), 0.0,  //
-            0.0, 0.0, 1.0;
+        B << 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, std::cos(x_s(5)), -std::sin(x_s(5)), 0.0, std::sin(x_s(5)), std::cos(x_s(5)), 0.0, 0.0, 0.0,
+            1.0;
       } else {
-        B << 0.0, 0.0, 0.0,             //
-            0.0, 0.0, 0.0,              //
-            0.0, 0.0, 0.0,              //
-            std::cos(x_t(5)), 0.0, 0.0, //
-            std::sin(x_t(5)), 0.0, 0.0, //
-            0.0, 0.0, 1.0;
+        B << 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, std::cos(x_s(5)), 0.0, 0.0, std::sin(x_s(5)), 0.0, 0.0, 0.0, 0.0, 1.0;
       }
-      x_t(0) = v_next(0);
-      x_t(1) = v_next(1);
-      x_t(2) = v_next(2);
-      x_next = A * x_t + dt * B * u_t;
+      x_s(0) = v_next(0);
+      x_s(1) = v_next(1);
+      x_s(2) = v_next(2);
+      x_next = A * x_s + dt * B * u_s;
       return x_next;
     }
+
     // utility
     void stop_cmd() {
       mpc_msgs::msg::ControlCommand cmd;
@@ -340,6 +346,7 @@ namespace mpc_navigation {
     }
 
     void sub_goal_end() {
+      if (!USE_SUB_GOAL || !sub_goal_end_srv_) return;
       auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
       auto result  = sub_goal_end_srv_->async_send_request(request, [&](rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture future) {
         RCLCPP_INFO(this->get_logger(), "%s", future.get()->message.c_str());
@@ -347,6 +354,7 @@ namespace mpc_navigation {
     }
 
     void global_planner_end() {
+      if (!USE_SUB_GOAL || !global_planner_end_srv_) return;
       auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
       auto result  = global_planner_end_srv_->async_send_request(request, [&](rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture future) {
         RCLCPP_INFO(this->get_logger(), "%s", future.get()->message.c_str());
@@ -411,7 +419,6 @@ namespace mpc_navigation {
         marker.color.r            = 1.0 - s;
         marker.color.b            = s;
         size_t path_num           = sample_path[i].size();
-        // logger_.INFO() << path_num << ext::Logger::endl;
         for (int j = 0; j < (int)path_num; j++) {
           geometry_msgs::msg::Point p;
           p.x = sample_path[i][j](3);

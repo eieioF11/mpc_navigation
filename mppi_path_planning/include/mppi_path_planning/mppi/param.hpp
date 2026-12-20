@@ -11,22 +11,22 @@
 #include <optional>
 #include <stdio.h>
 #include <unistd.h>
-#include <vector>
 #include <unordered_map>
+#include <vector>
 // Eigen
 #include <Eigen/Dense>
 
-namespace MPPI {
+namespace mpc_navigation {
   template <const size_t DIM_U, const size_t DIM_X>
   struct param_t {
     size_t T;      // time horizon
-    size_t K;      // number of samples
-    double J;      // Sampling from Ancillary Controllers k <= (1-J)*K
+    size_t K;      // number of samples (MPPI)
+    double J;      // Sampling from Ancillary Controllers k <= (1-J)*K (MPPI)
     double dt;     // control interval
-    double lambda; // temperature parameter
+    double lambda; // temperature parameter (MPPI)
     double alpha;
     double window_size;
-    Eigen::Matrix<double, DIM_U, DIM_U> sigma; // disturbance of noise
+    Eigen::Matrix<double, DIM_U, DIM_U> sigma; // disturbance of noise (MPPI)
     Eigen::Matrix<double, DIM_X, DIM_X> Q;     // ステージコストの状態量重み
     Eigen::Matrix<double, DIM_U, DIM_U> R;     // ステージコストの入力量重み
     Eigen::Matrix<double, DIM_X, DIM_X> Q_T;   // 終端コスト
@@ -38,10 +38,20 @@ namespace MPPI {
     double terminal_distance;
     bool angle_normalization;
 
-    std::unordered_map<std::string, size_t> vector_map;// map key : vx,vy,vz,x,y,z,roll,pitch,yaw
+    // iLQR 用パラメータ（デフォルト値付き）
+    size_t ilqr_max_iter   = 15;
+    double ilqr_reg_init   = 1e-3;
+    double ilqr_reg_factor = 10.0;
+    double ilqr_reg_min    = 1e-7;
+    double ilqr_reg_max    = 1e6;
+    double ilqr_cost_tol   = 1e-4;
+    double ilqr_fd_eps     = 1e-6;
+    int num_threads        = 2;
+
+    std::unordered_map<std::string, size_t> vector_map; // map key : vx,vy,vz,x,y,z,roll,pitch,yaw
     size_t index(const std::string& key) const {
       if (vector_map.find(key) != vector_map.end()) return vector_map.at(key);
-      return -1;
+      return static_cast<size_t>(-1);
     }
   };
-} // namespace MPPI
+} // namespace mpc_navigation
