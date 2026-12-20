@@ -16,9 +16,12 @@ namespace mpc_navigation {
   template <const size_t DIM_U, const size_t DIM_X, typename Scalar = double>
   class BasePathPlanner {
   public:
-    using control_t  = Eigen::Matrix<Scalar, DIM_U, 1>;
-    using state_t    = Eigen::Matrix<Scalar, DIM_X, 1>;
-    using DynamicsFn = std::function<state_t(state_t, control_t, Scalar)>;
+    using control_t     = Eigen::Matrix<Scalar, DIM_U, 1>;
+    using state_t       = Eigen::Matrix<Scalar, DIM_X, 1>;
+    using FxMat         = Eigen::Matrix<Scalar, DIM_X, DIM_X>;
+    using FuMat         = Eigen::Matrix<Scalar, DIM_X, DIM_U>;
+    using DynamicsFn    = std::function<state_t(state_t, control_t, Scalar)>;
+    using DynamicsJacFn = std::function<void(const state_t&, const control_t&, Scalar, FxMat&, FuMat&)>;
 
     virtual ~BasePathPlanner() = default;
 
@@ -26,6 +29,7 @@ namespace mpc_navigation {
     virtual void set_u_limit(std::array<Scalar, DIM_U> min, std::array<Scalar, DIM_U> max) = 0;
     virtual void set_map(const ext::GridMap& map)                                          = 0;
     virtual void set_nominal_sequence(const std::vector<control_t>& u)                     = 0;
+    virtual void set_dynamics_jacobian(DynamicsJacFn /*jac_fn*/) {}
     virtual void reset()                                                                   = 0;
     virtual std::vector<control_t> solve(state_t x_t, state_t x_tar)                       = 0;
 

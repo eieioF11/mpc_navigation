@@ -145,7 +145,9 @@ namespace mpc_navigation {
                   PlannerFactory<DIM_U, DIM_X>::available_planners_str().c_str(), HOLONOMIC ? "true" : "false", USE_SUB_GOAL ? "true" : "false",
                   TARGET_TOPIC.c_str(), MAP_TOPIC.c_str());
 
-      dyn_fn_ = [this](state_t x_s, control_t u_s, double dt) { return this->f(x_s, u_s, dt); };
+      dyn_fn_     = [this](state_t x_s, control_t u_s, double dt) { return this->f(x_s, u_s, dt); };
+      dyn_jac_fn_ = [this](const state_t& x_s, const control_t& u_s, double dt, BasePathPlanner<DIM_U, DIM_X>::FxMat& fx,
+                           BasePathPlanner<DIM_U, DIM_X>::FuMat& fu) { this->f_jacobian(x_s, u_s, dt, fx, fu); };
       if (!switch_planner(PLANNER_TYPE)) {
         throw std::invalid_argument("Unsupported planner_type: " + PLANNER_TYPE);
       }
@@ -265,24 +267,33 @@ namespace mpc_navigation {
         logger_->debug("x_t: {}", eigen_to_string(x_t_.transpose()));
         logger_->debug("x_tar: {}", eigen_to_string(x_tar_.value().transpose()));
 
+        const bool need_sample_markers = (sample_path_marker_pub_->get_subscription_count() > 0);
+        const rclcpp::Time stamp       = rclcpp::Clock().now();
         std::vector<control_t> u;
-        std::vector<state_t> opt_path;
-        std::vector<std::vector<state_t>> sample_path;
-        std::vector<double> cost;
+        nav_msgs::msg::Path opti_path_msg;
+        std::optional<visualization_msgs::msg::MarkerArray> samples_marker;
         double solve_time = 0.0;
         {
           std::lock_guard<std::mutex> lock(planner_mutex_);
           if (!planner_) return;
-          u           = planner_->solve(x_t_, x_tar_.value());
-          opt_path    = planner_->get_opt_path();
-          sample_path = planner_->get_sample_path();
-          cost        = planner_->get_cost();
-          solve_time  = planner_->get_solve_time();
+          u          = planner_->solve(x_t_, x_tar_.value());
+          solve_time = planner_->get_solve_time();
+          if (!u.empty()) {
+            const auto map_header = ros2_utils::make_header(MAP_FRAME, stamp);
+            opti_path_msg         = make_nav_path(map_header, planner_->get_opt_path());
+            if (need_sample_markers) {
+              const auto& sample_path = planner_->get_sample_path();
+              const auto& cost        = planner_->get_cost();
+              if (!sample_path.empty() && !cost.empty()) {
+                samples_marker = make_samples_marker(map_header, sample_path, cost);
+              }
+            }
+          }
         }
         if (u.empty()) return;
 
         mpc_msgs::msg::ControlCommand cmd;
-        cmd.header                      = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
+        cmd.header                      = ros2_utils::make_header(ROBOT_FRAME, stamp);
         control_params_.header          = cmd.header;
         control_params_.control_enabled = true;
         cmd.control_params              = control_params_;
@@ -293,12 +304,9 @@ namespace mpc_navigation {
         log_.set("u_vy", u[0](1));
         log_.set("u_w", u[0](2));
         solve_time_pub_->publish(ros2_utils::make_float32(solve_time));
-        nav_msgs::msg::Path opti_path_msg = make_nav_path(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), opt_path);
         opti_path_pub_->publish(opti_path_msg);
-        if (!sample_path.empty() && !cost.empty()) {
-          visualization_msgs::msg::MarkerArray samples_marker =
-              make_samples_marker(ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now()), sample_path, cost);
-          sample_path_marker_pub_->publish(samples_marker);
+        if (samples_marker) {
+          sample_path_marker_pub_->publish(*samples_marker);
         }
         log_.publish();
       });
@@ -371,6 +379,7 @@ namespace mpc_navigation {
     state_t x_t_;
     std::optional<ext::GridMap> latest_map_;
     BasePathPlanner<DIM_U, DIM_X>::DynamicsFn dyn_fn_;
+    BasePathPlanner<DIM_U, DIM_X>::DynamicsJacFn dyn_jac_fn_;
     std::mutex planner_mutex_;
     std::shared_ptr<mpc_navigation::BasePathPlanner<DIM_U, DIM_X>> planner_;
 
@@ -414,6 +423,9 @@ namespace mpc_navigation {
 
       auto new_planner = PlannerFactory<DIM_U, DIM_X>::create(planner_type, mpc_param_, dyn_fn_);
       new_planner->set_u_limit(min_vel_, max_vel_);
+      if (dyn_jac_fn_) {
+        new_planner->set_dynamics_jacobian(dyn_jac_fn_);
+      }
 
       {
         std::lock_guard<std::mutex> lock(planner_mutex_);
@@ -440,31 +452,55 @@ namespace mpc_navigation {
       sample_path_marker_pub_->publish(markers);
     }
 
-    // kinematic model
-    state_t f(state_t x_s, control_t u_s, double dt) {
-      control_t v_t, v_next;
-      v_t << x_s(0), x_s(1), x_s(2);
-      control_t MJ_v, MMJ_v;
-      MJ_v << lpf_xy_gain_, lpf_xy_gain_, lpf_theta_gain_;
-      MMJ_v                                   = control_t::Ones(3, 1) - MJ_v;
-      Eigen::Matrix<double, DIM_U, DIM_U> MJ  = MJ_v.array().matrix().asDiagonal();
-      Eigen::Matrix<double, DIM_U, DIM_U> MMJ = MMJ_v.array().matrix().asDiagonal();
-      v_next                                  = MMJ * v_t + MJ * u_s;
-
+    // kinematic model (行列生成・三角関数の重複計算を省いたスカラー展開)
+    state_t f(const state_t& x_s, const control_t& u_s, double dt) const {
+      const double c = std::cos(x_s(5));
+      const double s = std::sin(x_s(5));
       state_t x_next;
-      Eigen::Matrix<double, DIM_X, DIM_X> A = Eigen::Matrix<double, DIM_X, DIM_X>::Identity();
-      Eigen::Matrix<double, DIM_X, DIM_U> B;
+      x_next(0) = (1.0 - lpf_xy_gain_) * x_s(0) + lpf_xy_gain_ * u_s(0);
+      x_next(1) = (1.0 - lpf_xy_gain_) * x_s(1) + lpf_xy_gain_ * u_s(1);
+      x_next(2) = (1.0 - lpf_theta_gain_) * x_s(2) + lpf_theta_gain_ * u_s(2);
       if (HOLONOMIC) {
-        B << 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, std::cos(x_s(5)), -std::sin(x_s(5)), 0.0, std::sin(x_s(5)), std::cos(x_s(5)), 0.0, 0.0, 0.0,
-            1.0;
+        x_next(3) = x_s(3) + dt * (c * u_s(0) - s * u_s(1));
+        x_next(4) = x_s(4) + dt * (s * u_s(0) + c * u_s(1));
       } else {
-        B << 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, std::cos(x_s(5)), 0.0, 0.0, std::sin(x_s(5)), 0.0, 0.0, 0.0, 0.0, 1.0;
+        x_next(3) = x_s(3) + dt * c * u_s(0);
+        x_next(4) = x_s(4) + dt * s * u_s(0);
       }
-      x_s(0) = v_next(0);
-      x_s(1) = v_next(1);
-      x_s(2) = v_next(2);
-      x_next = A * x_s + dt * B * u_s;
+      x_next(5) = x_s(5) + dt * u_s(2);
       return x_next;
+    }
+
+    // kinematic model の解析ヤコビアン (iLQR での数値微分を不要化)
+    void f_jacobian(const state_t& x_s, const control_t& u_s, double dt, BasePathPlanner<DIM_U, DIM_X>::FxMat& fx,
+                    BasePathPlanner<DIM_U, DIM_X>::FuMat& fu) const {
+      const double c = std::cos(x_s(5));
+      const double s = std::sin(x_s(5));
+      fx.setZero();
+      fx(0, 0) = 1.0 - lpf_xy_gain_;
+      fx(1, 1) = 1.0 - lpf_xy_gain_;
+      fx(2, 2) = 1.0 - lpf_theta_gain_;
+      fx(3, 3) = 1.0;
+      fx(4, 4) = 1.0;
+      fx(5, 5) = 1.0;
+
+      fu.setZero();
+      fu(0, 0) = lpf_xy_gain_;
+      fu(1, 1) = lpf_xy_gain_;
+      fu(2, 2) = lpf_theta_gain_;
+      fu(3, 0) = dt * c;
+      fu(4, 0) = dt * s;
+      fu(5, 2) = dt;
+
+      if (HOLONOMIC) {
+        fx(3, 5) = dt * (-s * u_s(0) - c * u_s(1));
+        fx(4, 5) = dt * (c * u_s(0) - s * u_s(1));
+        fu(3, 1) = -dt * s;
+        fu(4, 1) = dt * c;
+      } else {
+        fx(3, 5) = -dt * s * u_s(0);
+        fx(4, 5) = dt * c * u_s(0);
+      }
     }
 
     // utility
@@ -539,6 +575,7 @@ namespace mpc_navigation {
       double min_cost = *std::min_element(cost.begin(), cost.end());
       visualization_msgs::msg::MarkerArray markers;
       size_t sample_num = sample_path.size();
+      markers.markers.reserve(sample_num);
       for (int i = 0; i < (int)sample_num; i++) {
         visualization_msgs::msg::Marker marker;
         marker.header             = header;
@@ -554,6 +591,7 @@ namespace mpc_navigation {
         marker.color.r            = 1.0 - s;
         marker.color.b            = s;
         size_t path_num           = sample_path[i].size();
+        marker.points.reserve(path_num);
         for (int j = 0; j < (int)path_num; j++) {
           geometry_msgs::msg::Point p;
           p.x = sample_path[i][j](3);
