@@ -24,6 +24,7 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <nav2_msgs/action/navigate_to_pose.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
@@ -31,6 +32,7 @@
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/point_cloud.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud_conversion.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_srvs/srv/set_bool.hpp>
@@ -44,6 +46,8 @@
 // common_utils
 #define USE_ROS2
 #include "common_utils/common_utils.hpp"
+// terrain 2.5D
+#include "mpc_terrain/terrain_map_25d.hpp"
 // planner
 #include "planner/base_path_planner.hpp"
 #include "planner/planner_factory.hpp"
@@ -72,6 +76,7 @@ namespace mpc_navigation {
       ROBOT_FRAME = param<std::string>("mpc_path_planning.tf_frame.robot_frame", "base_link");
       // topic name
       std::string MAP_TOPIC         = param<std::string>("mpc_path_planning.topic_name.map", "/lrf/storage_map");
+      std::string CLOUD_TOPIC       = param<std::string>("mpc_path_planning.topic_name.pointcloud", "/scan_matcher/out_points");
       std::string TARGET_TOPIC      = param<std::string>("mpc_path_planning.topic_name.target", "/goal_pose");
       std::string ODOM_TOPIC        = param<std::string>("mpc_path_planning.topic_name.odom", "/odom");
       std::string OPTI_PATH_TOPIC   = param<std::string>("mpc_path_planning.topic_name.opti_path", "mpc/opti_path");
@@ -81,7 +86,23 @@ namespace mpc_navigation {
       std::string LOG_LEVEL_STR = param<std::string>("mpc_path_planning.log_level", "DEBUG"); // TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
       logger_                   = init_logger("mpc_path_planning_node", LOG_LEVEL_STR);
       USE_SUB_GOAL = param<bool>("mpc_path_planning.use_sub_goal", false);
+      USE_3D_MAP   = param<bool>("mpc_path_planning.use_3d_map", false);
       PLANNER_TYPE = param<std::string>("mpc_path_planning.planner_type", "mppi"); // "mppi" or "ilqr"
+
+      if (USE_3D_MAP) {
+        terrain_config_.resolution        = param<double>("mpc_path_planning.terrain.resolution", 0.1);
+        terrain_config_.width             = param<double>("mpc_path_planning.terrain.width", 15.0);
+        terrain_config_.height            = param<double>("mpc_path_planning.terrain.height", 15.0);
+        terrain_config_.robot_height      = param<double>("mpc_path_planning.terrain.robot_height", 0.8);
+        terrain_config_.ground_clearance  = param<double>("mpc_path_planning.terrain.ground_clearance", 0.12);
+        terrain_config_.max_step_height   = param<double>("mpc_path_planning.terrain.max_step_height", 0.15);
+        terrain_config_.max_slope_deg     = param<double>("mpc_path_planning.terrain.max_slope_deg", 25.0);
+        terrain_config_.inflation_radius  = param<double>("mpc_path_planning.terrain.inflation_radius", 0.35);
+        terrain_config_.slope_cost_weight = param<double>("mpc_path_planning.terrain.slope_cost_weight", 0.4);
+        terrain_config_.unknown_cost      = param<double>("mpc_path_planning.terrain.unknown_cost", 0.0);
+        terrain_config_.z_window_below    = param<double>("mpc_path_planning.terrain.z_window_below", 1.5);
+        terrain_config_.z_window_above    = param<double>("mpc_path_planning.terrain.z_window_above", 2.0);
+      }
 
       // 共通 MPC パラメータ
       mpc_param_.T  = static_cast<size_t>(param<int>("mpc_path_planning.mpc.T", 40));
@@ -143,9 +164,10 @@ namespace mpc_navigation {
       logger_->info("R:\n{}", eigen_to_string(mpc_param_.R));
       logger_->info("Q_T:\n{}", eigen_to_string(mpc_param_.Q_T));
 
-      RCLCPP_INFO(get_logger(), "planner=%s (available: [%s]), holonomic=%s, use_sub_goal=%s, target_topic=%s, map_topic=%s", PLANNER_TYPE.c_str(),
-                  PlannerFactory<DIM_U, DIM_X>::available_planners_str().c_str(), HOLONOMIC ? "true" : "false", USE_SUB_GOAL ? "true" : "false",
-                  TARGET_TOPIC.c_str(), MAP_TOPIC.c_str());
+      RCLCPP_INFO(get_logger(), "planner=%s (available: [%s]), use_3d_map=%s, holonomic=%s, use_sub_goal=%s, target_topic=%s, map_topic=%s",
+                  PLANNER_TYPE.c_str(), PlannerFactory<DIM_U, DIM_X>::available_planners_str().c_str(), USE_3D_MAP ? "true" : "false",
+                  HOLONOMIC ? "true" : "false", USE_SUB_GOAL ? "true" : "false", TARGET_TOPIC.c_str(),
+                  USE_3D_MAP ? CLOUD_TOPIC.c_str() : MAP_TOPIC.c_str());
 
       dyn_fn_     = [this](state_t x_s, control_t u_s, double dt) { return this->f(x_s, u_s, dt); };
       dyn_jac_fn_ = [this](const state_t& x_s, const control_t& u_s, double dt, BasePathPlanner<DIM_U, DIM_X>::FxMat& fx,
@@ -164,6 +186,9 @@ namespace mpc_navigation {
       sample_path_marker_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(SAMPLE_PATH_TOPIC, rclcpp::QoS(10));
       solve_time_pub_         = create_publisher<std_msgs::msg::Float32>("/mpc_nav/solve_time", rclcpp::QoS(10));
       nav_status_pub_         = create_publisher<std_msgs::msg::String>("/mpc_nav/nav_status", rclcpp::QoS(5));
+      if (USE_3D_MAP) {
+        terrain_cost_map_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("mpc/terrain_cost_map", rclcpp::QoS(1).transient_local());
+      }
       // dynamic parameter callback (実行中のプランナー切り替えに対応)
       param_cb_handle_ = this->add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter>& params) {
         rcl_interfaces::msg::SetParametersResult result;
@@ -187,19 +212,71 @@ namespace mpc_navigation {
         return result;
       });
       // subscriber
-      map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
-          MAP_TOPIC, rclcpp::QoS(10).reliable(), [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
-            ext::GridMap grid_map = ros2_utils::make_gridmap(*msg);
-            std::lock_guard<std::mutex> lock(planner_mutex_);
-            latest_map_ = grid_map;
-            if (planner_) planner_->set_map(grid_map);
-          });
+      if (USE_3D_MAP) {
+        cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+            CLOUD_TOPIC, rclcpp::QoS(5).best_effort(), [&](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+              const std::string src_frame = msg->header.frame_id.empty() ? MAP_FRAME : msg->header.frame_id;
+              geometry_msgs::msg::TransformStamped tf_cloud;
+              const geometry_msgs::msg::TransformStamped* tf_ptr = nullptr;
+              if (src_frame != MAP_FRAME) {
+                auto tf_opt = ros2_utils::lookup_transform(tf_buffer_, src_frame, MAP_FRAME);
+                if (!tf_opt) {
+                  logger_->warn("Cannot transform PointCloud2 from {} to {}", src_frame, MAP_FRAME);
+                  return;
+                }
+                tf_cloud = tf_opt.value();
+                tf_ptr   = &tf_cloud;
+              }
+
+              double cx = x_t_(3), cy = x_t_(4), cz = robot_z_;
+              auto map_to_base = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
+              if (map_to_base) {
+                const auto& tr = map_to_base.value().transform.translation;
+                cx             = tr.x;
+                cy             = tr.y;
+                cz             = tr.z;
+              }
+
+              auto terrain_map = std::make_shared<mpc_terrain::TerrainMap25D>(terrain_config_);
+              terrain_map->build_from_pointcloud2(*msg, cx, cy, cz, tf_ptr);
+              ext::GridMap grid_map = terrain_map->to_grid_map();
+              {
+                std::lock_guard<std::mutex> lock(planner_mutex_);
+                latest_terrain_map_ = terrain_map;
+                latest_map_         = grid_map;
+                if (planner_) planner_->set_map(grid_map);
+              }
+              if (terrain_cost_map_pub_ && terrain_cost_map_pub_->get_subscription_count() > 0) {
+                terrain_cost_map_pub_->publish(terrain_map->to_occupancy_grid(ros2_utils::make_header(MAP_FRAME, now()), cz));
+              }
+            });
+      } else {
+        map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+            MAP_TOPIC, rclcpp::QoS(10).reliable(), [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+              ext::GridMap grid_map = ros2_utils::make_gridmap(*msg);
+              std::lock_guard<std::mutex> lock(planner_mutex_);
+              latest_map_ = grid_map;
+              if (planner_) planner_->set_map(grid_map);
+            });
+      }
       odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(ODOM_TOPIC, rclcpp::QoS(10),
                                                                [&](nav_msgs::msg::Odometry::SharedPtr msg) { odom_vel_ = msg->twist.twist; });
       goal_sub_ =
           create_subscription<geometry_msgs::msg::PoseStamped>(TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
-            control_params_.target_pose = msg->pose;
-            x_tar_                      = pose_to_vec6_t(msg->pose);
+            geometry_msgs::msg::Pose target_pose = msg->pose;
+            if (USE_3D_MAP && std::abs(target_pose.position.z) < 1e-3) {
+              std::shared_ptr<mpc_terrain::TerrainMap25D> tmap;
+              {
+                std::lock_guard<std::mutex> lock(planner_mutex_);
+                tmap = latest_terrain_map_;
+              }
+              double z_ground = 0.0;
+              if (tmap && tmap->get_elevation(target_pose.position.x, target_pose.position.y, z_ground)) {
+                target_pose.position.z = z_ground;
+              }
+            }
+            control_params_.target_pose = target_pose;
+            x_tar_                      = pose_to_vec6_t(target_pose);
             if (x_tar_) {
               log_.set("x_tar", x_tar_.value()(3));
               log_.set("y_tar", x_tar_.value()(4));
@@ -252,7 +329,12 @@ namespace mpc_navigation {
           x_t_(2)        = odom_vel_.angular.z;
           x_t_(3)        = transform.translation.x;
           x_t_(4)        = transform.translation.y;
-          x_t_(5)        = tf2::getYaw(transform.rotation);
+          robot_z_       = transform.translation.z;
+          tf2::Quaternion q(transform.rotation.x, transform.rotation.y, transform.rotation.z, transform.rotation.w);
+          double roll = 0.0, pitch = 0.0, yaw = 0.0;
+          tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
+          x_t_(5)    = yaw;
+          cos_pitch_ = USE_3D_MAP ? std::clamp(std::cos(pitch), 0.3, 1.0) : 1.0;
           log_.set("vx", x_t_(0));
           log_.set("vy", x_t_(1));
           log_.set("w", x_t_(2));
@@ -282,12 +364,13 @@ namespace mpc_navigation {
           solve_time = planner_->get_solve_time();
           if (!u.empty()) {
             const auto map_header = ros2_utils::make_header(MAP_FRAME, stamp);
-            opti_path_msg         = make_nav_path(map_header, planner_->get_opt_path());
+            const double def_z    = USE_3D_MAP ? robot_z_ : 0.1;
+            opti_path_msg         = make_nav_path(map_header, planner_->get_opt_path(), latest_terrain_map_.get(), def_z);
             if (need_sample_markers) {
               const auto& sample_path = planner_->get_sample_path();
               const auto& cost        = planner_->get_cost();
               if (!sample_path.empty() && !cost.empty()) {
-                samples_marker = make_samples_marker(map_header, sample_path, cost);
+                samples_marker = make_samples_marker(map_header, sample_path, cost, latest_terrain_map_.get(), USE_3D_MAP ? robot_z_ : 0.0);
               }
             }
           }
@@ -345,6 +428,10 @@ namespace mpc_navigation {
     double lpf_xy_gain_;
     double lpf_theta_gain_;
     bool USE_SUB_GOAL;
+    bool USE_3D_MAP  = false;
+    double robot_z_  = 0.0;
+    double cos_pitch_ = 1.0;
+    mpc_terrain::TerrainMapConfig terrain_config_;
     mpc_navigation::param_t<DIM_U, DIM_X> mpc_param_;
     std::array<double, DIM_U> min_vel_;
     std::array<double, DIM_U> max_vel_;
@@ -360,6 +447,7 @@ namespace mpc_navigation {
     // subscriber
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
+    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
     // publisher
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr opti_path_pub_;
@@ -367,6 +455,7 @@ namespace mpc_navigation {
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr solve_time_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr sample_path_marker_pub_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr nav_status_pub_;
+    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr terrain_cost_map_pub_;
     // service
     rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr reset_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr end_srv_;
@@ -380,6 +469,7 @@ namespace mpc_navigation {
     std::optional<state_t> x_tar_;
     state_t x_t_;
     std::optional<ext::GridMap> latest_map_;
+    std::shared_ptr<mpc_terrain::TerrainMap25D> latest_terrain_map_;
     BasePathPlanner<DIM_U, DIM_X>::DynamicsFn dyn_fn_;
     BasePathPlanner<DIM_U, DIM_X>::DynamicsJacFn dyn_jac_fn_;
     std::mutex planner_mutex_;
@@ -454,20 +544,21 @@ namespace mpc_navigation {
       sample_path_marker_pub_->publish(markers);
     }
 
-    // kinematic model (行列生成・三角関数の重複計算を省いたスカラー展開)
+    // kinematic model (行列生成・三角関数の重複計算を省いたスカラー展開 + 3D 傾斜投影 cos_pitch_)
     state_t f(const state_t& x_s, const control_t& u_s, double dt) const {
-      const double c = std::cos(x_s(5));
-      const double s = std::sin(x_s(5));
+      const double c  = std::cos(x_s(5));
+      const double s  = std::sin(x_s(5));
+      const double dt_h = dt * cos_pitch_;
       state_t x_next;
       x_next(0) = (1.0 - lpf_xy_gain_) * x_s(0) + lpf_xy_gain_ * u_s(0);
       x_next(1) = (1.0 - lpf_xy_gain_) * x_s(1) + lpf_xy_gain_ * u_s(1);
       x_next(2) = (1.0 - lpf_theta_gain_) * x_s(2) + lpf_theta_gain_ * u_s(2);
       if (HOLONOMIC) {
-        x_next(3) = x_s(3) + dt * (c * u_s(0) - s * u_s(1));
-        x_next(4) = x_s(4) + dt * (s * u_s(0) + c * u_s(1));
+        x_next(3) = x_s(3) + dt_h * (c * u_s(0) - s * u_s(1));
+        x_next(4) = x_s(4) + dt_h * (s * u_s(0) + c * u_s(1));
       } else {
-        x_next(3) = x_s(3) + dt * c * u_s(0);
-        x_next(4) = x_s(4) + dt * s * u_s(0);
+        x_next(3) = x_s(3) + dt_h * c * u_s(0);
+        x_next(4) = x_s(4) + dt_h * s * u_s(0);
       }
       x_next(5) = x_s(5) + dt * u_s(2);
       return x_next;
@@ -476,8 +567,9 @@ namespace mpc_navigation {
     // kinematic model の解析ヤコビアン (iLQR での数値微分を不要化)
     void f_jacobian(const state_t& x_s, const control_t& u_s, double dt, BasePathPlanner<DIM_U, DIM_X>::FxMat& fx,
                     BasePathPlanner<DIM_U, DIM_X>::FuMat& fu) const {
-      const double c = std::cos(x_s(5));
-      const double s = std::sin(x_s(5));
+      const double c    = std::cos(x_s(5));
+      const double s    = std::sin(x_s(5));
+      const double dt_h = dt * cos_pitch_;
       fx.setZero();
       fx(0, 0) = 1.0 - lpf_xy_gain_;
       fx(1, 1) = 1.0 - lpf_xy_gain_;
@@ -490,18 +582,18 @@ namespace mpc_navigation {
       fu(0, 0) = lpf_xy_gain_;
       fu(1, 1) = lpf_xy_gain_;
       fu(2, 2) = lpf_theta_gain_;
-      fu(3, 0) = dt * c;
-      fu(4, 0) = dt * s;
+      fu(3, 0) = dt_h * c;
+      fu(4, 0) = dt_h * s;
       fu(5, 2) = dt;
 
       if (HOLONOMIC) {
-        fx(3, 5) = dt * (-s * u_s(0) - c * u_s(1));
-        fx(4, 5) = dt * (c * u_s(0) - s * u_s(1));
-        fu(3, 1) = -dt * s;
-        fu(4, 1) = dt * c;
+        fx(3, 5) = dt_h * (-s * u_s(0) - c * u_s(1));
+        fx(4, 5) = dt_h * (c * u_s(0) - s * u_s(1));
+        fu(3, 1) = -dt_h * s;
+        fu(4, 1) = dt_h * c;
       } else {
-        fx(3, 5) = -dt * s * u_s(0);
-        fx(4, 5) = dt * c * u_s(0);
+        fx(3, 5) = -dt_h * s * u_s(0);
+        fx(4, 5) = dt_h * c * u_s(0);
       }
     }
 
@@ -559,20 +651,39 @@ namespace mpc_navigation {
       return twist_multi_array;
     }
 
-    nav_msgs::msg::Path make_nav_path(const std_msgs::msg::Header& header, const std::vector<state_t>& path) {
+    nav_msgs::msg::Path make_nav_path(const std_msgs::msg::Header& header, const std::vector<state_t>& path,
+                                      const mpc_terrain::TerrainMap25D* terrain_map = nullptr, double default_z = 0.1) {
       nav_msgs::msg::Path ppath;
       ppath.header = header;
       std::vector<geometry_msgs::msg::PoseStamped> poses(path.size());
       for (int i = 0; i < (int)path.size(); i++) {
         poses.at(i).header = header;
-        poses.at(i).pose   = ros2_utils::make_geometry_pose(path[i](3), path[i](4), 0.1, path[i](5));
+        double z           = default_z;
+        double pitch       = 0.0;
+        const double yaw   = path[i](5);
+        if (terrain_map && !terrain_map->empty()) {
+          terrain_map->get_elevation(path[i](3), path[i](4), z);
+          double dz_dx = 0.0, dz_dy = 0.0;
+          if (terrain_map->get_gradient(path[i](3), path[i](4), dz_dx, dz_dy)) {
+            pitch = -std::atan2(dz_dx * std::cos(yaw) + dz_dy * std::sin(yaw), 1.0);
+          }
+        }
+        geometry_msgs::msg::Pose pose;
+        pose.position.x = path[i](3);
+        pose.position.y = path[i](4);
+        pose.position.z = z;
+        tf2::Quaternion q;
+        q.setRPY(0.0, pitch, yaw);
+        pose.orientation = tf2::toMsg(q);
+        poses.at(i).pose = pose;
       }
       ppath.poses = poses;
       return ppath;
     }
 
     visualization_msgs::msg::MarkerArray make_samples_marker(const std_msgs::msg::Header& header,
-                                                             const std::vector<std::vector<state_t>>& sample_path, const std::vector<double>& cost) {
+                                                             const std::vector<std::vector<state_t>>& sample_path, const std::vector<double>& cost,
+                                                             const mpc_terrain::TerrainMap25D* terrain_map = nullptr, double default_z = 0.0) {
       double max_cost = *std::max_element(cost.begin(), cost.end());
       double min_cost = *std::min_element(cost.begin(), cost.end());
       visualization_msgs::msg::MarkerArray markers;
@@ -596,9 +707,13 @@ namespace mpc_navigation {
         marker.points.reserve(path_num);
         for (int j = 0; j < (int)path_num; j++) {
           geometry_msgs::msg::Point p;
-          p.x = sample_path[i][j](3);
-          p.y = sample_path[i][j](4);
-          p.z = 0.0;
+          p.x      = sample_path[i][j](3);
+          p.y      = sample_path[i][j](4);
+          double z = default_z;
+          if (terrain_map && !terrain_map->empty()) {
+            terrain_map->get_elevation(p.x, p.y, z);
+          }
+          p.z = z;
           marker.points.push_back(p);
         }
         markers.markers.push_back(marker);

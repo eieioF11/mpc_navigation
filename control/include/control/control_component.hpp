@@ -64,6 +64,7 @@ namespace mpc_navigation {
       std::string CMD_VEL_TOPIC = param<std::string>("control.topic_name.cmd_vel", "/auto/cmd_vel");
       // param
       PLANNING_PERIOD           = param<double>("control.control_period", 0.1);
+      USE_3D                    = param<bool>("control.use_3d", false);
       std::string LOG_LEVEL_STR = param<std::string>("control.log_level", "DEBUG"); // TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
       logger_                   = init_logger("control_node", LOG_LEVEL_STR);
       // 収束判定
@@ -98,6 +99,8 @@ namespace mpc_navigation {
         }
         vec6_t x_t, x_tar;
         vec3_t u_t;
+        double x_t_z   = 0.0;
+        double x_tar_z = command_.value()->control_params.target_pose.position.z;
         auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
         if (map_to_base_link) {
           auto transform = map_to_base_link.value().transform;
@@ -107,6 +110,7 @@ namespace mpc_navigation {
           x_t(3)         = transform.translation.x;
           x_t(4)         = transform.translation.y;
           x_t(5)         = tf2::getYaw(transform.rotation);
+          x_t_z          = transform.translation.z;
           log_.set("vx", x_t(0));
           log_.set("vy", x_t(1));
           log_.set("w", x_t(2));
@@ -138,7 +142,10 @@ namespace mpc_navigation {
           logger_->debug("t: {}", t);
           logger_->debug("u_t: {}", eigen_to_string(u_t.transpose()));
           logger_->debug("diff_x: {}", eigen_to_string((x_tar - x_t).tail(3).head(2).transpose()));
-          double target_dist       = (x_tar - x_t).tail(3).head(2).norm();
+          const double dx          = x_tar(3) - x_t(3);
+          const double dy          = x_tar(4) - x_t(4);
+          const double dz          = x_tar_z - x_t_z;
+          double target_dist       = USE_3D ? std::sqrt(dx * dx + dy * dy + dz * dz) : std::hypot(dx, dy);
           double target_diff_angle = std::abs(common_utils::normalize_angle(x_tar(5) - x_t(5)));
           double vel               = std::hypot(x_t(0), x_t(1));
           double angular           = std::abs(x_t(2));
@@ -178,6 +185,7 @@ namespace mpc_navigation {
     int THREAD_NUM;
     // param
     bool HOLONOMIC;
+    bool USE_3D = false;
     std::string MAP_FRAME;
     std::string ROBOT_FRAME;
     double PLANNING_PERIOD;

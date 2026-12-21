@@ -4,6 +4,7 @@ mpc_path_planning_node:
       # プランナーの切り替え ("mppi" または "ilqr")
       planner_type: "ilqr"
       # planner_type: "mppi"
+      use_3d_map: false # true で PointCloud2 ベースの 2.5D 地形・3D 障害物プランニングを有効化
       planning_period: 0.1
       log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
       use_sub_goal: true
@@ -30,10 +31,26 @@ mpc_path_planning_node:
 
       topic_name:
         map: "/mpc_nav/cost_map"
+        pointcloud: "/scan_matcher/out_points"
         target: "/mpc_nav/sub_goal"
         odom: "/odom"
         opti_path: "mpc/opti_path"
         sample_path: "mpc/sample_path"
+
+      # 2.5D 地形・3D 障害物マップ設定（use_3d_map: true 時に使用）
+      terrain:
+        resolution: 0.1
+        width: 15.0
+        height: 15.0
+        robot_height: 0.8
+        ground_clearance: 0.12
+        max_step_height: 0.15
+        max_slope_deg: 25.0
+        inflation_radius: 0.35
+        slope_cost_weight: 0.4
+        unknown_cost: 0.0
+        z_window_below: 1.5
+        z_window_above: 2.0
 
       # 共通 MPC コスト・ホライズン設定
       mpc:

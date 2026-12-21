@@ -9,5 +9,6 @@ sub_goal_generator_node:
         sub_goal: "/goal"
         map: "/mpc_nav/cost_map"
       generator_period: 0.01 #[s]
-      log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
+      use_3d: false # true で 3D 距離・z 座標を保持したサブゴール生成を有効化
+      log_level: "DEBUG" # TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
       target_distance: 1.0 # [m]

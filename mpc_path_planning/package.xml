@@ -32,6 +32,7 @@
 
   <depend>common_utils</depend>
   <depend>extension_node</depend>
+  <depend>mpc_terrain</depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
