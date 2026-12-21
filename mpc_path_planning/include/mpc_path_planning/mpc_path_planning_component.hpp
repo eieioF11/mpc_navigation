@@ -128,13 +128,15 @@ namespace mpc_navigation {
       mpc_param_.mppi.sigma = sigma_vec.array().matrix().asDiagonal();
 
       // iLQR 固有パラメータ
-      mpc_param_.ilqr.max_iter   = static_cast<size_t>(param<int>("mpc_path_planning.ilqr.max_iter", 15));
-      mpc_param_.ilqr.reg_init   = param<double>("mpc_path_planning.ilqr.reg_init", 1e-3);
-      mpc_param_.ilqr.reg_factor = param<double>("mpc_path_planning.ilqr.reg_factor", 10.0);
-      mpc_param_.ilqr.reg_min    = param<double>("mpc_path_planning.ilqr.reg_min", 1e-7);
-      mpc_param_.ilqr.reg_max    = param<double>("mpc_path_planning.ilqr.reg_max", 1e6);
-      mpc_param_.ilqr.cost_tol   = param<double>("mpc_path_planning.ilqr.cost_tol", 1e-4);
-      mpc_param_.ilqr.fd_eps     = param<double>("mpc_path_planning.ilqr.fd_eps", 1e-6);
+      mpc_param_.ilqr.max_iter      = static_cast<size_t>(param<int>("mpc_path_planning.ilqr.max_iter", 15));
+      mpc_param_.ilqr.reg_init      = param<double>("mpc_path_planning.ilqr.reg_init", 1e-3);
+      mpc_param_.ilqr.reg_factor    = param<double>("mpc_path_planning.ilqr.reg_factor", 10.0);
+      mpc_param_.ilqr.reg_min       = param<double>("mpc_path_planning.ilqr.reg_min", 1e-7);
+      mpc_param_.ilqr.reg_max       = param<double>("mpc_path_planning.ilqr.reg_max", 1e6);
+      mpc_param_.ilqr.cost_tol      = param<double>("mpc_path_planning.ilqr.cost_tol", 1e-4);
+      mpc_param_.ilqr.fd_eps        = param<double>("mpc_path_planning.ilqr.fd_eps", 1e-6);
+      mpc_param_.ilqr.u_diff_weight = param<double>("mpc_path_planning.ilqr.u_diff_weight", 20.0);
+      mpc_param_.ilqr.yaw_stop_tol  = param<double>("mpc_path_planning.ilqr.yaw_stop_tol", 0.05);
 
       logger_->info("sigma:\n{}", eigen_to_string(mpc_param_.mppi.sigma));
       logger_->info("Q:\n{}", eigen_to_string(mpc_param_.Q));

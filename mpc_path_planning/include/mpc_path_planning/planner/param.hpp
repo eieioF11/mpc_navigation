@@ -31,13 +31,15 @@ namespace mpc_navigation {
   };
 
   struct ilqr_param_t {
-    size_t max_iter   = 15;
-    double reg_init   = 1e-3;
-    double reg_factor = 10.0;
-    double reg_min    = 1e-7;
-    double reg_max    = 1e6;
-    double cost_tol   = 1e-4;
-    double fd_eps     = 1e-6;
+    size_t max_iter      = 15;
+    double reg_init      = 1e-3;
+    double reg_factor    = 10.0;
+    double reg_min       = 1e-7;
+    double reg_max       = 1e6;
+    double cost_tol      = 1e-4;
+    double fd_eps        = 1e-6;
+    double u_diff_weight = 20.0; // 入力変化率コスト ||u_k - v_k||^2 の重み
+    double yaw_stop_tol  = 0.05; // 最終姿勢収束許容誤差 [rad]
   };
 
   template <const size_t DIM_U, const size_t DIM_X>

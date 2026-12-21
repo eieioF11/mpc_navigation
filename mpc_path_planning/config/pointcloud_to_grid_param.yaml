@@ -4,7 +4,8 @@ pointcloud_to_grid_node:
       topic_name:
         map: "/mpc_nav/map"
         storage_map: "/mpc_nav/storage_map"
-        cloud: "/pointcloud" #  "/glim_ros/points"
+        cloud: "/scan_matcher/out_points" #  "/glim_ros/points"
+        # cloud: "/pointcloud" #  "/glim_ros/points"
       tf_frame:
         map_frame: "map"
         robot_frame: "base_link"

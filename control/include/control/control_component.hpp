@@ -139,7 +139,7 @@ namespace mpc_navigation {
           logger_->debug("u_t: {}", eigen_to_string(u_t.transpose()));
           logger_->debug("diff_x: {}", eigen_to_string((x_tar - x_t).tail(3).head(2).transpose()));
           double target_dist       = (x_tar - x_t).tail(3).head(2).norm();
-          double target_diff_angle = std::abs(x_tar.tail(1).norm() - x_t.tail(1).norm());
+          double target_diff_angle = std::abs(common_utils::normalize_angle(x_tar(5) - x_t(5)));
           double vel               = std::hypot(x_t(0), x_t(1));
           double angular           = std::abs(x_t(2));
           log_.set("target_dist", target_dist);
