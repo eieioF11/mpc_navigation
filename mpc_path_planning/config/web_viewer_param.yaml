@@ -1,0 +1,68 @@
+/**:
+  ros__parameters:
+    web_viewer:
+      # 待ち受けアドレス ("0.0.0.0" で同一ネットワークの他端末からアクセス可能)
+      host: "0.0.0.0"
+      # HTTP / WebSocket ポート番号 (simple_slam の 8080 と競合しないよう 8081 をデフォルトに設定)
+      port: 8081
+      # Web UI ファイル配置ディレクトリ (空文字の場合は mpc_path_planning/share/web を自動検出)
+      web_root: ""
+
+      # Navigation 用 launch ファイルを読み取るディレクトリ
+      # 空文字の場合は mpc_path_planning の launch ディレクトリを自動検出します
+      launch_dir: ""
+
+      # パラメータ YAML ファイルを読み書きするディレクトリ
+      # 空文字の場合は mpc_navigation の config ディレクトリを自動検出します
+      config_dir: ""
+
+      # rosbag のデフォルト保存ディレクトリ
+      default_rosbag_dir: "~/rosbag"
+
+      # PC シャットダウン用コマンド (空文字の場合は systemctl poweroff / sudo -n shutdown -h now を順に試行)
+      shutdown_command: ""
+
+      # TF フレーム名
+      map_frame_id: "map"
+      odom_frame_id: "odom"
+      base_frame_id: "base_link"
+
+      # 購読・配信トピック名
+      topic_name:
+        pointcloud: "/scan_matcher/out_points"
+        grid_map: "/mpc_nav/cost_map"
+        global_path: "/global_path_planning/path"
+        opti_path: "/mpc/opti_path"
+        sample_path: "/mpc/sample_path"
+        goal: "/goal_pose"
+        sub_goal: "/mpc_nav/sub_goal"
+        odom: "/odom"
+        nav_status: "/mpc_nav/nav_status"
+        solve_time: "/mpc_nav/solve_time"
+        control_command: "/mpc_nav/control_command"
+
+      # 3D TerrainMap25D 表示設定 (PointCloud2 から 2.5D 標高・走行コストマップを生成して 3D メッシュ表示)
+      terrain:
+        enable: true
+        resolution: 0.15
+        width: 20.0
+        height: 20.0
+        robot_height: 0.8
+        ground_clearance: 0.12
+        max_step_height: 0.15
+        max_slope_deg: 25.0
+        inflation_radius: 0.35
+        slope_cost_weight: 0.4
+        unknown_cost: 0.0
+        z_window_below: 2.0
+        z_window_above: 2.5
+
+      # ネットワーク転送用の最大数 (上限を超える場合は均等間引き)
+      max_cloud_points: 100000
+      max_sample_paths: 250
+
+      # 送信レート [Hz]
+      pose_publish_rate: 20.0
+      cloud_rate: 5.0
+      terrain_rate: 2.0
+      sample_path_rate: 10.0

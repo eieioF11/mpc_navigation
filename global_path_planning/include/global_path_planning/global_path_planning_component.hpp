@@ -130,8 +130,10 @@ namespace mpc_navigation {
           });
 
       if (USE_3D_MAP) {
-        cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-            CLOUD_TOPIC, rclcpp::QoS(5).best_effort(), [&](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+        const bool is_latched_map = (CLOUD_TOPIC.find("global_map") != std::string::npos);
+        const auto cloud_qos      = is_latched_map ? rclcpp::QoS(1).transient_local().reliable() : rclcpp::QoS(5).best_effort();
+        cloud_sub_                = create_subscription<sensor_msgs::msg::PointCloud2>(
+            CLOUD_TOPIC, cloud_qos, [&](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
               const std::string src_frame = msg->header.frame_id.empty() ? MAP_FRAME : msg->header.frame_id;
               geometry_msgs::msg::TransformStamped tf_cloud;
               const geometry_msgs::msg::TransformStamped* tf_ptr = nullptr;

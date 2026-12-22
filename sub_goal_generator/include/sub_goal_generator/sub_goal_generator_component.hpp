@@ -144,10 +144,12 @@ namespace mpc_navigation {
             if (grid_map_) {
               logger_->debug("use grid map");
               const Eigen::Vector2d gpos = grid_map_.value().get_grid_pos(x_tar.x(), x_tar.y());
-              if (!grid_map_.value().is_contain(gpos) || !grid_map_.value().is_wall(gpos))
+              const bool in_b = (0 <= gpos.x() && gpos.x() < static_cast<double>(grid_map_.value().col()) &&
+                                 0 <= gpos.y() && gpos.y() < static_cast<double>(grid_map_.value().row()));
+              if (!in_b || (!grid_map_.value().is_wall(gpos) && grid_map_.value().at(gpos) < 85))
                 break;
               else
-                logger_->warn("Target point is wall!");
+                logger_->warn("Target point is wall/obstacle!");
             } else {
               break;
             }

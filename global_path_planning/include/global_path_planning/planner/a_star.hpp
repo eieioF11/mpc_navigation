@@ -13,7 +13,7 @@ namespace planner {
       }
       Eigen::Vector2d start_v = map_->get_grid_pos(start);
       Eigen::Vector2d end_v   = map_->get_grid_pos(end);
-      if (!map_->is_contain(start_v) || !map_->is_contain(end_v)) {
+      if (!in_map_bounds(start_v, *map_) || !in_map_bounds(end_v, *map_)) {
         path.push_back(start);
         return path;
       }

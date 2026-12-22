@@ -47,15 +47,46 @@ namespace planner {
       }
 
       int sx = 0, sy = 0, ex = 0, ey = 0;
-      if (!map_->world_to_grid(start.x(), start.y(), sx, sy) || !map_->world_to_grid(goal.x(), goal.y(), ex, ey)) {
-        logger_->warn("start or goal is outside terrain map bounds");
+      if (!map_->world_to_grid(start.x(), start.y(), sx, sy)) {
+        logger_->warn("start is outside terrain map bounds");
         path.push_back(start);
         return path;
       }
 
-      // ゴールがインフレーション済み障害物内にある場合、近傍の通行可能セルを探索
+      bool goal_clamped = false;
+      if (!map_->world_to_grid(goal.x(), goal.y(), ex, ey)) {
+        // ゴールが現在の 2.5D 点群マップ範囲外の場合、スタート→ゴール方向のマップ境界セルを中間目標にする
+        const double res   = map_->resolution();
+        const double min_x = map_->origin_x() + res;
+        const double max_x = map_->origin_x() + static_cast<double>(map_->width() - 1) * res - 1e-3;
+        const double min_y = map_->origin_y() + res;
+        const double max_y = map_->origin_y() + static_cast<double>(map_->height() - 1) * res - 1e-3;
+        const double dx    = goal.x() - start.x();
+        const double dy    = goal.y() - start.y();
+        double t_hit       = 1.0;
+        if (dx > 1e-6) t_hit = std::min(t_hit, (max_x - start.x()) / dx);
+        else if (dx < -1e-6) t_hit = std::min(t_hit, (min_x - start.x()) / dx);
+        if (dy > 1e-6) t_hit = std::min(t_hit, (max_y - start.y()) / dy);
+        else if (dy < -1e-6) t_hit = std::min(t_hit, (min_y - start.y()) / dy);
+        t_hit = std::clamp(t_hit, 0.0, 1.0);
+        const double gx_w = std::clamp(start.x() + dx * t_hit, min_x, max_x);
+        const double gy_w = std::clamp(start.y() + dy * t_hit, min_y, max_y);
+        if (!map_->world_to_grid(gx_w, gy_w, ex, ey)) {
+          ex = std::clamp(ex, 0, map_->width() - 1);
+          ey = std::clamp(ey, 0, map_->height() - 1);
+        }
+        goal_clamped = true;
+      }
+
+      // スタート・ゴールがインフレーション済み障害物内にある場合、近傍の通行可能セルを探索
+      if (map_->is_obstacle(sx, sy)) {
+        if (!find_nearest_free_cell(sx, sy, 6, sx, sy)) {
+          logger_->warn("start cell is blocked in terrain map");
+          return path;
+        }
+      }
       if (map_->is_obstacle(ex, ey)) {
-        if (!find_nearest_free_cell(ex, ey, 5, ex, ey)) {
+        if (!find_nearest_free_cell(ex, ey, 6, ex, ey)) {
           logger_->warn("goal cell is blocked in terrain map");
           return path;
         }
@@ -144,6 +175,9 @@ namespace planner {
               last_z = z;
             }
             path.emplace_back(p.x(), p.y(), z);
+          }
+          if (goal_clamped) {
+            path.emplace_back(goal.x(), goal.y(), std::abs(goal.z()) > 1e-3 ? goal.z() : last_z);
           }
           return path;
         }

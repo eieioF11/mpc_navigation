@@ -32,3 +32,22 @@ ros2 param set /mpc_path_planning_node mpc_path_planning.planner_type ilqr
 ```bash
 ros2 launch mpc_path_planning rviz.launch.py
 ```
+
+### Web Viewer (`simple_slam` 互換スタイル)
+Web Viewer のみを単体起動（ブラウザから `Nav Launch` で起動・停止も可能）：
+```bash
+ros2 launch mpc_path_planning web_viewer.launch.py web_port:=8081
+```
+ナビゲーション一式と Web Viewer を同時起動：
+```bash
+# 3D (2.5D 地形) モード + Web Viewer
+ros2 launch mpc_path_planning mpc_web.launch.py use_3d:=true planner_type:=mppi pointcloud_topic:=/scan_matcher/out_points web_port:=8081
+
+# 2D モード + Web Viewer
+ros2 launch mpc_path_planning mpc_web.launch.py use_3d:=false web_port:=8081
+```
+起動後、ブラウザで `http://<ホストIP>:8081` にアクセスします。
+- **Set Goal (`G` キー)**: 3D マップ（TerrainMap25D の標高に自動スナップ）または 2D Grid 上でクリック＆ドラッグしてゴール位置・姿勢 (`/goal_pose`) を設定
+- **iLQR / MPPI 切替**: 上部バーから実行中にプランナーを切り替え可能（MPPI 時は `/mpc/sample_path` のサンプル軌道を表示）
+- **3D TerrainMap25D**: `PointCloud2` から 2.5D 標高＋走行コストメッシュを生成・カラー切替（`Cost + Elevation` / `Elevation` / `Traversability Cost`）
+- **管理機能**: Launch 起動/停止、Rosbag 録画/削除、System Monitor (JSK PieChart)、`/rosout` ログ、YAML パラメータ編集、PC シャットダウン

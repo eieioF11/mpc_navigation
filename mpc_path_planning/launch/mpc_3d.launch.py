@@ -41,6 +41,7 @@ def launch_setup(context, *args, **kwargs):
         Node(
             package='mpc_path_planning',
             executable='mpc_path_planning',
+            name='mpc_path_planning_node',
             namespace='',
             output="screen",
             parameters=[
@@ -52,6 +53,7 @@ def launch_setup(context, *args, **kwargs):
         Node(
             package='control',
             executable='control',
+            name='control_node',
             namespace='',
             parameters=[
                 os.path.join(get_package_share_directory('control'), "config", "control_param.yaml"),
@@ -62,6 +64,7 @@ def launch_setup(context, *args, **kwargs):
         Node(
             package='global_path_planning',
             executable='global_path_planning',
+            name='global_path_planning_node',
             namespace='',
             output="screen",
             parameters=[
@@ -73,6 +76,7 @@ def launch_setup(context, *args, **kwargs):
         Node(
             package='sub_goal_generator',
             executable='sub_goal_generator',
+            name='sub_goal_generator_node',
             namespace='',
             parameters=[
                 os.path.join(get_package_share_directory('sub_goal_generator'), "config", "sub_goal_generator_param.yaml"),

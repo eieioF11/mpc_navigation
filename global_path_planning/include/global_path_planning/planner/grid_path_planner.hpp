@@ -64,14 +64,18 @@ namespace planner {
       return ((min < x && x < max) ? true : false);
     }
 
-    inline bool is_valid_(const Eigen::Vector2d& pos, size_t row, size_t col) {
-      if (in_range_open<int>(pos.x(), -1, row) && in_range_open<int>(pos.y(), -1, col)) return true;
+    inline bool is_valid_(const Eigen::Vector2d& pos, size_t col, size_t row) {
+      if (in_range_open<int>(pos.x(), -1, col) && in_range_open<int>(pos.y(), -1, row)) return true;
       return false;
     }
 
+    inline bool in_map_bounds(const Eigen::Vector2d& pos, const ext::GridMap& map) {
+      return is_valid_(pos, map.col(), map.row());
+    }
+
     inline bool is_correct_step(const Eigen::Vector2d& pos, const ext::GridMap& map) {
-      if (is_valid_(pos, map.row(), map.col())) {
-        if (!map.is_wall(pos)) return true;
+      if (in_map_bounds(pos, map)) {
+        if (!map.is_wall(pos) && map.at(pos) < 95) return true;
       }
       return false;
     }
