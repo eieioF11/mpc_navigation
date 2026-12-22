@@ -11,8 +11,10 @@ def launch_setup(context, *args, **kwargs):
     idx = pkg_dir.find("/install/mpc_path_planning/share/mpc_path_planning")
     ws_dir = pkg_dir[:idx] if idx != -1 else pkg_dir
 
+    use_sim_time = LaunchConfiguration('use_sim_time').perform(context).lower() in ('true', '1', 'yes')
     planner_type = LaunchConfiguration('planner_type').perform(context)
     pointcloud_topic = LaunchConfiguration('pointcloud_topic').perform(context)
+    map_pointcloud_topic = LaunchConfiguration('map_pointcloud_topic').perform(context)
     global_cloud_topic = LaunchConfiguration('global_pointcloud_topic').perform(context)
     if not global_cloud_topic:
         global_cloud_topic = pointcloud_topic
@@ -20,6 +22,7 @@ def launch_setup(context, *args, **kwargs):
     mpc_override = {
         "mpc_path_planning.use_3d_map": True,
         "mpc_path_planning.topic_name.pointcloud": pointcloud_topic,
+        "mpc_path_planning.topic_name.map_pointcloud": map_pointcloud_topic,
     }
     if planner_type:
         mpc_override["mpc_path_planning.planner_type"] = planner_type
@@ -27,10 +30,11 @@ def launch_setup(context, *args, **kwargs):
     global_override = {
         "global_path_planning.use_3d_map": True,
         "global_path_planning.topic_name.pointcloud": global_cloud_topic,
+        "global_path_planning.topic_name.map_pointcloud": map_pointcloud_topic,
     }
 
     return [
-        SetParameter(name='use_sim_time', value=False),
+        SetParameter(name='use_sim_time', value=use_sim_time),
         Node(
             package='data_logger',
             executable='data_logger',
@@ -90,6 +94,11 @@ def launch_setup(context, *args, **kwargs):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
+            'use_sim_time',
+            default_value='false',
+            description='Use Gazebo /clock simulation time.',
+        ),
+        DeclareLaunchArgument(
             'planner_type',
             default_value='',
             description='Planner type override (e.g. mppi, ilqr). Empty uses YAML setting.',
@@ -97,7 +106,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'pointcloud_topic',
             default_value='/scan_matcher/out_points',
-            description='Input PointCloud2 topic for local 2.5D terrain mapping.',
+            description='Input live PointCloud2 topic for 2.5D terrain mapping.',
+        ),
+        DeclareLaunchArgument(
+            'map_pointcloud_topic',
+            default_value='/map_builder/global_map',
+            description='Optional static/SLAM map PointCloud2 topic fused with live scan (empty disables).',
         ),
         DeclareLaunchArgument(
             'global_pointcloud_topic',

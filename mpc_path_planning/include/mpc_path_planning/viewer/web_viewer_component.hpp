@@ -88,8 +88,9 @@ namespace mpc_navigation {
       base_frame_id_ = param<std::string>("web_viewer.base_frame_id", "base_link");
 
       // トピック設定
-      std::string pointcloud_topic  = param<std::string>("web_viewer.topic_name.pointcloud", "/scan_matcher/out_points");
-      std::string grid_map_topic    = param<std::string>("web_viewer.topic_name.grid_map", "/mpc_nav/cost_map");
+      std::string pointcloud_topic     = param<std::string>("web_viewer.topic_name.pointcloud", "/scan_matcher/out_points");
+      std::string map_pointcloud_topic = param<std::string>("web_viewer.topic_name.map_pointcloud", "/map_builder/global_map");
+      std::string grid_map_topic       = param<std::string>("web_viewer.topic_name.grid_map", "/mpc_nav/cost_map");
       std::string global_path_topic = param<std::string>("web_viewer.topic_name.global_path", "/global_path_planning/path");
       std::string opti_path_topic   = param<std::string>("web_viewer.topic_name.opti_path", "/mpc/opti_path");
       std::string sample_path_topic = param<std::string>("web_viewer.topic_name.sample_path", "/mpc/sample_path");
@@ -110,10 +111,17 @@ namespace mpc_navigation {
       terrain_config_.max_step_height   = param<double>("web_viewer.terrain.max_step_height", 0.15);
       terrain_config_.max_slope_deg     = param<double>("web_viewer.terrain.max_slope_deg", 25.0);
       terrain_config_.inflation_radius  = param<double>("web_viewer.terrain.inflation_radius", 0.35);
-      terrain_config_.slope_cost_weight = param<double>("web_viewer.terrain.slope_cost_weight", 0.4);
+      terrain_config_.slope_cost_weight = param<double>("web_viewer.terrain.slope_cost_weight", 0.15);
       terrain_config_.unknown_cost      = param<double>("web_viewer.terrain.unknown_cost", 0.0);
       terrain_config_.z_window_below    = param<double>("web_viewer.terrain.z_window_below", 2.0);
       terrain_config_.z_window_above    = param<double>("web_viewer.terrain.z_window_above", 2.5);
+
+      // ロボットフットプリント設定 (base_link 基準の矩形 [m])
+      terrain_config_.enable_footprint_filter = param<bool>("web_viewer.robot_footprint.enable", true);
+      terrain_config_.footprint_front         = param<double>("web_viewer.robot_footprint.front", 0.45);
+      terrain_config_.footprint_rear          = param<double>("web_viewer.robot_footprint.rear", 0.45);
+      terrain_config_.footprint_left          = param<double>("web_viewer.robot_footprint.left", 0.38);
+      terrain_config_.footprint_right         = param<double>("web_viewer.robot_footprint.right", 0.38);
 
       max_cloud_points_ = static_cast<size_t>(param<int>("web_viewer.max_cloud_points", 100000));
       max_sample_paths_ = static_cast<size_t>(param<int>("web_viewer.max_sample_paths", 250));
@@ -161,6 +169,12 @@ namespace mpc_navigation {
       // Subscribers
       cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
           pointcloud_topic, rclcpp::QoS(5).best_effort(), std::bind(&WebViewer::pointCloudCallback, this, std::placeholders::_1));
+
+      if (!map_pointcloud_topic.empty() && map_pointcloud_topic != pointcloud_topic) {
+        map_cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+            map_pointcloud_topic, rclcpp::QoS(1).transient_local().reliable(),
+            std::bind(&WebViewer::mapPointCloudCallback, this, std::placeholders::_1));
+      }
 
       grid_map_sub_ = this->create_subscription<nav_msgs::msg::OccupancyGrid>(
           grid_map_topic, rclcpp::QoS(1).transient_local(), std::bind(&WebViewer::gridMapCallback, this, std::placeholders::_1));
@@ -292,6 +306,9 @@ namespace mpc_navigation {
     mpc_terrain::TerrainMapConfig terrain_config_;
     std::shared_ptr<mpc_terrain::TerrainMap25D> latest_terrain_;
     std::mutex terrain_mtx_;
+    std::mutex cloud_mtx_;
+    std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_map_points_;
+    std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_scan_points_;
 
     size_t max_cloud_points_ = 100000;
     size_t max_sample_paths_ = 250;
@@ -319,6 +336,7 @@ namespace mpc_navigation {
     std::string nav_status_  = "standby";
     std::string active_planner_ = "ilqr";
     Eigen::Vector3d last_robot_pos_ = Eigen::Vector3d::Zero();
+    double last_robot_yaw_          = 0.0;
     bool horizon_enabled_   = false;
     bool horizon_holonomic_ = false;
     double horizon_dt_      = 0.1;
@@ -336,6 +354,7 @@ namespace mpc_navigation {
     rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedPtr set_param_cli_;
 
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
+    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr map_cloud_sub_;
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr grid_map_sub_;
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr global_path_sub_;
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr opti_path_sub_;
@@ -688,6 +707,11 @@ namespace mpc_navigation {
                                 {
                                   std::lock_guard<std::mutex> lock(terrain_mtx_);
                                   latest_terrain_.reset();
+                                }
+                                {
+                                  std::lock_guard<std::mutex> lock(cloud_mtx_);
+                                  cached_map_points_.reset();
+                                  cached_scan_points_.reset();
                                 }
                                 if (tf_buffer_) tf_buffer_->clear();
                                 server_->clearVisualState();
@@ -1055,66 +1079,93 @@ namespace mpc_navigation {
       }
     }
 
-    void pointCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
-      auto now           = std::chrono::steady_clock::now();
-      bool send_cloud    = (cloud_min_period_ <= 0.0 || last_cloud_time_.time_since_epoch().count() == 0 ||
-                         std::chrono::duration<double>(now - last_cloud_time_).count() >= cloud_min_period_);
-      bool build_terrain = enable_terrain_map_ && (terrain_min_period_ <= 0.0 || last_terrain_time_.time_since_epoch().count() == 0 ||
-                                                   std::chrono::duration<double>(now - last_terrain_time_).count() >= terrain_min_period_);
-      if (!send_cloud && !build_terrain) return;
-
-      const std::string src_frame = msg->header.frame_id.empty() ? map_frame_id_ : msg->header.frame_id;
+    std::shared_ptr<std::vector<Eigen::Vector3f>> extractCloudToMap(const sensor_msgs::msg::PointCloud2& msg) {
+      const std::string src_frame = msg.header.frame_id.empty() ? map_frame_id_ : msg.header.frame_id;
       geometry_msgs::msg::TransformStamped tf_cloud;
       const geometry_msgs::msg::TransformStamped* tf_ptr = nullptr;
-      Eigen::Matrix4f T_mat                              = Eigen::Matrix4f::Identity();
       if (src_frame != map_frame_id_) {
         try {
           tf_cloud = tf_buffer_->lookupTransform(map_frame_id_, src_frame, tf2::TimePointZero);
           tf_ptr   = &tf_cloud;
-          T_mat    = tf2::transformToEigen(tf_cloud.transform).matrix().cast<float>();
         } catch (const tf2::TransformException&) {
-          return;
+          return nullptr;
         }
+      }
+      return std::make_shared<std::vector<Eigen::Vector3f>>(mpc_terrain::TerrainMap25D::extract_points_from_pointcloud2(msg, tf_ptr));
+    }
+
+    void publishFusedCloudAndTerrain(bool force_send) {
+      auto now           = std::chrono::steady_clock::now();
+      bool send_cloud    = force_send || (cloud_min_period_ <= 0.0 || last_cloud_time_.time_since_epoch().count() == 0 ||
+                                       std::chrono::duration<double>(now - last_cloud_time_).count() >= cloud_min_period_);
+      bool build_terrain = enable_terrain_map_ && (force_send || terrain_min_period_ <= 0.0 || last_terrain_time_.time_since_epoch().count() == 0 ||
+                                                   std::chrono::duration<double>(now - last_terrain_time_).count() >= terrain_min_period_);
+      if (!send_cloud && !build_terrain) return;
+
+      std::shared_ptr<const std::vector<Eigen::Vector3f>> map_pts;
+      std::shared_ptr<const std::vector<Eigen::Vector3f>> scan_pts;
+      {
+        std::lock_guard<std::mutex> lock(cloud_mtx_);
+        map_pts  = cached_map_points_;
+        scan_pts = cached_scan_points_;
+      }
+      const size_t n_map  = map_pts ? map_pts->size() : 0;
+      const size_t n_scan = scan_pts ? scan_pts->size() : 0;
+      const size_t total  = n_map + n_scan;
+      if (total == 0) return;
+
+      Eigen::Vector3d center;
+      double center_yaw = 0.0;
+      {
+        std::lock_guard<std::mutex> lock(nav_mtx_);
+        center     = last_robot_pos_;
+        center_yaw = last_robot_yaw_;
       }
 
       if (send_cloud) {
-        last_cloud_time_   = now;
-        const size_t total = static_cast<size_t>(msg->width) * static_cast<size_t>(msg->height);
-        if (total > 0) {
-          const size_t stride = (max_cloud_points_ > 0 && total > max_cloud_points_) ? ((total + max_cloud_points_ - 1) / max_cloud_points_) : 1;
-          std::vector<float> xyz;
-          xyz.reserve(((total + stride - 1) / stride) * 3);
-          sensor_msgs::PointCloud2ConstIterator<float> ix(*msg, "x"), iy(*msg, "y"), iz(*msg, "z");
-          size_t idx = 0;
-          for (; ix != ix.end(); ++ix, ++iy, ++iz, ++idx) {
-            if (stride > 1 && (idx % stride) != 0) continue;
-            float x = *ix, y = *iy, z = *iz;
-            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
-            if (tf_ptr) {
-              xyz.push_back(T_mat(0, 0) * x + T_mat(0, 1) * y + T_mat(0, 2) * z + T_mat(0, 3));
-              xyz.push_back(T_mat(1, 0) * x + T_mat(1, 1) * y + T_mat(1, 2) * z + T_mat(1, 3));
-              xyz.push_back(T_mat(2, 0) * x + T_mat(2, 1) * y + T_mat(2, 2) * z + T_mat(2, 3));
-            } else {
-              xyz.push_back(x);
-              xyz.push_back(y);
-              xyz.push_back(z);
+        last_cloud_time_    = now;
+        const size_t stride = (max_cloud_points_ > 0 && total > max_cloud_points_) ? ((total + max_cloud_points_ - 1) / max_cloud_points_) : 1;
+        const bool filter_fp = terrain_config_.enable_footprint_filter;
+        const double cos_yaw = std::cos(center_yaw);
+        const double sin_yaw = std::sin(center_yaw);
+        std::vector<float> xyz;
+        xyz.reserve(((total + stride - 1) / stride) * 3);
+        size_t idx = 0;
+        if (map_pts) {
+          for (const auto& p : *map_pts) {
+            if (stride == 1 || (idx % stride) == 0) {
+              xyz.push_back(p.x());
+              xyz.push_back(p.y());
+              xyz.push_back(p.z());
             }
+            ++idx;
           }
-          uint32_t pt_count = static_cast<uint32_t>(xyz.size() / 3);
-          cloud_pt_count_   = pt_count;
-          server_->updateBinaryLayer(WebBinaryType::POINT_CLOUD, packPointCloudFrame(WebBinaryType::POINT_CLOUD, xyz.data(), pt_count));
         }
+        if (scan_pts) {
+          for (const auto& p : *scan_pts) {
+            if (filter_fp && mpc_terrain::TerrainMap25D::is_inside_footprint(
+                                 p.x(), p.y(), center.x(), center.y(), cos_yaw, sin_yaw, terrain_config_.footprint_front,
+                                 terrain_config_.footprint_rear, terrain_config_.footprint_left, terrain_config_.footprint_right)) {
+              ++idx;
+              continue;
+            }
+            if (stride == 1 || (idx % stride) == 0) {
+              xyz.push_back(p.x());
+              xyz.push_back(p.y());
+              xyz.push_back(p.z());
+            }
+            ++idx;
+          }
+        }
+        uint32_t pt_count = static_cast<uint32_t>(xyz.size() / 3);
+        cloud_pt_count_   = pt_count;
+        server_->updateBinaryLayer(WebBinaryType::POINT_CLOUD, packPointCloudFrame(WebBinaryType::POINT_CLOUD, xyz.data(), pt_count));
       }
 
       if (build_terrain) {
         last_terrain_time_ = now;
-        Eigen::Vector3d center;
-        {
-          std::lock_guard<std::mutex> lock(nav_mtx_);
-          center = last_robot_pos_;
-        }
         auto tmap = std::make_shared<mpc_terrain::TerrainMap25D>(terrain_config_);
-        tmap->build_from_pointcloud2(*msg, center.x(), center.y(), center.z(), tf_ptr);
+        tmap->build_from_point_sets(map_pts.get(), scan_pts.get(), center.x(), center.y(), center.z(), center_yaw);
         {
           std::lock_guard<std::mutex> lock(terrain_mtx_);
           latest_terrain_ = tmap;
@@ -1133,6 +1184,34 @@ namespace mpc_navigation {
           server_->updateBinaryLayer(WebBinaryType::TERRAIN_MAP, std::move(frame));
         }
       }
+    }
+
+    void mapPointCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
+      auto pts = extractCloudToMap(*msg);
+      if (!pts) return;
+      {
+        std::lock_guard<std::mutex> lock(cloud_mtx_);
+        cached_map_points_ = std::move(pts);
+      }
+      RCLCPP_INFO(this->get_logger(), "WebViewer received map pointcloud (%zu pts).", cached_map_points_->size());
+      publishFusedCloudAndTerrain(true);
+    }
+
+    void pointCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
+      auto now           = std::chrono::steady_clock::now();
+      bool send_cloud    = (cloud_min_period_ <= 0.0 || last_cloud_time_.time_since_epoch().count() == 0 ||
+                         std::chrono::duration<double>(now - last_cloud_time_).count() >= cloud_min_period_);
+      bool build_terrain = enable_terrain_map_ && (terrain_min_period_ <= 0.0 || last_terrain_time_.time_since_epoch().count() == 0 ||
+                                                   std::chrono::duration<double>(now - last_terrain_time_).count() >= terrain_min_period_);
+      if (!send_cloud && !build_terrain) return;
+
+      auto pts = extractCloudToMap(*msg);
+      if (!pts) return;
+      {
+        std::lock_guard<std::mutex> lock(cloud_mtx_);
+        cached_scan_points_ = std::move(pts);
+      }
+      publishFusedCloudAndTerrain(false);
     }
 
     void gridMapCallback(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg) {
@@ -1267,6 +1346,7 @@ namespace mpc_navigation {
         {
           std::lock_guard<std::mutex> lock(nav_mtx_);
           last_robot_pos_ = Eigen::Vector3d(t.transform.translation.x, t.transform.translation.y, t.transform.translation.z);
+          last_robot_yaw_ = tf2::getYaw(t.transform.rotation);
         }
       } catch (const tf2::TransformException& ex) {
         if (++tf_warn_cnt_ % 200 == 1) {
@@ -1327,7 +1407,10 @@ namespace mpc_navigation {
       } else {
         ss << ",\"sub_goal\":null";
       }
-      ss << "},\"horizon\":{\"enabled\":" << (h_enabled ? "true" : "false") << ",\"holonomic\":" << (h_holonomic ? "true" : "false")
+      ss << "},\"footprint\":{\"enable\":" << (terrain_config_.enable_footprint_filter ? "true" : "false")
+         << ",\"front\":" << terrain_config_.footprint_front << ",\"rear\":" << terrain_config_.footprint_rear
+         << ",\"left\":" << terrain_config_.footprint_left << ",\"right\":" << terrain_config_.footprint_right
+         << "},\"horizon\":{\"enabled\":" << (h_enabled ? "true" : "false") << ",\"holonomic\":" << (h_holonomic ? "true" : "false")
          << ",\"dt\":" << h_dt << ",\"vx\":";
       ss << std::setprecision(3);
       appendFloatArray(ss, h_vx);

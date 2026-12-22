@@ -32,6 +32,12 @@ namespace mpc_terrain {
     double z_window_below    = 2.0;   // [m] 基準高さより下の取り込み範囲（<= 0 で無制限）
     double z_window_above    = 2.5;   // [m] 基準高さより上の取り込み範囲（<= 0 で無制限）
     size_t max_grid_dim      = 800;   // 自動サイズ時の最大セル数（メモリ暴走防止）
+    // ロボット自己点群除外用の矩形フットプリント (base_link 基準 [m])
+    bool enable_footprint_filter = true;
+    double footprint_front       = 0.40; // +x (前方)
+    double footprint_rear        = 0.40; // -x (後方)
+    double footprint_left        = 0.35; // +y (左方)
+    double footprint_right       = 0.35; // -y (右方)
   };
 
   /**
@@ -181,16 +187,16 @@ namespace mpc_terrain {
     }
 
     /**
-     * @brief PointCloud2 から直接 2.5D 地形・障害物マップを構築（任意で TF 変換を適用）
+     * @brief PointCloud2 をワールド座標系 (MAP_FRAME) の点群ベクトルへ抽出（任意で TF 変換を適用）
      */
-    void build_from_pointcloud2(const sensor_msgs::msg::PointCloud2& msg, double center_x, double center_y, double center_z,
-                                const geometry_msgs::msg::TransformStamped* tf_to_map = nullptr) {
+    static std::vector<Eigen::Vector3f> extract_points_from_pointcloud2(const sensor_msgs::msg::PointCloud2& msg,
+                                                                        const geometry_msgs::msg::TransformStamped* tf_to_map = nullptr) {
       std::vector<Eigen::Vector3f> pts;
       const size_t n_total = static_cast<size_t>(msg.width) * static_cast<size_t>(msg.height);
-      if (n_total == 0) return;
+      if (n_total == 0) return pts;
       pts.reserve(n_total);
 
-      bool use_tf = (tf_to_map != nullptr);
+      const bool use_tf = (tf_to_map != nullptr);
       Eigen::Matrix3f R = Eigen::Matrix3f::Identity();
       Eigen::Vector3f t = Eigen::Vector3f::Zero();
       if (use_tf) {
@@ -215,14 +221,45 @@ namespace mpc_terrain {
         }
         pts.push_back(p);
       }
-
-      build_from_points(pts, center_x, center_y, center_z);
+      return pts;
     }
 
     /**
-     * @brief ワールド座標系 (MAP_FRAME) の点群から 2.5D マップを構築
+     * @brief PointCloud2 から直接 2.5D 地形・障害物マップを構築（任意で TF 変換を適用）
      */
-    void build_from_points(const std::vector<Eigen::Vector3f>& points, double center_x, double center_y, double center_z) {
+    void build_from_pointcloud2(const sensor_msgs::msg::PointCloud2& msg, double center_x, double center_y, double center_z,
+                                const geometry_msgs::msg::TransformStamped* tf_to_map = nullptr, double center_yaw = 0.0) {
+      std::vector<Eigen::Vector3f> pts = extract_points_from_pointcloud2(msg, tf_to_map);
+      if (pts.empty()) return;
+      build_from_points(pts, center_x, center_y, center_z, center_yaw);
+    }
+
+    /**
+     * @brief ワールド座標系 (MAP_FRAME) の単一点群から 2.5D マップを構築
+     */
+    void build_from_points(const std::vector<Eigen::Vector3f>& points, double center_x, double center_y, double center_z,
+                           double center_yaw = 0.0) {
+      build_from_point_sets(nullptr, &points, center_x, center_y, center_z, center_yaw);
+    }
+
+    /**
+     * @brief 点がロボット矩形フットプリント (base_link 基準) 内に含まれるか判定
+     */
+    static inline bool is_inside_footprint(double px, double py, double cx, double cy, double cos_yaw, double sin_yaw,
+                                           double front, double rear, double left, double right) {
+      const double dx = px - cx;
+      const double dy = py - cy;
+      const double lx = cos_yaw * dx + sin_yaw * dy;
+      const double ly = -sin_yaw * dx + cos_yaw * dy;
+      return (lx >= -rear && lx <= front && ly >= -right && ly <= left);
+    }
+
+    /**
+     * @brief マップ点群と現在スキャン点群をゼロコピーで統合し、2.5D 地形・障害物マップを構築
+     *        scan_points のうちロボットの矩形フットプリント内の点群は自己干渉として除外する。
+     */
+    void build_from_point_sets(const std::vector<Eigen::Vector3f>* map_points, const std::vector<Eigen::Vector3f>* scan_points,
+                               double center_x, double center_y, double center_z, double center_yaw = 0.0) {
       resolution_    = std::max(0.02, config_.resolution);
       inv_res_       = 1.0 / resolution_;
       max_slope_rad_ = config_.max_slope_deg * (3.14159265358979323846 / 180.0);
@@ -230,6 +267,14 @@ namespace mpc_terrain {
       const bool filter_z = (config_.z_window_below > 0.0) || (config_.z_window_above > 0.0);
       const float z_lo = (config_.z_window_below > 0.0) ? static_cast<float>(center_z - config_.z_window_below) : -std::numeric_limits<float>::infinity();
       const float z_hi = (config_.z_window_above > 0.0) ? static_cast<float>(center_z + config_.z_window_above) : std::numeric_limits<float>::infinity();
+
+      const bool filter_fp = config_.enable_footprint_filter &&
+                             (config_.footprint_front + config_.footprint_rear > 1e-4) &&
+                             (config_.footprint_left + config_.footprint_right > 1e-4);
+      const double cos_y = std::cos(center_yaw);
+      const double sin_y = std::sin(center_yaw);
+
+      const std::vector<Eigen::Vector3f>* sets[2] = {map_points, scan_points};
 
       if (config_.width > 0.0 && config_.height > 0.0) {
         // 固定ウィンドウサイズ（ローカルマップ／有界マップ向け）
@@ -242,13 +287,16 @@ namespace mpc_terrain {
         double min_x = center_x, max_x = center_x;
         double min_y = center_y, max_y = center_y;
         bool has_pt = false;
-        for (const auto& p : points) {
-          if (filter_z && (p.z() < z_lo || p.z() > z_hi)) continue;
-          min_x  = std::min(min_x, static_cast<double>(p.x()));
-          max_x  = std::max(max_x, static_cast<double>(p.x()));
-          min_y  = std::min(min_y, static_cast<double>(p.y()));
-          max_y  = std::max(max_y, static_cast<double>(p.y()));
-          has_pt = true;
+        for (const auto* set_ptr : sets) {
+          if (!set_ptr) continue;
+          for (const auto& p : *set_ptr) {
+            if (filter_z && (p.z() < z_lo || p.z() > z_hi)) continue;
+            min_x  = std::min(min_x, static_cast<double>(p.x()));
+            max_x  = std::max(max_x, static_cast<double>(p.x()));
+            min_y  = std::min(min_y, static_cast<double>(p.y()));
+            max_y  = std::max(max_y, static_cast<double>(p.y()));
+            has_pt = true;
+          }
         }
         const double pad = std::max(1.0, 2.0 * config_.inflation_radius);
         if (!has_pt) {
@@ -282,13 +330,22 @@ namespace mpc_terrain {
       cost_.assign(n_cells, static_cast<float>(std::clamp(config_.unknown_cost, 0.0, 1.0)));
       obstacle_mask_.assign(n_cells, 0);
 
-      // 1. セルごとの Z バケット収集
+      // 1. セルごとの Z バケット収集（マップ点群＋ライブスキャン点群を統合、ロボット矩形フットプリント内のスキャン点群を除外）
       std::vector<std::vector<float>> buckets(n_cells);
-      for (const auto& p : points) {
-        if (filter_z && (p.z() < z_lo || p.z() > z_hi)) continue;
-        int gx = 0, gy = 0;
-        if (!world_to_grid(static_cast<double>(p.x()), static_cast<double>(p.y()), gx, gy)) continue;
-        buckets[cell_index(gx, gy)].push_back(p.z());
+      for (int s_idx = 0; s_idx < 2; ++s_idx) {
+        const auto* set_ptr = sets[s_idx];
+        if (!set_ptr) continue;
+        const bool apply_fp = filter_fp && (s_idx == 1);
+        for (const auto& p : *set_ptr) {
+          if (filter_z && (p.z() < z_lo || p.z() > z_hi)) continue;
+          if (apply_fp && is_inside_footprint(static_cast<double>(p.x()), static_cast<double>(p.y()), center_x, center_y, cos_y, sin_y,
+                                              config_.footprint_front, config_.footprint_rear, config_.footprint_left, config_.footprint_right)) {
+            continue;
+          }
+          int gx = 0, gy = 0;
+          if (!world_to_grid(static_cast<double>(p.x()), static_cast<double>(p.y()), gx, gy)) continue;
+          buckets[cell_index(gx, gy)].push_back(p.z());
+        }
       }
 
       // 2. 地面高さ推定と 3D 障害物判定（天井は robot_height より上なら無視）

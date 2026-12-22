@@ -107,10 +107,18 @@
       opti: true,
       globalPath: true,
       goals: true,
+      footprint: true,
       cloud: true,
       grid2d: false,
       floor: true,
       axes: true,
+    },
+    footprint: {
+      enable: true,
+      front: 0.45,
+      rear: 0.45,
+      left: 0.38,
+      right: 0.38,
     },
     hasPose: false,
     mapPose: identityMat4(),
@@ -413,15 +421,17 @@
       this.lastInvVP = null;
 
       this.buffers = {
-        cloud:      { vbo: null, count: 0 },
-        globalPath: { vbo: null, count: 0 },
-        optiPath:   { vbo: null, count: 0 },
-        samples:    { vbo: null, count: 0 },
-        terrain:    { vbo: null, count: 0 },
-        markers:    { vbo: null, count: 0 },
-        floor:      { vbo: null, count: 0 },
-        axes:       { vbo: null, count: 0 },
-        quad:       { vbo: null, tex: null, hasData: false },
+        cloud:         { vbo: null, count: 0 },
+        globalPath:    { vbo: null, count: 0 },
+        optiPath:      { vbo: null, count: 0 },
+        samples:       { vbo: null, count: 0 },
+        terrain:       { vbo: null, count: 0 },
+        markers:       { vbo: null, count: 0 },
+        footprint:     { vbo: null, count: 0 },
+        footprintFill: { vbo: null, count: 0 },
+        floor:         { vbo: null, count: 0 },
+        axes:          { vbo: null, count: 0 },
+        quad:          { vbo: null, tex: null, hasData: false },
       };
 
       this._initShaders();
@@ -593,6 +603,8 @@
       this.buffers.axes.count = 6;
 
       this.buffers.markers.vbo = gl.createBuffer();
+      this.buffers.footprint.vbo = gl.createBuffer();
+      this.buffers.footprintFill.vbo = gl.createBuffer();
       this.buffers.quad.vbo = gl.createBuffer();
       this.buffers.quad.tex = gl.createTexture();
     }
@@ -1076,6 +1088,65 @@
       this._drawColored(this.buffers.markers, vp, 1.0, gl.LINES);
     }
 
+    _drawFootprint(vp) {
+      if (!state.hasPose || !state.layers.footprint || !state.footprint) return;
+      const fp = state.footprint;
+      const f = Number(fp.front) || 0;
+      const b = Number(fp.rear) || 0;
+      const l = Number(fp.left) || 0;
+      const r = Number(fp.right) || 0;
+      if (f + b <= 1e-4 || l + r <= 1e-4) return;
+
+      const gl = this.gl;
+      const mvp = mat4Multiply(vp, state.mapPose);
+      const z = 0.05;
+      const active = fp.enable !== false;
+
+      // Semi-transparent footprint polygon fill
+      const fillCol = active ? [0.13, 0.83, 0.93, 0.18] : [0.58, 0.64, 0.72, 0.12];
+      const fillVerts = new Float32Array([
+         f,  l, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
+         f, -r, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
+        -b, -r, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
+         f,  l, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
+        -b, -r, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
+        -b,  l, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
+      ]);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.footprintFill.vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, fillVerts, gl.DYNAMIC_DRAW);
+      this.buffers.footprintFill.count = 6;
+      gl.depthMask(false);
+      this._drawColored(this.buffers.footprintFill, mvp, 1.0, gl.TRIANGLES);
+      gl.depthMask(true);
+
+      // Outline (front edge highlighted in green, sides & rear in cyan; muted when filter disabled)
+      const edgeCol  = active ? [0.15, 0.90, 1.00, 1.0] : [0.64, 0.70, 0.78, 0.85];
+      const frontCol = active ? [0.25, 1.00, 0.55, 1.0] : [0.95, 0.75, 0.30, 0.90];
+      const lines = [];
+      const pushSeg = (x0, y0, x1, y1, col) => {
+        lines.push(x0, y0, z + 0.005, col[0], col[1], col[2], col[3]);
+        lines.push(x1, y1, z + 0.005, col[0], col[1], col[2], col[3]);
+      };
+      // Front edge (+X)
+      pushSeg( f,  l,  f, -r, frontCol);
+      // Right, rear, left edges
+      pushSeg( f, -r, -b, -r, edgeCol);
+      pushSeg(-b, -r, -b,  l, edgeCol);
+      pushSeg(-b,  l,  f,  l, edgeCol);
+      // Subtle forward direction chevron inside front half
+      const midY = 0.5 * (l - r);
+      const halfW = 0.28 * (l + r);
+      const tipX = f * 0.88;
+      const baseX = f * 0.45;
+      pushSeg(baseX, midY + halfW, tipX, midY, frontCol);
+      pushSeg(baseX, midY - halfW, tipX, midY, frontCol);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.footprint.vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.DYNAMIC_DRAW);
+      this.buffers.footprint.count = lines.length / 7;
+      this._drawColored(this.buffers.footprint, mvp, 1.0, gl.LINES);
+    }
+
     render() {
       if (!this.gl || this.canvas.clientWidth === 0 || this.canvas.clientHeight === 0) return;
       this.resize();
@@ -1149,6 +1220,9 @@
 
       // 7. Goal, Sub-Goal & Interactive Preview Markers
       this._drawGoalMarkers(vp);
+
+      // 7.5 Robot Footprint Rectangle (base_link frame)
+      this._drawFootprint(vp);
 
       // 8. TF Axes (map origin & robot base_link)
       if (state.layers.axes) {
@@ -1425,7 +1499,48 @@
         this._drawArrow2D(ctx, state.goalPreview.x, state.goalPreview.y, state.goalPreview.yaw, "#22c55e", "#ffffff", 13);
       }
 
-      // 5. Robot Arrow
+      // 5. Robot Footprint & Arrow
+      if (state.hasPose && state.layers.footprint && state.footprint) {
+        const fp = state.footprint;
+        const f = Number(fp.front) || 0;
+        const b = Number(fp.rear) || 0;
+        const l = Number(fp.left) || 0;
+        const r = Number(fp.right) || 0;
+        if (f + b > 1e-4 && l + r > 1e-4) {
+          const rx = state.robotPos[0];
+          const ry = state.robotPos[1];
+          const c = Math.cos(state.robotYaw);
+          const s = Math.sin(state.robotYaw);
+          const toCanvas = (lx, ly) => this.worldToCanvas(rx + c * lx - s * ly, ry + s * lx + c * ly);
+          const pFL = toCanvas( f,  l);
+          const pFR = toCanvas( f, -r);
+          const pRR = toCanvas(-b, -r);
+          const pRL = toCanvas(-b,  l);
+          const active = fp.enable !== false;
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(pFL[0], pFL[1]);
+          ctx.lineTo(pFR[0], pFR[1]);
+          ctx.lineTo(pRR[0], pRR[1]);
+          ctx.lineTo(pRL[0], pRL[1]);
+          ctx.closePath();
+          ctx.fillStyle = active ? "rgba(34, 211, 238, 0.16)" : "rgba(148, 163, 184, 0.12)";
+          ctx.fill();
+          ctx.strokeStyle = active ? "#22d3ee" : "#94a3b8";
+          ctx.lineWidth = 2.0;
+          ctx.stroke();
+
+          // Highlight front edge (+X)
+          ctx.beginPath();
+          ctx.moveTo(pFL[0], pFL[1]);
+          ctx.lineTo(pFR[0], pFR[1]);
+          ctx.strokeStyle = active ? "#4ade80" : "#f59e0b";
+          ctx.lineWidth = 3.0;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
       if (state.hasPose) {
         this._drawArrow2D(ctx, state.robotPos[0], state.robotPos[1], state.robotYaw, "#ef4444", "#ffffff", 11);
       }
@@ -1833,6 +1948,7 @@
     ["layer-opti",        "opti"],
     ["layer-global-path", "globalPath"],
     ["layer-goals",       "goals"],
+    ["layer-footprint",   "footprint"],
     ["layer-cloud",       "cloud"],
     ["layer-grid2d",      "grid2d"],
     ["layer-floor",       "floor"],
@@ -2366,6 +2482,15 @@
         if (msg.nav) {
           state.nav = msg.nav;
           updatePlannerButtons(msg.nav.planner);
+        }
+        if (msg.footprint) {
+          state.footprint = {
+            enable: Boolean(msg.footprint.enable),
+            front: Number(msg.footprint.front) || 0,
+            rear: Number(msg.footprint.rear) || 0,
+            left: Number(msg.footprint.left) || 0,
+            right: Number(msg.footprint.right) || 0,
+          };
         }
         if (msg.horizon) {
           state.horizon = msg.horizon;

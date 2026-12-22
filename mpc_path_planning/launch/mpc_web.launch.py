@@ -15,6 +15,7 @@ def launch_setup(context, *args, **kwargs):
     use_3d = LaunchConfiguration('use_3d').perform(context).lower() in ('true', '1', 'yes')
     planner_type = LaunchConfiguration('planner_type').perform(context)
     pointcloud_topic = LaunchConfiguration('pointcloud_topic').perform(context)
+    map_pointcloud_topic = LaunchConfiguration('map_pointcloud_topic').perform(context)
     global_pointcloud_topic = LaunchConfiguration('global_pointcloud_topic').perform(context)
 
     if use_3d:
@@ -23,6 +24,7 @@ def launch_setup(context, *args, **kwargs):
             launch_arguments={
                 'planner_type': planner_type,
                 'pointcloud_topic': pointcloud_topic,
+                'map_pointcloud_topic': map_pointcloud_topic,
                 'global_pointcloud_topic': global_pointcloud_topic,
             }.items(),
         )
@@ -47,6 +49,7 @@ def launch_setup(context, *args, **kwargs):
                 'web_viewer.launch_dir': LaunchConfiguration('launch_dir'),
                 'web_viewer.default_rosbag_dir': LaunchConfiguration('rosbag_dir'),
                 'web_viewer.topic_name.pointcloud': pointcloud_topic,
+                'web_viewer.topic_name.map_pointcloud': map_pointcloud_topic,
                 'web_viewer.terrain.enable': use_3d,
             },
         ],
@@ -73,7 +76,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'pointcloud_topic',
             default_value='/scan_matcher/out_points',
-            description='Input PointCloud2 topic for 3D terrain mapping and Web Viewer.',
+            description='Input live PointCloud2 topic for 3D terrain mapping and Web Viewer.',
+        ),
+        DeclareLaunchArgument(
+            'map_pointcloud_topic',
+            default_value='/map_builder/global_map',
+            description='Static/SLAM map PointCloud2 topic fused with live scan (empty disables).',
         ),
         DeclareLaunchArgument(
             'global_pointcloud_topic',

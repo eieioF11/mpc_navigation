@@ -53,6 +53,7 @@ namespace mpc_navigation {
       // get param
       std::string MAP_TOPIC        = param<std::string>("global_path_planning.topic_name.map", "/map");
       std::string CLOUD_TOPIC      = param<std::string>("global_path_planning.topic_name.pointcloud", "/scan_matcher/out_points");
+      std::string MAP_CLOUD_TOPIC  = param<std::string>("global_path_planning.topic_name.map_pointcloud", "/map_builder/global_map");
       std::string GLOBALPATH_TOPIC = param<std::string>("global_path_planning.topic_name.global_path", "global_path_planning/path");
       std::string TARGET_TOPIC     = param<std::string>("global_path_planning.topic_name.target", "/goal_pose");
       std::string RESET_SRV        = param<std::string>("global_path_planning.service_name.reset", "/global_path_planning/reset");
@@ -80,17 +81,22 @@ namespace mpc_navigation {
         terrain_config_.inflation_radius  = param<double>("global_path_planning.terrain.inflation_radius", 0.35);
         terrain_config_.slope_cost_weight = param<double>("global_path_planning.terrain.slope_cost_weight", 0.4);
         terrain_config_.unknown_cost      = param<double>("global_path_planning.terrain.unknown_cost", 0.0);
-        terrain_config_.z_window_below    = param<double>("global_path_planning.terrain.z_window_below", 3.0);
-        terrain_config_.z_window_above    = param<double>("global_path_planning.terrain.z_window_above", 3.0);
-        double terrain_cost_weight        = param<double>("global_path_planning.terrain.cost_weight", 5.0);
+        terrain_config_.z_window_below          = param<double>("global_path_planning.terrain.z_window_below", 3.0);
+        terrain_config_.z_window_above          = param<double>("global_path_planning.terrain.z_window_above", 3.0);
+        terrain_config_.enable_footprint_filter = param<bool>("global_path_planning.robot_footprint.enable", true);
+        terrain_config_.footprint_front         = param<double>("global_path_planning.robot_footprint.front", 0.45);
+        terrain_config_.footprint_rear          = param<double>("global_path_planning.robot_footprint.rear", 0.45);
+        terrain_config_.footprint_left          = param<double>("global_path_planning.robot_footprint.left", 0.38);
+        terrain_config_.footprint_right         = param<double>("global_path_planning.robot_footprint.right", 0.38);
+        double terrain_cost_weight              = param<double>("global_path_planning.terrain.cost_weight", 5.0);
         double terrain_slope_weight       = param<double>("global_path_planning.terrain.slope_weight", 2.0);
 
         terrain_planner_ = std::make_shared<planner::TerrainAStar>(terrain_cost_weight, terrain_slope_weight);
         terrain_planner_->set_log_level(logger_->level());
         terrain_planner_->set_timer([&]() { return now().seconds(); });
         terrain_planner_->set_time_out(time_out);
-        RCLCPP_INFO(get_logger(), "2.5D TerrainAStar enabled (cloud=%s, res=%.2f, max_slope=%.1f deg)", CLOUD_TOPIC.c_str(),
-                    terrain_config_.resolution, terrain_config_.max_slope_deg);
+        RCLCPP_INFO(get_logger(), "2.5D TerrainAStar enabled (scan_cloud=%s, map_cloud=%s, res=%.2f, max_slope=%.1f deg)", CLOUD_TOPIC.c_str(),
+                    MAP_CLOUD_TOPIC.empty() ? "(disabled)" : MAP_CLOUD_TOPIC.c_str(), terrain_config_.resolution, terrain_config_.max_slope_deg);
       } else {
         // 従来 2D グリッドパスプランニング設定
         if (PATH_PLANNER.compare("wave_propagation") == 0)
@@ -130,43 +136,92 @@ namespace mpc_navigation {
           });
 
       if (USE_3D_MAP) {
-        const bool is_latched_map = (CLOUD_TOPIC.find("global_map") != std::string::npos);
-        const auto cloud_qos      = is_latched_map ? rclcpp::QoS(1).transient_local().reliable() : rclcpp::QoS(5).best_effort();
-        cloud_sub_                = create_subscription<sensor_msgs::msg::PointCloud2>(
-            CLOUD_TOPIC, cloud_qos, [&](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
-              const std::string src_frame = msg->header.frame_id.empty() ? MAP_FRAME : msg->header.frame_id;
-              geometry_msgs::msg::TransformStamped tf_cloud;
-              const geometry_msgs::msg::TransformStamped* tf_ptr = nullptr;
-              if (src_frame != MAP_FRAME) {
-                auto tf_opt = ros2_utils::lookup_transform(tf_buffer_, src_frame, MAP_FRAME);
-                if (!tf_opt) {
-                  logger_->warn("Cannot transform PointCloud2 from {} to {}", src_frame, MAP_FRAME);
-                  return;
-                }
-                tf_cloud = tf_opt.value();
-                tf_ptr   = &tf_cloud;
-              }
+        auto rebuild_fused_terrain = [this](bool force_rebuild) {
+          auto now_tp = std::chrono::steady_clock::now();
+          if (!force_rebuild && last_terrain_build_.time_since_epoch().count() > 0 &&
+              std::chrono::duration<double>(now_tp - last_terrain_build_).count() < 0.2) {
+            return;
+          }
+          last_terrain_build_ = now_tp;
 
-              Eigen::Vector3d center = last_robot_pos_;
-              auto map_to_base       = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
-              if (map_to_base) {
-                const auto& tr = map_to_base.value().transform.translation;
-                center         = Eigen::Vector3d(tr.x, tr.y, tr.z);
-                last_robot_pos_ = center;
-              }
+          Eigen::Vector3d center = last_robot_pos_;
+          double center_yaw      = last_robot_yaw_;
+          auto map_to_base       = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
+          if (map_to_base) {
+            const auto& tf  = map_to_base.value().transform;
+            center          = Eigen::Vector3d(tf.translation.x, tf.translation.y, tf.translation.z);
+            center_yaw      = tf2::getYaw(tf.rotation);
+            last_robot_pos_ = center;
+            last_robot_yaw_ = center_yaw;
+          }
 
-              auto terrain_map = std::make_shared<mpc_terrain::TerrainMap25D>(terrain_config_);
-              terrain_map->build_from_pointcloud2(*msg, center.x(), center.y(), center.z(), tf_ptr);
+          std::shared_ptr<const std::vector<Eigen::Vector3f>> map_pts;
+          std::shared_ptr<const std::vector<Eigen::Vector3f>> scan_pts;
+          {
+            std::lock_guard<std::mutex> lock(cloud_mutex_);
+            map_pts  = cached_map_points_;
+            scan_pts = cached_scan_points_;
+          }
+          if ((!map_pts || map_pts->empty()) && (!scan_pts || scan_pts->empty())) return;
+
+          auto terrain_map = std::make_shared<mpc_terrain::TerrainMap25D>(terrain_config_);
+          terrain_map->build_from_point_sets(map_pts.get(), scan_pts.get(), center.x(), center.y(), center.z(), center_yaw);
+          {
+            std::lock_guard<std::mutex> lock(terrain_mutex_);
+            terrain_map_ = terrain_map;
+            terrain_planner_->set_map(terrain_map_);
+          }
+          if (terrain_cost_map_pub_ && terrain_cost_map_pub_->get_subscription_count() > 0) {
+            terrain_cost_map_pub_->publish(terrain_map->to_occupancy_grid(ros2_utils::make_header(MAP_FRAME, now()), center.z()));
+          }
+        };
+
+        auto extract_to_map = [this](const sensor_msgs::msg::PointCloud2& msg) -> std::shared_ptr<std::vector<Eigen::Vector3f>> {
+          const std::string src_frame = msg.header.frame_id.empty() ? MAP_FRAME : msg.header.frame_id;
+          geometry_msgs::msg::TransformStamped tf_cloud;
+          const geometry_msgs::msg::TransformStamped* tf_ptr = nullptr;
+          if (src_frame != MAP_FRAME) {
+            auto tf_opt = ros2_utils::lookup_transform(tf_buffer_, src_frame, MAP_FRAME);
+            if (!tf_opt) {
+              logger_->warn("Cannot transform PointCloud2 from {} to {}", src_frame, MAP_FRAME);
+              return nullptr;
+            }
+            tf_cloud = tf_opt.value();
+            tf_ptr   = &tf_cloud;
+          }
+          return std::make_shared<std::vector<Eigen::Vector3f>>(mpc_terrain::TerrainMap25D::extract_points_from_pointcloud2(msg, tf_ptr));
+        };
+
+        // 1. 現在スキャン点群の購読（動的障害物・未反映領域をリアルタイム反映）
+        const bool is_latched_scan = (CLOUD_TOPIC.find("global_map") != std::string::npos);
+        const auto scan_qos        = is_latched_scan ? rclcpp::QoS(1).transient_local().reliable() : rclcpp::QoS(5).best_effort();
+        cloud_sub_                 = create_subscription<sensor_msgs::msg::PointCloud2>(
+            CLOUD_TOPIC, scan_qos, [this, extract_to_map, rebuild_fused_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+              auto pts = extract_to_map(*msg);
+              if (!pts) return;
               {
-                std::lock_guard<std::mutex> lock(terrain_mutex_);
-                terrain_map_ = terrain_map;
-                terrain_planner_->set_map(terrain_map_);
+                std::lock_guard<std::mutex> lock(cloud_mutex_);
+                cached_scan_points_ = std::move(pts);
               }
-              if (terrain_cost_map_pub_ && terrain_cost_map_pub_->get_subscription_count() > 0) {
-                terrain_cost_map_pub_->publish(
-                    terrain_map->to_occupancy_grid(ros2_utils::make_header(MAP_FRAME, now()), center.z()));
-              }
+              rebuild_fused_terrain(false);
             });
+
+        // 2. マップ点群の購読（ロボットから死角になっている壁・障害物もグローバル経路計画に反映）
+        if (!MAP_CLOUD_TOPIC.empty() && MAP_CLOUD_TOPIC != CLOUD_TOPIC) {
+          map_cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+              MAP_CLOUD_TOPIC, rclcpp::QoS(1).transient_local().reliable(),
+              [this, extract_to_map, rebuild_fused_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+                auto pts = extract_to_map(*msg);
+                if (!pts) return;
+                {
+                  std::lock_guard<std::mutex> lock(cloud_mutex_);
+                  cached_map_points_ = std::move(pts);
+                }
+                RCLCPP_INFO(get_logger(), "Received map pointcloud (%zu pts) on %s", cached_map_points_->size(),
+                            map_cloud_sub_->get_topic_name());
+                rebuild_fused_terrain(true);
+              });
+        }
       } else {
         map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
             MAP_TOPIC, rclcpp::QoS(10).reliable(),
@@ -245,6 +300,7 @@ namespace mpc_navigation {
     bool USE_3D_MAP = false;
     mpc_terrain::TerrainMapConfig terrain_config_;
     Eigen::Vector3d last_robot_pos_ = Eigen::Vector3d::Zero();
+    double last_robot_yaw_          = 0.0;
     // log
     std::shared_ptr<spdlog::logger> logger_;
     // timer
@@ -255,7 +311,13 @@ namespace mpc_navigation {
     // subscriber
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
+    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr map_cloud_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
+    // cached point clouds (MAP_FRAME)
+    std::mutex cloud_mutex_;
+    std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_map_points_;
+    std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_scan_points_;
+    std::chrono::steady_clock::time_point last_terrain_build_{};
     // publisher
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr calc_time_pub_;

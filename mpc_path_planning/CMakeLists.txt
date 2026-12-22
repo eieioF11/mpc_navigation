@@ -68,10 +68,15 @@ target_link_libraries(mpc_web_viewer_component
   spdlog::spdlog
 )
 
-# install config & web assets
+# install config, web assets & simulation worlds
 install(
-  DIRECTORY launch config rviz web
+  DIRECTORY launch config rviz web worlds
   DESTINATION share/${PROJECT_NAME}/
+)
+
+install(
+  PROGRAMS scripts/sdf_map_cloud_pub.py
+  DESTINATION lib/${PROJECT_NAME}
 )
 
 # build testing

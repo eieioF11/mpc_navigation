@@ -5,6 +5,7 @@ global_path_planning_node:
       topic_name:
         map: "/mpc_nav/cost_map"
         pointcloud: "/scan_matcher/out_points"
+        map_pointcloud: "/map_builder/global_map"
         global_path: "global_path_planning/path"
         target: "/goal_pose"
       service_name:
@@ -17,6 +18,14 @@ global_path_planning_node:
       path_planner: "extension_a_star"
       extension_a_star:
         weight: 0.5
+      # ロボット矩形フットプリント（base_link 基準 [m]、この範囲内のライブ点群を自己障害物として除外）
+      robot_footprint:
+        enable: true
+        front: 0.45
+        rear: 0.45
+        left: 0.38
+        right: 0.38
+
       # 2.5D 地形マップ設定（use_3d_map: true 時に使用）
       terrain:
         resolution: 0.15
@@ -27,10 +36,10 @@ global_path_planning_node:
         max_step_height: 0.15
         max_slope_deg: 25.0
         inflation_radius: 0.35
-        slope_cost_weight: 0.4
+        slope_cost_weight: 0.15
         unknown_cost: 0.0
         z_window_below: 3.0
         z_window_above: 3.0
         cost_weight: 5.0
-        slope_weight: 2.0
+        slope_weight: 0.5
       log_level: "DEBUG" # TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE

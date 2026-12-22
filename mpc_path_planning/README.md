@@ -13,13 +13,13 @@ ros2 launch mpc_path_planning mpc.launch.py planner_type:=ilqr
 ```
 
 ### 3D (2.5D 地形・3D障害物) モード
-`PointCloud2` を直接入力として、全パイプライン（`global_path_planning` / `sub_goal_generator` / `mpc_path_planning` / `control`）を 2.5D/3D モードで起動します：
+現在スキャン点群 (`pointcloud_topic`) に加えてマップ点群 (`map_pointcloud_topic`、既定 `/map_builder/global_map`) を統合し、ロボットから見えない死角の障害物も考慮して全パイプラインを起動します：
 ```bash
-ros2 launch mpc_path_planning mpc_3d.launch.py pointcloud_topic:=/scan_matcher/out_points
+ros2 launch mpc_path_planning mpc_3d.launch.py pointcloud_topic:=/scan_matcher/out_points map_pointcloud_topic:=/map_builder/global_map
 ```
-グローバル用とローカル用で別の点群トピックを使う場合：
+マップ点群を無効化して現在スキャンのみで動かす場合：
 ```bash
-ros2 launch mpc_path_planning mpc_3d.launch.py pointcloud_topic:=/velodyne_points global_pointcloud_topic:=/map_points planner_type:=ilqr
+ros2 launch mpc_path_planning mpc_3d.launch.py map_pointcloud_topic:=""
 ```
 
 ### 実行中のプランナー切り替え
@@ -51,3 +51,20 @@ ros2 launch mpc_path_planning mpc_web.launch.py use_3d:=false web_port:=8081
 - **iLQR / MPPI 切替**: 上部バーから実行中にプランナーを切り替え可能（MPPI 時は `/mpc/sample_path` のサンプル軌道を表示）
 - **3D TerrainMap25D**: `PointCloud2` から 2.5D 標高＋走行コストメッシュを生成・カラー切替（`Cost + Elevation` / `Elevation` / `Traversability Cost`）
 - **管理機能**: Launch 起動/停止、Rosbag 録画/削除、System Monitor (JSK PieChart)、`/rosout` ログ、YAML パラメータ編集、PC シャットダウン
+
+### 3D ナビゲーションテスト用 Gazebo (`gz sim`) 環境
+スロープ（登坂可 10° / 登坂不可 35°）・高架デッキ（高さ 0.8m + デッキ上障害物）・スラローム障害物・通過可能アーチ（頭上 1.45m）と通過不可オーバーハング（高さ 0.42m）・段差（0.28m）を備えたオフライン完結型テストワールドです。
+
+Gazebo + 3D ナビゲーション + Web Viewer を一括起動：
+```bash
+ros2 launch mpc_path_planning sim_3d.launch.py
+```
+プランナー指定や GUI なし（ヘッドレス）起動：
+```bash
+ros2 launch mpc_path_planning sim_3d.launch.py planner_type:=mppi
+ros2 launch mpc_path_planning sim_3d.launch.py headless:=true
+```
+Gazebo とブリッジのみ起動（`simple_slam` 併用時など）：
+```bash
+ros2 launch mpc_path_planning sim_3d.launch.py launch_nav:=false launch_web:=false publish_gt_tf:=false lidar_topic:=/tugbot/points
+```
