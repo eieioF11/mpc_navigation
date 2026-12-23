@@ -25,7 +25,6 @@
   <depend>sensor_msgs</depend>
   <depend>nav2_msgs</depend>
   <depend>nav_msgs</depend>
-  <depend>jsk_rviz_plugin_msgs</depend>
 
   <depend>mpc_msgs</depend>
 
