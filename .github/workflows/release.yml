@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: eieioF11/ros2_common_tools
+          ref: ${{ matrix.distro == 'jazzy' && 'jazzy' || 'main' }}
           submodules: recursive
           path: ws/ros2_common_tools
 
