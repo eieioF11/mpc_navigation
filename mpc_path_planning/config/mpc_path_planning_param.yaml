@@ -38,13 +38,12 @@ mpc_path_planning_node:
         opti_path: "mpc/opti_path"
         sample_path: "mpc/sample_path"
 
-      # ロボット矩形フットプリント（base_link 基準 [m]、この範囲内のライブ点群を自己障害物として除外）
+      # ロボットフットプリント設定（base_link 基準 [m]、ライブ点群の自己障害物を除外）
       robot_footprint:
         enable: true
-        front: 0.45
-        rear: 0.45
-        left: 0.38
-        right: 0.38
+        shape: "polygon" # "polygon" または "circle"
+        radius: 0.45 # shape: "circle" 時の半径 [m]
+        points: "[[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]]" # 頂点リスト [[x, y], ...]
 
       # 2.5D 地形・3D 障害物マップ設定（use_3d_map: true 時に使用）
       terrain:
@@ -55,11 +54,14 @@ mpc_path_planning_node:
         ground_clearance: 0.12
         max_step_height: 0.15
         max_slope_deg: 25.0
-        inflation_radius: 0.45
+        inflation_radius: 0.38
         slope_cost_weight: 0.15
         unknown_cost: 0.0
         z_window_below: 1.5
         z_window_above: 2.0
+        aerial_mode: false # ドローン向け空中障害物モード
+        aerial_clearance_below: 0.35
+        aerial_clearance_above: 0.35
 
       # 共通 MPC コスト・ホライズン設定
       mpc:

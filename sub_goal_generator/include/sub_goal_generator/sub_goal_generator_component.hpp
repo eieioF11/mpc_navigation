@@ -57,10 +57,11 @@ namespace mpc_navigation {
       std::string TARGET_TOPIC     = param<std::string>("sub_goal_generator.topic_name.target", "/goal_pose");
       std::string MAP_TOPIC        = param<std::string>("sub_goal_generator.topic_name.map", "/map");
       // param
-      PERIOD                    = param<double>("sub_goal_generator.generator_period", 0.1);
+      PERIOD                    = param<double>("sub_goal_generator.generator_period", 0.05);
       USE_3D                    = param<bool>("sub_goal_generator.use_3d", false);
       std::string LOG_LEVEL_STR = param<std::string>("sub_goal_generator.log_level", "DEBUG"); // TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
-      TARGET_DISTANCE           = param<double>("sub_goal_generator.target_distance", 1.0);
+      TARGET_DISTANCE           = param<double>("sub_goal_generator.target_distance", 1.2);
+      SMOOTH_TAU                = std::max(0.0, param<double>("sub_goal_generator.smoothing_time_constant", 0.20));
       logger_                   = init_logger("sub_goal_generator_node", LOG_LEVEL_STR);
       (void)SUB_GOAL_TOPIC;
       // publisher
@@ -83,7 +84,11 @@ namespace mpc_navigation {
           });
       goal_sub_ =
           create_subscription<geometry_msgs::msg::PoseStamped>(TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
-            target_ = Eigen::Vector4d(msg->pose.position.x, msg->pose.position.y, msg->pose.position.z, tf2::getYaw(msg->pose.orientation));
+            const Eigen::Vector4d next_target(msg->pose.position.x, msg->pose.position.y, msg->pose.position.z, tf2::getYaw(msg->pose.orientation));
+            if (!target_ || (next_target.head<3>() - target_.value().head<3>()).norm() > 0.10) {
+              smoothed_sub_goal_.reset();
+            }
+            target_ = next_target;
           });
       map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
           MAP_TOPIC, rclcpp::QoS(10).reliable(),
@@ -127,34 +132,62 @@ namespace mpc_navigation {
           }
         }
 
-        Eigen::Vector4d x_tar = pts[near_index];
-        for (size_t i = near_index; i < path_size; ++i) {
-          x_tar = pts[i];
-          if ((i + 1) < path_size) {
-            const Eigen::Vector2d diff_xy = pts[i + 1].head<2>() - x_tar.head<2>();
-            if (diff_xy.norm() > 1e-6) {
-              x_tar(3) = std::atan2(diff_xy.y(), diff_xy.x());
-            }
-          } else {
-            x_tar(3) = target_.value()(3);
-          }
+        Eigen::Vector4d x_tar = pts.back();
+        x_tar(3)              = target_.value()(3);
 
-          const double dist = USE_3D ? (x_tar.head<3>() - robot_pos).norm() : (x_tar.head<2>() - robot_pos.head<2>()).norm();
-          if (dist > TARGET_DISTANCE) {
-            if (grid_map_) {
-              logger_->debug("use grid map");
-              const Eigen::Vector2d gpos = grid_map_.value().get_grid_pos(x_tar.x(), x_tar.y());
-              const bool in_b = (0 <= gpos.x() && gpos.x() < static_cast<double>(grid_map_.value().col()) &&
-                                 0 <= gpos.y() && gpos.y() < static_cast<double>(grid_map_.value().row()));
-              if (!in_b || (!grid_map_.value().is_wall(gpos) && grid_map_.value().at(gpos) < 85))
-                break;
-              else
-                logger_->warn("Target point is wall/obstacle!");
-            } else {
+        // 経路に沿って連続線形補間し、厳密に TARGET_DISTANCE 先のサブゴールを抽出（離散セル飛びを防止）
+        auto is_free_cell = [&](double wx, double wy) -> bool {
+          if (!grid_map_) return true;
+          const Eigen::Vector2d gpos = grid_map_.value().get_grid_pos(wx, wy);
+          const bool in_b = (0 <= gpos.x() && gpos.x() < static_cast<double>(grid_map_.value().col()) &&
+                             0 <= gpos.y() && gpos.y() < static_cast<double>(grid_map_.value().row()));
+          return !in_b || (!grid_map_.value().is_wall(gpos) && grid_map_.value().at(gpos) < 85);
+        };
+
+        auto dist_from_robot = [&](const Eigen::Vector3d& p) -> double {
+          return USE_3D ? (p - robot_pos).norm() : (p.head<2>() - robot_pos.head<2>()).norm();
+        };
+
+        for (size_t i = near_index; i < path_size; ++i) {
+          const double d_cur = dist_from_robot(pts[i].head<3>());
+          if (d_cur >= TARGET_DISTANCE) {
+            Eigen::Vector3d cand_pos = pts[i].head<3>();
+            if (i > near_index) {
+              const double d_prev = dist_from_robot(pts[i - 1].head<3>());
+              if (d_prev < TARGET_DISTANCE && (d_cur - d_prev) > 1e-6) {
+                const double t = std::clamp((TARGET_DISTANCE - d_prev) / (d_cur - d_prev), 0.0, 1.0);
+                cand_pos       = pts[i - 1].head<3>() + t * (pts[i].head<3>() - pts[i - 1].head<3>());
+              }
+            }
+            if (is_free_cell(cand_pos.x(), cand_pos.y())) {
+              x_tar.head<3>() = cand_pos;
+              if (i + 1 < path_size) {
+                const Eigen::Vector2d diff_xy = pts[i + 1].head<2>() - cand_pos.head<2>();
+                if (diff_xy.norm() > 1e-5) {
+                  x_tar(3) = std::atan2(diff_xy.y(), diff_xy.x());
+                } else if (i > 0) {
+                  const Eigen::Vector2d diff_prev = cand_pos.head<2>() - pts[i - 1].head<2>();
+                  if (diff_prev.norm() > 1e-5) x_tar(3) = std::atan2(diff_prev.y(), diff_prev.x());
+                }
+              } else {
+                x_tar(3) = target_.value()(3);
+              }
               break;
+            } else {
+              logger_->warn("Target point is wall/obstacle!");
             }
           }
         }
+
+        // サブゴール位置・姿勢の滑らかな指数ローパスフィルタ（経路再計画時の瞬間ジャンプを抑制）
+        if (SMOOTH_TAU > 1e-4 && smoothed_sub_goal_) {
+          const double alpha       = std::clamp(PERIOD / (PERIOD + SMOOTH_TAU), 0.05, 1.0);
+          Eigen::Vector4d prev     = smoothed_sub_goal_.value();
+          x_tar.head<3>()          = prev.head<3>() + alpha * (x_tar.head<3>() - prev.head<3>());
+          const double dyaw        = common_utils::normalize_angle(x_tar(3) - prev(3));
+          x_tar(3)                 = common_utils::normalize_angle(prev(3) + alpha * dyaw);
+        }
+        smoothed_sub_goal_ = x_tar;
 
         logger_->debug("near_index: {}, path_size: {}", near_index, path_size);
         logger_->debug("x_tar: {}", eigen_to_string(x_tar.transpose()));
@@ -172,8 +205,9 @@ namespace mpc_navigation {
             (void)req;
             res->success = true;
             res->message = "planner stop!";
-            path_        = std::nullopt;
-            target_      = std::nullopt;
+            path_              = std::nullopt;
+            target_            = std::nullopt;
+            smoothed_sub_goal_ = std::nullopt;
             RCLCPP_INFO(get_logger(), "planner end!");
           });
     }
@@ -185,7 +219,8 @@ namespace mpc_navigation {
     std::string ROBOT_FRAME;
     double PERIOD;
     double TARGET_DISTANCE;
-    bool USE_3D = false;
+    double SMOOTH_TAU = 0.20;
+    bool USE_3D       = false;
     // log
     std::shared_ptr<spdlog::logger> logger_;
     // tf
@@ -204,6 +239,7 @@ namespace mpc_navigation {
     // path ([x, y, z, yaw])
     std::optional<std::vector<Eigen::Vector4d>> path_;
     std::optional<Eigen::Vector4d> target_;
+    std::optional<Eigen::Vector4d> smoothed_sub_goal_;
     std::optional<ext::GridMap> grid_map_;
 
     static spdlog::level::level_enum parse_log_level(std::string level_str) {

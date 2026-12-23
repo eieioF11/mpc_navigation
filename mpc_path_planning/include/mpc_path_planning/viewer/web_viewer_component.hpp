@@ -45,6 +45,7 @@
 #include "extension_node/extension_node.hpp"
 #include "mpc_path_planning/viewer/web_viewer_server.hpp"
 #include "mpc_path_planning/viewer/web_viewer_system.hpp"
+#include "mpc_terrain/footprint_ros_param.hpp"
 #include "mpc_terrain/terrain_map_25d.hpp"
 
 namespace mpc_navigation {
@@ -113,15 +114,14 @@ namespace mpc_navigation {
       terrain_config_.inflation_radius  = param<double>("web_viewer.terrain.inflation_radius", 0.35);
       terrain_config_.slope_cost_weight = param<double>("web_viewer.terrain.slope_cost_weight", 0.15);
       terrain_config_.unknown_cost      = param<double>("web_viewer.terrain.unknown_cost", 0.0);
-      terrain_config_.z_window_below    = param<double>("web_viewer.terrain.z_window_below", 2.0);
-      terrain_config_.z_window_above    = param<double>("web_viewer.terrain.z_window_above", 2.5);
+      terrain_config_.z_window_below         = param<double>("web_viewer.terrain.z_window_below", 2.0);
+      terrain_config_.z_window_above         = param<double>("web_viewer.terrain.z_window_above", 2.5);
+      terrain_config_.aerial_mode            = param<bool>("web_viewer.terrain.aerial_mode", false);
+      terrain_config_.aerial_clearance_below = param<double>("web_viewer.terrain.aerial_clearance_below", 0.35);
+      terrain_config_.aerial_clearance_above = param<double>("web_viewer.terrain.aerial_clearance_above", 0.35);
 
-      // ロボットフットプリント設定 (base_link 基準の矩形 [m])
-      terrain_config_.enable_footprint_filter = param<bool>("web_viewer.robot_footprint.enable", true);
-      terrain_config_.footprint_front         = param<double>("web_viewer.robot_footprint.front", 0.45);
-      terrain_config_.footprint_rear          = param<double>("web_viewer.robot_footprint.rear", 0.45);
-      terrain_config_.footprint_left          = param<double>("web_viewer.robot_footprint.left", 0.38);
-      terrain_config_.footprint_right         = param<double>("web_viewer.robot_footprint.right", 0.38);
+      // ロボットフットプリント設定 (Polygon / Circle, base_link 基準 [m])
+      terrain_config_.footprint = mpc_terrain::load_footprint_from_node(*this, "web_viewer.robot_footprint");
 
       max_cloud_points_ = static_cast<size_t>(param<int>("web_viewer.max_cloud_points", 100000));
       max_sample_paths_ = static_cast<size_t>(param<int>("web_viewer.max_sample_paths", 250));
@@ -482,11 +482,12 @@ namespace mpc_navigation {
                                 bool has_x = false, has_y = false, has_z = false;
                                 double x   = extractJsonDoubleField(raw_json, "x", 0.0, &has_x);
                                 double y   = extractJsonDoubleField(raw_json, "y", 0.0, &has_y);
-                                double z   = extractJsonDoubleField(raw_json, "z", 0.0, &has_z);
-                                double yaw = extractJsonDoubleField(raw_json, "yaw", 0.0);
-                                bool snap_z = extractJsonBoolField(raw_json, "snap_terrain", true);
+                                double z      = extractJsonDoubleField(raw_json, "z", 0.0, &has_z);
+                                double yaw    = extractJsonDoubleField(raw_json, "yaw", 0.0);
+                                bool snap_z   = extractJsonBoolField(raw_json, "snap_terrain", true);
+                                double z_off  = extractJsonDoubleField(raw_json, "z_offset", 0.0);
 
-                                if (!has_x || !has_y || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(yaw)) {
+                                if (!has_x || !has_y || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(yaw) || !std::isfinite(z_off)) {
                                   respond(false, "Invalid goal coordinates.");
                                   return;
                                 }
@@ -499,10 +500,13 @@ namespace mpc_navigation {
                                   }
                                   double z_elev = 0.0;
                                   if (tmap && tmap->get_elevation(x, y, z_elev)) {
-                                    z = z_elev;
+                                    z = z_elev + z_off;
+                                  } else if (terrain_config_.aerial_mode && !has_z) {
+                                    std::lock_guard<std::mutex> lock(nav_mtx_);
+                                    z = std::max(1.2, last_robot_pos_.z());
                                   } else if (!has_z) {
                                     std::lock_guard<std::mutex> lock(nav_mtx_);
-                                    z = last_robot_pos_.z();
+                                    z = last_robot_pos_.z() + z_off;
                                   }
                                 }
 
@@ -1123,9 +1127,9 @@ namespace mpc_navigation {
       }
 
       if (send_cloud) {
-        last_cloud_time_    = now;
-        const size_t stride = (max_cloud_points_ > 0 && total > max_cloud_points_) ? ((total + max_cloud_points_ - 1) / max_cloud_points_) : 1;
-        const bool filter_fp = terrain_config_.enable_footprint_filter;
+        last_cloud_time_     = now;
+        const size_t stride  = (max_cloud_points_ > 0 && total > max_cloud_points_) ? ((total + max_cloud_points_ - 1) / max_cloud_points_) : 1;
+        const bool filter_fp = terrain_config_.footprint.is_active();
         const double cos_yaw = std::cos(center_yaw);
         const double sin_yaw = std::sin(center_yaw);
         std::vector<float> xyz;
@@ -1143,9 +1147,7 @@ namespace mpc_navigation {
         }
         if (scan_pts) {
           for (const auto& p : *scan_pts) {
-            if (filter_fp && mpc_terrain::TerrainMap25D::is_inside_footprint(
-                                 p.x(), p.y(), center.x(), center.y(), cos_yaw, sin_yaw, terrain_config_.footprint_front,
-                                 terrain_config_.footprint_rear, terrain_config_.footprint_left, terrain_config_.footprint_right)) {
+            if (filter_fp && terrain_config_.footprint.contains_world(p.x(), p.y(), center.x(), center.y(), cos_yaw, sin_yaw)) {
               ++idx;
               continue;
             }
@@ -1389,7 +1391,8 @@ namespace mpc_navigation {
 
       std::ostringstream ss;
       ss << std::fixed << std::setprecision(4);
-      ss << "{\"type\":\"pose\",\"has_pose\":" << (has_pose ? "true" : "false") << ",\"source\":\"" << escapeJsonString(pose_source)
+      ss << "{\"type\":\"pose\",\"has_pose\":" << (has_pose ? "true" : "false")
+         << ",\"aerial_mode\":" << (terrain_config_.aerial_mode ? "true" : "false") << ",\"source\":\"" << escapeJsonString(pose_source)
          << "\",\"map_pose\":";
       appendMat4Json(ss, latest_pose);
       ss << ",\"nav\":{\"status\":\"" << escapeJsonString(status_copy) << "\",\"planner\":\"" << escapeJsonString(planner_copy)
@@ -1407,10 +1410,14 @@ namespace mpc_navigation {
       } else {
         ss << ",\"sub_goal\":null";
       }
-      ss << "},\"footprint\":{\"enable\":" << (terrain_config_.enable_footprint_filter ? "true" : "false")
-         << ",\"front\":" << terrain_config_.footprint_front << ",\"rear\":" << terrain_config_.footprint_rear
-         << ",\"left\":" << terrain_config_.footprint_left << ",\"right\":" << terrain_config_.footprint_right
-         << "},\"horizon\":{\"enabled\":" << (h_enabled ? "true" : "false") << ",\"holonomic\":" << (h_holonomic ? "true" : "false")
+      const auto& fp = terrain_config_.footprint;
+      ss << "},\"footprint\":{\"enable\":" << (fp.enable ? "true" : "false") << ",\"shape\":\"" << fp.shape_string()
+         << "\",\"radius\":" << fp.radius << ",\"points\":[";
+      for (size_t i = 0; i < fp.polygon.size(); ++i) {
+        if (i > 0) ss << ",";
+        ss << "[" << fp.polygon[i].x() << "," << fp.polygon[i].y() << "]";
+      }
+      ss << "]},\"horizon\":{\"enabled\":" << (h_enabled ? "true" : "false") << ",\"holonomic\":" << (h_holonomic ? "true" : "false")
          << ",\"dt\":" << h_dt << ",\"vx\":";
       ss << std::setprecision(3);
       appendFloatArray(ss, h_vx);

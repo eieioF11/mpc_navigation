@@ -1948,23 +1948,142 @@ html, body {
 
 .goal-mode-banner {
   position: absolute;
-  top: 12px;
+  top: 10px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 25;
-  background: rgba(245, 158, 11, 0.92);
-  color: #111827;
-  font-weight: 700;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(245, 158, 11, 0.78);
+  color: #f8fafc;
   font-size: 12px;
-  padding: 6px 14px;
-  border-radius: 999px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
-  pointer-events: none;
-  white-space: nowrap;
+  padding: 7px 12px;
+  border-radius: 10px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 24px);
 }
 
 .goal-mode-banner.hidden {
   display: none;
+}
+
+.goal-banner-title {
+  color: #fbbf24;
+  font-weight: 700;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.goal-alt-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.alt-mode-pill {
+  display: inline-flex;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.alt-mode-pill button {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.alt-mode-pill button:hover {
+  color: #e2e8f0;
+}
+
+.alt-mode-pill button.active {
+  background: #f59e0b;
+  color: #0f172a;
+}
+
+.alt-slider-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: opacity 0.15s;
+}
+
+.alt-slider-wrap.disabled {
+  opacity: 0.42;
+}
+
+.alt-slider-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: #38bdf8;
+}
+
+#goal-z-slider {
+  width: 132px;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.alt-slider-val {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+  min-width: 44px;
+  text-align: right;
+}
+
+.alt-presets {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.alt-presets button {
+  background: rgba(30, 41, 59, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.alt-presets button:hover {
+  border-color: #38bdf8;
+  color: #38bdf8;
+}
+
+.alt-apply-btn {
+  background: rgba(14, 165, 233, 0.22);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.alt-apply-btn:hover {
+  background: #0284c7;
+  color: #ffffff;
 }
 
 canvas.goal-cursor {

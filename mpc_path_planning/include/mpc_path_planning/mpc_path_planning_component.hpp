@@ -47,6 +47,7 @@
 #define USE_ROS2
 #include "common_utils/common_utils.hpp"
 // terrain 2.5D
+#include "mpc_terrain/footprint_ros_param.hpp"
 #include "mpc_terrain/terrain_map_25d.hpp"
 // planner
 #include "planner/base_path_planner.hpp"
@@ -91,23 +92,22 @@ namespace mpc_navigation {
       PLANNER_TYPE = param<std::string>("mpc_path_planning.planner_type", "mppi"); // "mppi" or "ilqr"
 
       if (USE_3D_MAP) {
-        terrain_config_.resolution        = param<double>("mpc_path_planning.terrain.resolution", 0.1);
-        terrain_config_.width             = param<double>("mpc_path_planning.terrain.width", 15.0);
-        terrain_config_.height            = param<double>("mpc_path_planning.terrain.height", 15.0);
-        terrain_config_.robot_height      = param<double>("mpc_path_planning.terrain.robot_height", 0.8);
-        terrain_config_.ground_clearance  = param<double>("mpc_path_planning.terrain.ground_clearance", 0.12);
-        terrain_config_.max_step_height   = param<double>("mpc_path_planning.terrain.max_step_height", 0.15);
-        terrain_config_.max_slope_deg     = param<double>("mpc_path_planning.terrain.max_slope_deg", 25.0);
-        terrain_config_.inflation_radius  = param<double>("mpc_path_planning.terrain.inflation_radius", 0.35);
-        terrain_config_.slope_cost_weight = param<double>("mpc_path_planning.terrain.slope_cost_weight", 0.4);
-        terrain_config_.unknown_cost      = param<double>("mpc_path_planning.terrain.unknown_cost", 0.0);
-        terrain_config_.z_window_below          = param<double>("mpc_path_planning.terrain.z_window_below", 1.5);
-        terrain_config_.z_window_above          = param<double>("mpc_path_planning.terrain.z_window_above", 2.0);
-        terrain_config_.enable_footprint_filter = param<bool>("mpc_path_planning.robot_footprint.enable", true);
-        terrain_config_.footprint_front         = param<double>("mpc_path_planning.robot_footprint.front", 0.45);
-        terrain_config_.footprint_rear          = param<double>("mpc_path_planning.robot_footprint.rear", 0.45);
-        terrain_config_.footprint_left          = param<double>("mpc_path_planning.robot_footprint.left", 0.38);
-        terrain_config_.footprint_right         = param<double>("mpc_path_planning.robot_footprint.right", 0.38);
+        terrain_config_.resolution             = param<double>("mpc_path_planning.terrain.resolution", 0.1);
+        terrain_config_.width                  = param<double>("mpc_path_planning.terrain.width", 15.0);
+        terrain_config_.height                 = param<double>("mpc_path_planning.terrain.height", 15.0);
+        terrain_config_.robot_height           = param<double>("mpc_path_planning.terrain.robot_height", 0.8);
+        terrain_config_.ground_clearance       = param<double>("mpc_path_planning.terrain.ground_clearance", 0.12);
+        terrain_config_.max_step_height        = param<double>("mpc_path_planning.terrain.max_step_height", 0.15);
+        terrain_config_.max_slope_deg          = param<double>("mpc_path_planning.terrain.max_slope_deg", 25.0);
+        terrain_config_.inflation_radius       = param<double>("mpc_path_planning.terrain.inflation_radius", 0.38);
+        terrain_config_.slope_cost_weight      = param<double>("mpc_path_planning.terrain.slope_cost_weight", 0.15);
+        terrain_config_.unknown_cost           = param<double>("mpc_path_planning.terrain.unknown_cost", 0.0);
+        terrain_config_.z_window_below         = param<double>("mpc_path_planning.terrain.z_window_below", 1.5);
+        terrain_config_.z_window_above         = param<double>("mpc_path_planning.terrain.z_window_above", 2.0);
+        terrain_config_.aerial_mode            = param<bool>("mpc_path_planning.terrain.aerial_mode", false);
+        terrain_config_.aerial_clearance_below = param<double>("mpc_path_planning.terrain.aerial_clearance_below", 0.35);
+        terrain_config_.aerial_clearance_above = param<double>("mpc_path_planning.terrain.aerial_clearance_above", 0.35);
+        terrain_config_.footprint              = mpc_terrain::load_footprint_from_node(*this, "mpc_path_planning.robot_footprint");
       }
 
       // 共通 MPC パラメータ
@@ -311,14 +311,18 @@ namespace mpc_navigation {
           create_subscription<geometry_msgs::msg::PoseStamped>(TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
             geometry_msgs::msg::Pose target_pose = msg->pose;
             if (USE_3D_MAP && std::abs(target_pose.position.z) < 1e-3) {
-              std::shared_ptr<mpc_terrain::TerrainMap25D> tmap;
-              {
-                std::lock_guard<std::mutex> lock(planner_mutex_);
-                tmap = latest_terrain_map_;
-              }
-              double z_ground = 0.0;
-              if (tmap && tmap->get_elevation(target_pose.position.x, target_pose.position.y, z_ground)) {
-                target_pose.position.z = z_ground;
+              if (terrain_config_.aerial_mode) {
+                target_pose.position.z = std::max(0.8, robot_z_);
+              } else {
+                std::shared_ptr<mpc_terrain::TerrainMap25D> tmap;
+                {
+                  std::lock_guard<std::mutex> lock(planner_mutex_);
+                  tmap = latest_terrain_map_;
+                }
+                double z_ground = 0.0;
+                if (tmap && tmap->get_elevation(target_pose.position.x, target_pose.position.y, z_ground)) {
+                  target_pose.position.z = z_ground;
+                }
               }
             }
             control_params_.target_pose = target_pose;

@@ -2,13 +2,15 @@ sub_goal_generator_node:
   ros__parameters:
     sub_goal_generator:
       tf_frame:
-        map: "map"
-        base_link: "base_link"
+        map_frame: "map"
+        robot_frame: "base_link"
       topic_name:
         path: "/global_path_planning/path"
-        sub_goal: "/goal"
+        sub_goal: "/mpc_nav/sub_goal"
+        target: "/goal_pose"
         map: "/mpc_nav/cost_map"
-      generator_period: 0.01 #[s]
+      generator_period: 0.05 # [s] (20 Hz)
       use_3d: false # true で 3D 距離・z 座標を保持したサブゴール生成を有効化
       log_level: "DEBUG" # TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
-      target_distance: 1.0 # [m]
+      target_distance: 1.2 # [m] 先読み距離
+      smoothing_time_constant: 0.20 # [s] サブゴール位置・姿勢の指数平滑化時定数（0.0 で無効）

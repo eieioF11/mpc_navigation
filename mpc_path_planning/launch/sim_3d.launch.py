@@ -7,10 +7,43 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
+ROBOT_SPECS = {
+    'ugv': {
+        'world': 'nav_3d_test.sdf',
+        'cmd_vel_gz': '/model/nav_robot/cmd_vel',
+        'odom_gz': '/model/nav_robot/odometry_3d',
+        'tf_gz': '/model/nav_robot/tf_3d',
+        'lidar_xyz': ('0.08', '0.0', '0.34'),
+        'imu_xyz': ('0.0', '0.0', '0.15'),
+    },
+    'quadruped': {
+        'world': 'nav_3d_quadruped.sdf',
+        'cmd_vel_gz': '/model/nav_quadruped/cmd_vel',
+        'odom_gz': '/model/nav_quadruped/odometry_3d',
+        'tf_gz': '/model/nav_quadruped/tf_3d',
+        'lidar_xyz': ('0.06', '0.0', '0.18'),
+        'imu_xyz': ('0.0', '0.0', '0.05'),
+    },
+    'drone': {
+        'world': 'nav_3d_drone.sdf',
+        'cmd_vel_gz': '/nav_drone/gazebo/command/twist',
+        'odom_gz': '/model/nav_drone/odometry_3d',
+        'tf_gz': '/model/nav_drone/tf_3d',
+        'lidar_xyz': ('0.0', '0.0', '0.095'),
+        'imu_xyz': ('0.0', '0.0', '0.02'),
+    },
+}
+
+
 def launch_setup(context, *args, **kwargs):
     pkg_dir = get_package_share_directory('mpc_path_planning')
     ros_gz_sim_dir = get_package_share_directory('ros_gz_sim')
-    world_file = os.path.join(pkg_dir, 'worlds', 'nav_3d_test.sdf')
+
+    robot_type = LaunchConfiguration('robot_type').perform(context).strip().lower()
+    if robot_type not in ROBOT_SPECS:
+        robot_type = 'ugv'
+    spec = ROBOT_SPECS[robot_type]
+    world_file = os.path.join(pkg_dir, 'worlds', spec['world'])
 
     headless = LaunchConfiguration('headless').perform(context).lower() in ('true', '1', 'yes')
     publish_gt_tf = LaunchConfiguration('publish_gt_tf').perform(context).lower() in ('true', '1', 'yes')
@@ -32,20 +65,25 @@ def launch_setup(context, *args, **kwargs):
 
     bridge_args = [
         '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
-        '/model/nav_robot/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist',
-        '/model/nav_robot/odometry_3d@nav_msgs/msg/Odometry[gz.msgs.Odometry',
+        f"{spec['cmd_vel_gz']}@geometry_msgs/msg/Twist]gz.msgs.Twist",
+        f"{spec['odom_gz']}@nav_msgs/msg/Odometry[gz.msgs.Odometry",
         '/sim/lidar/points@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked',
         '/sim/imu@sensor_msgs/msg/Imu[gz.msgs.IMU',
     ]
     bridge_remaps = [
-        ('/model/nav_robot/cmd_vel', '/cmd_vel'),
-        ('/model/nav_robot/odometry_3d', '/odom'),
+        (spec['cmd_vel_gz'], '/cmd_vel'),
+        (spec['odom_gz'], '/odom'),
         ('/sim/lidar/points', lidar_topic),
         ('/sim/imu', '/imu'),
     ]
     if publish_gt_tf:
-        bridge_args.append('/model/nav_robot/tf_3d@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V')
-        bridge_remaps.append(('/model/nav_robot/tf_3d', '/tf'))
+        bridge_args.append(f"{spec['tf_gz']}@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V")
+        bridge_remaps.append((spec['tf_gz'], '/tf'))
+
+    if robot_type == 'quadruped':
+        for leg in ('fl', 'fr', 'rl', 'rr'):
+            bridge_args.append(f'/quadruped/joint/{leg}_hip/cmd_pos@std_msgs/msg/Float64]gz.msgs.Double')
+            bridge_args.append(f'/quadruped/joint/{leg}_knee/cmd_pos@std_msgs/msg/Float64]gz.msgs.Double')
 
     bridge_node = Node(
         package='ros_gz_bridge',
@@ -57,21 +95,23 @@ def launch_setup(context, *args, **kwargs):
         output='screen',
     )
 
+    lx, ly, lz = spec['lidar_xyz']
     lidar_tf_node = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
         name='lidar_static_tf',
-        arguments=['--x', '0.08', '--y', '0.0', '--z', '0.34',
+        arguments=['--x', lx, '--y', ly, '--z', lz,
                    '--roll', '0.0', '--pitch', '0.0', '--yaw', '0.0',
                    '--frame-id', 'base_link', '--child-frame-id', 'lidar_link'],
         parameters=[{'use_sim_time': True}],
     )
 
+    ix, iy, iz = spec['imu_xyz']
     imu_tf_node = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
         name='imu_static_tf',
-        arguments=['--x', '0.0', '--y', '0.0', '--z', '0.15',
+        arguments=['--x', ix, '--y', iy, '--z', iz,
                    '--roll', '0.0', '--pitch', '0.0', '--yaw', '0.0',
                    '--frame-id', 'base_link', '--child-frame-id', 'imu_link'],
         parameters=[{'use_sim_time': True}],
@@ -83,6 +123,17 @@ def launch_setup(context, *args, **kwargs):
         lidar_tf_node,
         imu_tf_node,
     ]
+
+    if robot_type == 'quadruped':
+        actions.append(
+            Node(
+                package='mpc_path_planning',
+                executable='quadruped_gait_node.py',
+                name='quadruped_gait_node',
+                output='screen',
+                parameters=[{'use_sim_time': True}],
+            )
+        )
 
     if publish_sim_map and map_pointcloud_topic:
         actions.append(
@@ -107,6 +158,7 @@ def launch_setup(context, *args, **kwargs):
                 PythonLaunchDescriptionSource(os.path.join(pkg_dir, 'launch', 'mpc_3d.launch.py')),
                 launch_arguments={
                     'use_sim_time': 'true',
+                    'robot_type': robot_type,
                     'planner_type': planner_type,
                     'pointcloud_topic': lidar_topic,
                     'map_pointcloud_topic': map_pointcloud_topic,
@@ -121,6 +173,7 @@ def launch_setup(context, *args, **kwargs):
                 PythonLaunchDescriptionSource(os.path.join(pkg_dir, 'launch', 'web_viewer.launch.py')),
                 launch_arguments={
                     'use_sim_time': 'true',
+                    'robot_type': robot_type,
                     'web_port': web_port,
                     'web_host': web_host,
                     'pointcloud_topic': lidar_topic,
@@ -135,6 +188,11 @@ def launch_setup(context, *args, **kwargs):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
+            'robot_type',
+            default_value='ugv',
+            description='Robot to simulate: ugv (4WD skid-steer), quadruped (holonomic 4-leg), or drone (3D quadrotor).',
+        ),
+        DeclareLaunchArgument(
             'headless',
             default_value='false',
             description='Run Gazebo server-only (-s) without GUI.',
@@ -147,7 +205,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'publish_sim_map',
             default_value='true',
-            description='Publish static 3D map PointCloud2 sampled from nav_3d_test.sdf (set false when SLAM publishes global_map).',
+            description='Publish static 3D map PointCloud2 sampled from world SDF (set false when SLAM publishes global_map).',
         ),
         DeclareLaunchArgument(
             'launch_nav',

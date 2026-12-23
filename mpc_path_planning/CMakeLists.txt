@@ -75,7 +75,9 @@ install(
 )
 
 install(
-  PROGRAMS scripts/sdf_map_cloud_pub.py
+  PROGRAMS
+    scripts/sdf_map_cloud_pub.py
+    scripts/quadruped_gait_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

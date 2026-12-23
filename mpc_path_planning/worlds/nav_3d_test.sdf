@@ -218,23 +218,24 @@
     </model>
 
     <!-- ================================================================ -->
-    <!-- Zone D: 3D Overhang Test                                         -->
-    <!--   - High Arch (clearance = 1.45m > robot_height 0.8m -> PASS)    -->
-    <!--   - Low Bar   (clearance = 0.42m < robot_height 0.8m -> BLOCK)   -->
+    <!-- Zone D: 3D Tunnel & Low Overhang Test                            -->
+    <!--   - Passable Tunnel (3.6m long, clearance = 1.35m > 0.8m -> PASS)-->
+    <!--   - Low Bar         (clearance = 0.42m < 0.8m -> BLOCK)          -->
     <!-- ================================================================ -->
     <model name="overhang_high_arch">
       <static>true</static>
       <pose>12.5 -3.5 0 0 0 0</pose>
       <link name="link">
-        <collision name="p1_c"><pose>0 -1.2 0.85 0 0 0</pose><geometry><box><size>0.35 0.35 1.7</size></box></geometry></collision>
-        <visual name="p1_v"><pose>0 -1.2 0.85 0 0 0</pose><geometry><box><size>0.35 0.35 1.7</size></box></geometry>
+        <!-- Tunnel side walls (3.6m long, inner width = 2.20m) -->
+        <collision name="p1_c"><pose>0 -1.25 0.825 0 0 0</pose><geometry><box><size>3.6 0.30 1.65</size></box></geometry></collision>
+        <visual name="p1_v"><pose>0 -1.25 0.825 0 0 0</pose><geometry><box><size>3.6 0.30 1.65</size></box></geometry>
           <material><ambient>0.20 0.62 0.36 1</ambient><diffuse>0.25 0.72 0.42 1</diffuse></material></visual>
-        <collision name="p2_c"><pose>0 1.2 0.85 0 0 0</pose><geometry><box><size>0.35 0.35 1.7</size></box></geometry></collision>
-        <visual name="p2_v"><pose>0 1.2 0.85 0 0 0</pose><geometry><box><size>0.35 0.35 1.7</size></box></geometry>
+        <collision name="p2_c"><pose>0 1.25 0.825 0 0 0</pose><geometry><box><size>3.6 0.30 1.65</size></box></geometry></collision>
+        <visual name="p2_v"><pose>0 1.25 0.825 0 0 0</pose><geometry><box><size>3.6 0.30 1.65</size></box></geometry>
           <material><ambient>0.20 0.62 0.36 1</ambient><diffuse>0.25 0.72 0.42 1</diffuse></material></visual>
-        <!-- Roof bottom at z = 1.45m (passable for 0.8m robot) -->
-        <collision name="roof_c"><pose>0 0 1.60 0 0 0</pose><geometry><box><size>1.4 2.75 0.30</size></box></geometry></collision>
-        <visual name="roof_v"><pose>0 0 1.60 0 0 0</pose><geometry><box><size>1.4 2.75 0.30</size></box></geometry>
+        <!-- Tunnel roof: underside at z = 1.35m, top at z = 1.65m (passable for 0.8m robot) -->
+        <collision name="roof_c"><pose>0 0 1.50 0 0 0</pose><geometry><box><size>3.6 2.80 0.30</size></box></geometry></collision>
+        <visual name="roof_v"><pose>0 0 1.50 0 0 0</pose><geometry><box><size>3.6 2.80 0.30</size></box></geometry>
           <material><ambient>0.20 0.62 0.36 1</ambient><diffuse>0.25 0.72 0.42 1</diffuse></material></visual>
       </link>
     </model>

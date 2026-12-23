@@ -57,15 +57,17 @@
         unknown_cost: 0.0
         z_window_below: 2.0
         z_window_above: 2.5
+        aerial_mode: false # ドローン向け空中障害物モード
+        aerial_clearance_below: 0.35
+        aerial_clearance_above: 0.35
 
-      # ロボットフットプリント設定 (base_link 基準の矩形 [m])
+      # ロボットフットプリント設定 (base_link 基準 [m])
       # ライブ点群からロボット本体の反射点を除外し、Web Viewer 上にもフットプリントを表示します
       robot_footprint:
         enable: true
-        front: 0.45
-        rear: 0.45
-        left: 0.38
-        right: 0.38
+        shape: "polygon" # "polygon" または "circle"
+        radius: 0.45 # shape: "circle" 時の半径 [m]
+        points: "[[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]]" # 頂点リスト [[x, y], ...]
 
       # ネットワーク転送用の最大数 (上限を超える場合は均等間引き)
       max_cloud_points: 100000

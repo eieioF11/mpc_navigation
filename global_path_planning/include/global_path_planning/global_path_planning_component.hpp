@@ -24,6 +24,7 @@
 #define USE_ROS2
 #include "common_utils/common_utils.hpp"
 // terrain 2.5D
+#include "mpc_terrain/footprint_ros_param.hpp"
 #include "mpc_terrain/terrain_map_25d.hpp"
 // OpenMP
 #include <omp.h>
@@ -61,7 +62,12 @@ namespace mpc_navigation {
       MAP_FRAME   = param<std::string>("global_path_planning.tf_frame.map_frame", "map");
       ROBOT_FRAME = param<std::string>("global_path_planning.tf_frame.robot_frame", "base_link");
       // setup
-      PLANNING_PERIOD           = param<double>("global_path_planning.planning_period", 0.1);
+      PLANNING_PERIOD           = param<double>("global_path_planning.planning_period", 0.2);
+      REPLAN_PERIOD             = param<double>("global_path_planning.replan_period", 1.5);
+      REPLAN_HYSTERESIS_RATIO   = std::clamp(param<double>("global_path_planning.replan_hysteresis_ratio", 0.15), 0.0, 0.9);
+      PATH_DEVIATION_THRESHOLD  = std::max(0.1, param<double>("global_path_planning.path_deviation_threshold", 0.8));
+      GOAL_CHANGE_THRESHOLD     = std::max(0.01, param<double>("global_path_planning.goal_change_threshold", 0.10));
+      SMOOTH_PATH               = param<bool>("global_path_planning.smooth_path", true);
       USE_3D_MAP                = param<bool>("global_path_planning.use_3d_map", false);
       std::string PATH_PLANNER  = param<std::string>("global_path_planning.path_planner", "a_star");
       double w                  = param<double>("global_path_planning.extension_a_star.weight", 0.04);
@@ -71,27 +77,26 @@ namespace mpc_navigation {
 
       if (USE_3D_MAP) {
         // 2.5D 地形マップ設定
-        terrain_config_.resolution        = param<double>("global_path_planning.terrain.resolution", 0.15);
-        terrain_config_.width             = param<double>("global_path_planning.terrain.width", 0.0);  // 0 で点群から自動決定
-        terrain_config_.height            = param<double>("global_path_planning.terrain.height", 0.0);
-        terrain_config_.robot_height      = param<double>("global_path_planning.terrain.robot_height", 0.8);
-        terrain_config_.ground_clearance  = param<double>("global_path_planning.terrain.ground_clearance", 0.12);
-        terrain_config_.max_step_height   = param<double>("global_path_planning.terrain.max_step_height", 0.15);
-        terrain_config_.max_slope_deg     = param<double>("global_path_planning.terrain.max_slope_deg", 25.0);
-        terrain_config_.inflation_radius  = param<double>("global_path_planning.terrain.inflation_radius", 0.35);
-        terrain_config_.slope_cost_weight = param<double>("global_path_planning.terrain.slope_cost_weight", 0.4);
-        terrain_config_.unknown_cost      = param<double>("global_path_planning.terrain.unknown_cost", 0.0);
-        terrain_config_.z_window_below          = param<double>("global_path_planning.terrain.z_window_below", 3.0);
-        terrain_config_.z_window_above          = param<double>("global_path_planning.terrain.z_window_above", 3.0);
-        terrain_config_.enable_footprint_filter = param<bool>("global_path_planning.robot_footprint.enable", true);
-        terrain_config_.footprint_front         = param<double>("global_path_planning.robot_footprint.front", 0.45);
-        terrain_config_.footprint_rear          = param<double>("global_path_planning.robot_footprint.rear", 0.45);
-        terrain_config_.footprint_left          = param<double>("global_path_planning.robot_footprint.left", 0.38);
-        terrain_config_.footprint_right         = param<double>("global_path_planning.robot_footprint.right", 0.38);
-        double terrain_cost_weight              = param<double>("global_path_planning.terrain.cost_weight", 5.0);
-        double terrain_slope_weight       = param<double>("global_path_planning.terrain.slope_weight", 2.0);
+        terrain_config_.resolution             = param<double>("global_path_planning.terrain.resolution", 0.15);
+        terrain_config_.width                  = param<double>("global_path_planning.terrain.width", 0.0); // 0 で点群から自動決定
+        terrain_config_.height                 = param<double>("global_path_planning.terrain.height", 0.0);
+        terrain_config_.robot_height           = param<double>("global_path_planning.terrain.robot_height", 0.8);
+        terrain_config_.ground_clearance       = param<double>("global_path_planning.terrain.ground_clearance", 0.12);
+        terrain_config_.max_step_height        = param<double>("global_path_planning.terrain.max_step_height", 0.15);
+        terrain_config_.max_slope_deg          = param<double>("global_path_planning.terrain.max_slope_deg", 25.0);
+        terrain_config_.inflation_radius       = param<double>("global_path_planning.terrain.inflation_radius", 0.35);
+        terrain_config_.slope_cost_weight      = param<double>("global_path_planning.terrain.slope_cost_weight", 0.15);
+        terrain_config_.unknown_cost           = param<double>("global_path_planning.terrain.unknown_cost", 0.0);
+        terrain_config_.z_window_below         = param<double>("global_path_planning.terrain.z_window_below", 3.0);
+        terrain_config_.z_window_above         = param<double>("global_path_planning.terrain.z_window_above", 3.0);
+        terrain_config_.aerial_mode            = param<bool>("global_path_planning.terrain.aerial_mode", false);
+        terrain_config_.aerial_clearance_below = param<double>("global_path_planning.terrain.aerial_clearance_below", 0.35);
+        terrain_config_.aerial_clearance_above = param<double>("global_path_planning.terrain.aerial_clearance_above", 0.35);
+        terrain_config_.footprint              = mpc_terrain::load_footprint_from_node(*this, "global_path_planning.robot_footprint");
+        double terrain_cost_weight             = param<double>("global_path_planning.terrain.cost_weight", 5.0);
+        double terrain_slope_weight            = param<double>("global_path_planning.terrain.slope_weight", 0.5);
 
-        terrain_planner_ = std::make_shared<planner::TerrainAStar>(terrain_cost_weight, terrain_slope_weight);
+        terrain_planner_ = std::make_shared<planner::TerrainAStar>(terrain_cost_weight, terrain_slope_weight, SMOOTH_PATH);
         terrain_planner_->set_log_level(logger_->level());
         terrain_planner_->set_timer([&]() { return now().seconds(); });
         terrain_planner_->set_time_out(time_out);
@@ -132,7 +137,13 @@ namespace mpc_navigation {
       // subscriber
       goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
           TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
-            end_ = Eigen::Vector3d(msg->pose.position.x, msg->pose.position.y, msg->pose.position.z);
+            const Eigen::Vector3d new_goal(msg->pose.position.x, msg->pose.position.y, msg->pose.position.z);
+            if (!end_ || (new_goal - end_.value()).norm() > GOAL_CHANGE_THRESHOLD) {
+              goal_changed_ = true;
+              active_path_3d_.clear();
+              active_path_2d_.clear();
+            }
+            end_ = new_goal;
           });
 
       if (USE_3D_MAP) {
@@ -224,8 +235,11 @@ namespace mpc_navigation {
         }
       } else {
         map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
-            MAP_TOPIC, rclcpp::QoS(10).reliable(),
-            [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { planner_->set_map(ros2_utils::make_gridmap(*msg)); });
+            MAP_TOPIC, rclcpp::QoS(10).reliable(), [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+              ext::GridMap gm = ros2_utils::make_gridmap(*msg);
+              latest_grid_map_ = gm;
+              planner_->set_map(gm);
+            });
       }
 
       timer_ = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
@@ -246,30 +260,94 @@ namespace mpc_navigation {
           return;
         }
 
+        const auto now_tp      = std::chrono::steady_clock::now();
+        const double since_rep = (last_replan_time_.time_since_epoch().count() > 0)
+                                     ? std::chrono::duration<double>(now_tp - last_replan_time_).count()
+                                     : 1e9;
+        const bool periodic_due = (REPLAN_PERIOD <= 0.0) || (since_rep >= REPLAN_PERIOD);
+
         const double t0 = now().seconds();
         if (USE_3D_MAP) {
-          std::vector<Eigen::Vector3d> path_3d;
+          bool published = false;
+          std::vector<Eigen::Vector3d> path_to_pub;
           {
             std::lock_guard<std::mutex> lock(terrain_mutex_);
             if (!terrain_map_) return;
             Eigen::Vector3d goal_3d = end_.value();
-            // RViz の 2D Goal Pose (z=0) でも地形表面高さへ自動スナップ
-            double z_ground = 0.0;
-            if (terrain_map_->get_elevation(goal_3d.x(), goal_3d.y(), z_ground)) {
-              if (std::abs(goal_3d.z()) < 1e-3) {
-                goal_3d.z() = z_ground;
+            // RViz の 2D Goal Pose (z=0) でも地形表面高さへ自動スナップ（空中モード時は現在高度を維持）
+            if (!terrain_config_.aerial_mode) {
+              double z_ground = 0.0;
+              if (terrain_map_->get_elevation(goal_3d.x(), goal_3d.y(), z_ground)) {
+                if (std::abs(goal_3d.z()) < 1e-3) {
+                  goal_3d.z() = z_ground;
+                }
+              }
+            } else if (std::abs(goal_3d.z()) < 1e-3) {
+              goal_3d.z() = std::max(0.8, start.z());
+            }
+
+            double active_cost      = std::numeric_limits<double>::infinity();
+            const bool active_valid = !goal_changed_ && !active_path_3d_.empty() &&
+                                      terrain_planner_->evaluate_path(active_path_3d_, start, PATH_DEVIATION_THRESHOLD, active_cost);
+
+            if (!active_valid || periodic_due) {
+              std::vector<Eigen::Vector3d> cand = terrain_planner_->planning(start, goal_3d);
+              last_replan_time_                 = now_tp;
+              goal_changed_                     = false;
+              if (!cand.empty()) {
+                bool accept = !active_valid;
+                if (!accept) {
+                  const double cand_cost = terrain_planner_->compute_path_cost(cand);
+                  if (cand_cost < active_cost * (1.0 - REPLAN_HYSTERESIS_RATIO)) {
+                    accept = true;
+                  }
+                }
+                if (accept) {
+                  active_path_3d_ = std::move(cand);
+                  path_to_pub     = active_path_3d_;
+                  published       = true;
+                }
               }
             }
-            path_3d = terrain_planner_->planning(start, goal_3d);
           }
-          calc_time_pub_->publish(ros2_utils::make_float32(static_cast<float>(now().seconds() - t0)));
-          if (!path_3d.empty()) {
-            path_pub_->publish(make_path_3d(path_3d));
+          if (published && !path_to_pub.empty()) {
+            calc_time_pub_->publish(ros2_utils::make_float32(static_cast<float>(now().seconds() - t0)));
+            path_pub_->publish(make_path_3d(path_to_pub));
+            last_path_pub_time_ = now_tp;
+          } else if (!active_path_3d_.empty() &&
+                     (last_path_pub_time_.time_since_epoch().count() == 0 ||
+                      std::chrono::duration<double>(now_tp - last_path_pub_time_).count() >= 1.0)) {
+            // 新規購読者（Web Viewer 等）向けに 1Hz で現在有効な同一経路を再送
+            path_pub_->publish(make_path_3d(active_path_3d_));
+            last_path_pub_time_ = now_tp;
           }
         } else {
-          std::vector<Eigen::Vector2d> path = planner_->planning(start.head<2>(), end_.value().head<2>());
-          calc_time_pub_->publish(ros2_utils::make_float32(static_cast<float>(now().seconds() - t0)));
-          path_pub_->publish(make_path(path));
+          double active_len       = std::numeric_limits<double>::infinity();
+          const bool active_valid = !goal_changed_ && !active_path_2d_.empty() &&
+                                    evaluate_path_2d(active_path_2d_, start.head<2>(), PATH_DEVIATION_THRESHOLD, active_len);
+          bool updated = false;
+          if (!active_valid || periodic_due) {
+            std::vector<Eigen::Vector2d> cand = planner_->planning(start.head<2>(), end_.value().head<2>());
+            last_replan_time_                 = now_tp;
+            goal_changed_                     = false;
+            if (cand.size() >= 2) {
+              double cand_len = path_length_2d(cand);
+              if (!active_valid || cand_len < active_len * (1.0 - REPLAN_HYSTERESIS_RATIO)) {
+                active_path_2d_ = std::move(cand);
+                updated         = true;
+              }
+            }
+          }
+          if (updated && !active_path_2d_.empty()) {
+            calc_time_pub_->publish(ros2_utils::make_float32(static_cast<float>(now().seconds() - t0)));
+            path_pub_->publish(make_path(active_path_2d_));
+            last_path_pub_time_ = now_tp;
+          } else if (!active_path_2d_.empty() &&
+                     (last_path_pub_time_.time_since_epoch().count() == 0 ||
+                      std::chrono::duration<double>(now_tp - last_path_pub_time_).count() >= 1.0)) {
+            path_pub_->publish(make_path(active_path_2d_));
+            last_path_pub_time_ = now_tp;
+          }
         }
       });
 
@@ -279,6 +357,9 @@ namespace mpc_navigation {
             res->message = req->data ? "planner reset!" : " ";
             if (req->data) {
               end_ = std::nullopt;
+              active_path_3d_.clear();
+              active_path_2d_.clear();
+              goal_changed_ = false;
               RCLCPP_INFO(get_logger(), "planner reset!");
             }
           });
@@ -289,6 +370,9 @@ namespace mpc_navigation {
             res->success = true;
             res->message = "global_path_planning stop!";
             end_         = std::nullopt;
+            active_path_3d_.clear();
+            active_path_2d_.clear();
+            goal_changed_ = false;
             RCLCPP_INFO(get_logger(), "global_path_planning end!");
           });
     }
@@ -296,11 +380,23 @@ namespace mpc_navigation {
   private:
     std::string MAP_FRAME;
     std::string ROBOT_FRAME;
-    double PLANNING_PERIOD;
-    bool USE_3D_MAP = false;
+    double PLANNING_PERIOD          = 0.2;
+    double REPLAN_PERIOD            = 1.5;
+    double REPLAN_HYSTERESIS_RATIO  = 0.15;
+    double PATH_DEVIATION_THRESHOLD = 0.8;
+    double GOAL_CHANGE_THRESHOLD    = 0.10;
+    bool SMOOTH_PATH                = true;
+    bool USE_3D_MAP                 = false;
     mpc_terrain::TerrainMapConfig terrain_config_;
     Eigen::Vector3d last_robot_pos_ = Eigen::Vector3d::Zero();
     double last_robot_yaw_          = 0.0;
+    // 経路安定化用キャッシュ
+    std::vector<Eigen::Vector3d> active_path_3d_;
+    std::vector<Eigen::Vector2d> active_path_2d_;
+    std::optional<ext::GridMap> latest_grid_map_;
+    bool goal_changed_ = false;
+    std::chrono::steady_clock::time_point last_replan_time_{};
+    std::chrono::steady_clock::time_point last_path_pub_time_{};
     // log
     std::shared_ptr<spdlog::logger> logger_;
     // timer
@@ -332,6 +428,42 @@ namespace mpc_navigation {
     std::mutex terrain_mutex_;
 
     std::optional<Eigen::Vector3d> end_;
+
+    static double path_length_2d(const std::vector<Eigen::Vector2d>& path) {
+      double len = 0.0;
+      for (size_t i = 0; i + 1 < path.size(); ++i) {
+        len += (path[i + 1] - path[i]).norm();
+      }
+      return len;
+    }
+
+    bool evaluate_path_2d(const std::vector<Eigen::Vector2d>& path, const Eigen::Vector2d& robot_xy, double max_dev, double& rem_len) const {
+      rem_len = std::numeric_limits<double>::infinity();
+      if (path.size() < 2) return false;
+      size_t near_idx = 0;
+      double min_d    = std::numeric_limits<double>::infinity();
+      for (size_t i = 0; i < path.size(); ++i) {
+        const double d = (path[i] - robot_xy).norm();
+        if (d < min_d) {
+          min_d    = d;
+          near_idx = i;
+        }
+      }
+      if (min_d > max_dev) return false;
+      double len = 0.0;
+      for (size_t i = near_idx; i + 1 < path.size(); ++i) {
+        len += (path[i + 1] - path[i]).norm();
+        if (latest_grid_map_) {
+          const auto& gm             = latest_grid_map_.value();
+          const Eigen::Vector2d gpos = gm.get_grid_pos(path[i + 1].x(), path[i + 1].y());
+          if (0 <= gpos.x() && gpos.x() < static_cast<double>(gm.col()) && 0 <= gpos.y() && gpos.y() < static_cast<double>(gm.row())) {
+            if (gm.is_wall(gpos) || gm.at(gpos) >= 85) return false;
+          }
+        }
+      }
+      rem_len = len;
+      return true;
+    }
 
     static spdlog::level::level_enum parse_log_level(std::string level_str) {
       std::transform(level_str.begin(), level_str.end(), level_str.begin(),

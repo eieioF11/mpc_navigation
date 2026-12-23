@@ -71,8 +71,12 @@
         <div class="goal-grid-inputs">
           <label>X [m]<input type="number" id="goal-input-x" value="1.0" step="0.1" /></label>
           <label>Y [m]<input type="number" id="goal-input-y" value="0.0" step="0.1" /></label>
-          <label>Z [m]<input type="number" id="goal-input-z" value="0.0" step="0.1" /></label>
+          <label>Z [m]<input type="number" id="goal-input-z" value="1.2" step="0.1" /></label>
           <label>Yaw [deg]<input type="number" id="goal-input-yaw" value="0.0" step="5.0" /></label>
+        </div>
+        <div class="ctrl-group">
+          <label for="goal-pop-z-slider">Target Altitude Z: <span id="val-goal-pop-z">1.2</span> m</label>
+          <input type="range" id="goal-pop-z-slider" min="0.2" max="5.0" step="0.1" value="1.2" />
         </div>
         <label class="ctrl-check"><input type="checkbox" id="goal-snap-terrain" checked /> Auto-snap Z to 2.5D Terrain</label>
         <div class="btn-row">
@@ -226,9 +230,32 @@
 
     <!-- Main Workspace -->
     <main class="workspace">
-      <!-- Goal Mode Banner -->
+      <!-- Goal Mode Banner + Target Altitude Slider -->
       <div class="goal-mode-banner hidden" id="goal-mode-banner">
-        GOAL MODE: Click &amp; Drag on map to set Goal (Position + Yaw) &bull; Esc to cancel
+        <div class="goal-banner-title">
+          GOAL MODE: Click &amp; Drag on map (Position + Yaw) &bull; Shift+Wheel: Z &bull; Esc: Cancel
+        </div>
+        <div class="goal-alt-controls">
+          <div class="alt-mode-pill" id="goal-z-mode-pill" title="Height reference mode">
+            <button type="button" data-zmode="terrain" class="active">Terrain</button>
+            <button type="button" data-zmode="agl">AGL (+&Delta;Z)</button>
+            <button type="button" data-zmode="abs">Abs Z</button>
+          </div>
+          <div class="alt-slider-wrap" id="goal-alt-slider-wrap">
+            <span class="alt-slider-label" id="goal-z-label">Z</span>
+            <input type="range" id="goal-z-slider" min="0.2" max="5.0" step="0.1" value="1.2" />
+            <span class="alt-slider-val" id="val-goal-z">1.2 m</span>
+          </div>
+          <div class="alt-presets" id="goal-z-presets">
+            <button type="button" data-z="0.8">0.8</button>
+            <button type="button" data-z="1.2">1.2</button>
+            <button type="button" data-z="2.0">2.0</button>
+            <button type="button" data-z="3.0">3.0</button>
+          </div>
+          <button type="button" class="alt-apply-btn" id="btn-goal-apply-z-here" title="Send vertical altitude goal at current robot XY">
+            Set Z Here
+          </button>
+        </div>
       </div>
 
       <!-- 3D Navigation View -->
@@ -314,6 +341,21 @@
                 <input type="number" id="ctrl-z-min" value="-0.5" step="0.5" />
                 <span>~</span>
                 <input type="number" id="ctrl-z-max" value="3.0" step="0.5" />
+              </div>
+            </div>
+            <div class="ctrl-group">
+              <label for="ctrl-goal-z-mode">Goal Height Mode</label>
+              <select id="ctrl-goal-z-mode">
+                <option value="terrain" selected>Terrain Surface (UGV / Quadruped)</option>
+                <option value="agl">AGL: Terrain + Offset (Drone)</option>
+                <option value="abs">Absolute World Z (Drone)</option>
+              </select>
+            </div>
+            <div class="ctrl-group">
+              <label for="ctrl-goal-z">Goal Altitude (Z / &Delta;Z): <span id="val-ctrl-goal-z">1.2</span> m</label>
+              <div class="inline-row">
+                <input type="range" id="ctrl-goal-z" min="0.2" max="5.0" step="0.1" value="1.2" />
+                <button class="mini-btn primary" id="btn-ctrl-apply-z" title="Climb/Descend to this altitude at current XY">Set Z</button>
               </div>
             </div>
             <div class="ctrl-divider"></div>

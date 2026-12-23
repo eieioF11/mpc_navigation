@@ -92,6 +92,10 @@
     zMax: 3.0,
     goalMode: false,
     goalPreview: null, // { x, y, z, yaw } while dragging
+    aerialMode: false,
+    goalZMode: "terrain", // "terrain" | "agl" | "abs"
+    goalZModeUserSet: false,
+    goalZ: 1.2, // [m] target altitude (Abs Z) or offset above terrain (AGL)
     showHorizon: true,
     horizon: {
       enabled: false,
@@ -115,10 +119,9 @@
     },
     footprint: {
       enable: true,
-      front: 0.45,
-      rear: 0.45,
-      left: 0.38,
-      right: 0.38,
+      shape: "polygon", // "polygon" | "circle"
+      radius: 0.45,
+      points: [[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]],
     },
     hasPose: false,
     mapPose: identityMat4(),
@@ -785,7 +788,7 @@
       }
     }
 
-    raycastWorld(clientX, clientY, fallbackZ) {
+    raycastWorld(clientX, clientY, fallbackZ, forcePlane = false) {
       if (!this.lastInvVP) return null;
       const rect = this.canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return null;
@@ -803,9 +806,9 @@
       if (len < 1e-6) return null;
       dx /= len; dy /= len; dz /= len;
 
-      // 1. Try raymarching against 3D TerrainMap25D if loaded
+      // 1. Try raymarching against 3D TerrainMap25D if loaded (skip when placing Abs Z on horizontal plane)
       const t = state.terrain;
-      if (t && Math.abs(dz) > 1e-4) {
+      if (!forcePlane && t && Math.abs(dz) > 1e-4) {
         const minX = t.originX, maxX = t.originX + t.width * t.resolution;
         const minY = t.originY, maxY = t.originY + t.height * t.resolution;
         const step = Math.max(0.08, t.resolution * 0.6);
@@ -858,6 +861,7 @@
       if (dist <= 0 || dist > 500) return null;
       const hx = pNear[0] + dx * dist;
       const hy = pNear[1] + dy * dist;
+      if (forcePlane) return [hx, hy, zPlane];
       const hez = getTerrainElevation(hx, hy);
       return [hx, hy, hez !== null ? hez : zPlane];
     }
@@ -898,10 +902,12 @@
 
       c.addEventListener("mousedown", (e) => {
         if (state.goalMode && e.button === 0 && !e.shiftKey) {
-          const hit = this.raycastWorld(e.clientX, e.clientY, state.robotPos[2]);
+          const isAbs = (state.goalZMode === "abs");
+          const hit = this.raycastWorld(e.clientX, e.clientY, isAbs ? state.goalZ : state.robotPos[2], isAbs);
           if (hit) {
+            const gz = computeGoalHeight(hit[0], hit[1], hit[2]);
             goalDragging = true;
-            state.goalPreview = { x: hit[0], y: hit[1], z: hit[2], yaw: state.robotYaw || 0 };
+            state.goalPreview = { x: hit[0], y: hit[1], z: gz, yaw: state.robotYaw || 0 };
           }
           return;
         }
@@ -913,7 +919,7 @@
 
       window.addEventListener("mousemove", (e) => {
         if (goalDragging && state.goalPreview) {
-          const hit = this.raycastWorld(e.clientX, e.clientY, state.goalPreview.z);
+          const hit = this.raycastWorld(e.clientX, e.clientY, state.goalPreview.z, true);
           if (hit) {
             const dx = hit[0] - state.goalPreview.x;
             const dy = hit[1] - state.goalPreview.y;
@@ -937,7 +943,7 @@
           const g = state.goalPreview;
           goalDragging = false;
           state.goalPreview = null;
-          submitGoalPose(g.x, g.y, g.z, g.yaw, true);
+          submitInteractiveGoal(g.x, g.y, g.z, g.yaw);
           setGoalMode(false);
         }
         dragging = false;
@@ -945,6 +951,15 @@
 
       c.addEventListener("wheel", (e) => {
         e.preventDefault();
+        if (state.goalMode && (e.shiftKey || goalDragging)) {
+          const step = e.deltaY < 0 ? 0.1 : -0.1;
+          if (state.goalZMode === "terrain") setGoalZMode("abs", true);
+          setGoalZ(state.goalZ + step);
+          if (state.goalPreview) {
+            state.goalPreview.z = computeGoalHeight(state.goalPreview.x, state.goalPreview.y, state.goalPreview.z);
+          }
+          return;
+        }
         this._zoom(e.deltaY > 0 ? 1.12 : 0.89);
       }, { passive: false });
 
@@ -956,10 +971,12 @@
       c.addEventListener("touchstart", (e) => {
         e.preventDefault();
         if (state.goalMode && e.touches.length === 1) {
-          const hit = this.raycastWorld(e.touches[0].clientX, e.touches[0].clientY, state.robotPos[2]);
+          const isAbs = (state.goalZMode === "abs");
+          const hit = this.raycastWorld(e.touches[0].clientX, e.touches[0].clientY, isAbs ? state.goalZ : state.robotPos[2], isAbs);
           if (hit) {
+            const gz = computeGoalHeight(hit[0], hit[1], hit[2]);
             goalDragging = true;
-            state.goalPreview = { x: hit[0], y: hit[1], z: hit[2], yaw: state.robotYaw || 0 };
+            state.goalPreview = { x: hit[0], y: hit[1], z: gz, yaw: state.robotYaw || 0 };
           }
           return;
         }
@@ -1019,7 +1036,7 @@
           const g = state.goalPreview;
           goalDragging = false;
           state.goalPreview = null;
-          submitGoalPose(g.x, g.y, g.z, g.yaw, true);
+          submitInteractiveGoal(g.x, g.y, g.z, g.yaw);
           setGoalMode(false);
           return;
         }
@@ -1050,7 +1067,23 @@
         );
       }
 
-      // Vertical pin
+      // Vertical pin & aerial altitude drop-line to ground
+      const ez = getTerrainElevation(x, y);
+      const groundZ = (ez !== null ? ez : 0.0) + 0.03;
+      if (z > groundZ + 0.12) {
+        // Drop-line from aerial goal down to ground + ground footprint ring
+        const da = a * 0.65;
+        verts.push(x, y, groundZ, r, g, b, da, x, y, z, r, g, b, da);
+        const gr = radius * 0.65;
+        for (let i = 0; i < 12; i++) {
+          const a0 = (i / 12) * Math.PI * 2;
+          const a1 = ((i + 1) / 12) * Math.PI * 2;
+          verts.push(
+            x + Math.cos(a0) * gr, y + Math.sin(a0) * gr, groundZ, r, g, b, da * 0.75,
+            x + Math.cos(a1) * gr, y + Math.sin(a1) * gr, groundZ, r, g, b, da * 0.75
+          );
+        }
+      }
       if (verticalPin) {
         pushSeg(x, y, z, x, y, z + 0.75);
       }
@@ -1091,60 +1124,96 @@
     _drawFootprint(vp) {
       if (!state.hasPose || !state.layers.footprint || !state.footprint) return;
       const fp = state.footprint;
-      const f = Number(fp.front) || 0;
-      const b = Number(fp.rear) || 0;
-      const l = Number(fp.left) || 0;
-      const r = Number(fp.right) || 0;
-      if (f + b <= 1e-4 || l + r <= 1e-4) return;
-
       const gl = this.gl;
       const mvp = mat4Multiply(vp, state.mapPose);
       const z = 0.05;
       const active = fp.enable !== false;
+      const fillCol  = active ? [0.13, 0.83, 0.93, 0.18] : [0.58, 0.64, 0.72, 0.12];
+      const edgeCol  = active ? [0.15, 0.90, 1.00, 1.0]  : [0.64, 0.70, 0.78, 0.85];
+      const frontCol = active ? [0.25, 1.00, 0.55, 1.0]  : [0.95, 0.75, 0.30, 0.90];
 
-      // Semi-transparent footprint polygon fill
-      const fillCol = active ? [0.13, 0.83, 0.93, 0.18] : [0.58, 0.64, 0.72, 0.12];
-      const fillVerts = new Float32Array([
-         f,  l, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
-         f, -r, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
-        -b, -r, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
-         f,  l, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
-        -b, -r, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
-        -b,  l, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
-      ]);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.footprintFill.vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, fillVerts, gl.DYNAMIC_DRAW);
-      this.buffers.footprintFill.count = 6;
-      gl.depthMask(false);
-      this._drawColored(this.buffers.footprintFill, mvp, 1.0, gl.TRIANGLES);
-      gl.depthMask(true);
-
-      // Outline (front edge highlighted in green, sides & rear in cyan; muted when filter disabled)
-      const edgeCol  = active ? [0.15, 0.90, 1.00, 1.0] : [0.64, 0.70, 0.78, 0.85];
-      const frontCol = active ? [0.25, 1.00, 0.55, 1.0] : [0.95, 0.75, 0.30, 0.90];
+      const isCircle = (fp.shape === "circle") || !Array.isArray(fp.points) || fp.points.length < 3;
+      const fillVerts = [];
       const lines = [];
       const pushSeg = (x0, y0, x1, y1, col) => {
         lines.push(x0, y0, z + 0.005, col[0], col[1], col[2], col[3]);
         lines.push(x1, y1, z + 0.005, col[0], col[1], col[2], col[3]);
       };
-      // Front edge (+X)
-      pushSeg( f,  l,  f, -r, frontCol);
-      // Right, rear, left edges
-      pushSeg( f, -r, -b, -r, edgeCol);
-      pushSeg(-b, -r, -b,  l, edgeCol);
-      pushSeg(-b,  l,  f,  l, edgeCol);
-      // Subtle forward direction chevron inside front half
-      const midY = 0.5 * (l - r);
-      const halfW = 0.28 * (l + r);
-      const tipX = f * 0.88;
-      const baseX = f * 0.45;
-      pushSeg(baseX, midY + halfW, tipX, midY, frontCol);
-      pushSeg(baseX, midY - halfW, tipX, midY, frontCol);
 
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.footprint.vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.DYNAMIC_DRAW);
-      this.buffers.footprint.count = lines.length / 7;
-      this._drawColored(this.buffers.footprint, mvp, 1.0, gl.LINES);
+      if (isCircle) {
+        const rad = Number(fp.radius) || 0;
+        if (rad <= 1e-4) return;
+        const segs = 36;
+        for (let i = 0; i < segs; i++) {
+          const a0 = (i / segs) * Math.PI * 2;
+          const a1 = ((i + 1) / segs) * Math.PI * 2;
+          const x0 = Math.cos(a0) * rad, y0 = Math.sin(a0) * rad;
+          const x1 = Math.cos(a1) * rad, y1 = Math.sin(a1) * rad;
+          fillVerts.push(
+            0,  0,  z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
+            x0, y0, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
+            x1, y1, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3]
+          );
+          // Highlight front arc (~+-30 deg around +X) in green
+          const midA = 0.5 * (a0 + a1);
+          const isFrontArc = (midA <= 0.52 || midA >= Math.PI * 2 - 0.52);
+          pushSeg(x0, y0, x1, y1, isFrontArc ? frontCol : edgeCol);
+        }
+        // Forward heading line + chevron
+        pushSeg(0, 0, rad * 0.95, 0, frontCol);
+        pushSeg(rad * 0.62,  rad * 0.24, rad * 0.92, 0, frontCol);
+        pushSeg(rad * 0.62, -rad * 0.24, rad * 0.92, 0, frontCol);
+      } else {
+        const pts = fp.points;
+        const n = pts.length;
+        // Centroid for triangle-fan fill
+        let cx = 0, cy = 0, maxX = -1e9, minY = 1e9, maxY = -1e9;
+        for (let i = 0; i < n; i++) {
+          const px = Number(pts[i][0]) || 0;
+          const py = Number(pts[i][1]) || 0;
+          cx += px; cy += py;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+        }
+        cx /= n; cy /= n;
+
+        for (let i = 0; i < n; i++) {
+          const p0 = pts[i];
+          const p1 = pts[(i + 1) % n];
+          const x0 = Number(p0[0]) || 0, y0 = Number(p0[1]) || 0;
+          const x1 = Number(p1[0]) || 0, y1 = Number(p1[1]) || 0;
+          fillVerts.push(
+            cx, cy, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
+            x0, y0, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3],
+            x1, y1, z, fillCol[0], fillCol[1], fillCol[2], fillCol[3]
+          );
+          const isFrontEdge = (x0 >= maxX - 0.02 && x1 >= maxX - 0.02);
+          pushSeg(x0, y0, x1, y1, isFrontEdge ? frontCol : edgeCol);
+        }
+        // Subtle forward chevron toward +X
+        const midY = 0.5 * (minY + maxY);
+        const halfW = 0.24 * Math.max(0.1, maxY - minY);
+        const tipX = maxX * 0.88;
+        const baseX = cx + (maxX - cx) * 0.42;
+        pushSeg(baseX, midY + halfW, tipX, midY, frontCol);
+        pushSeg(baseX, midY - halfW, tipX, midY, frontCol);
+      }
+
+      if (fillVerts.length > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.footprintFill.vbo);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(fillVerts), gl.DYNAMIC_DRAW);
+        this.buffers.footprintFill.count = fillVerts.length / 7;
+        gl.depthMask(false);
+        this._drawColored(this.buffers.footprintFill, mvp, 1.0, gl.TRIANGLES);
+        gl.depthMask(true);
+      }
+      if (lines.length > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.footprint.vbo);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.DYNAMIC_DRAW);
+        this.buffers.footprint.count = lines.length / 7;
+        this._drawColored(this.buffers.footprint, mvp, 1.0, gl.LINES);
+      }
     }
 
     render() {
@@ -1499,31 +1568,51 @@
         this._drawArrow2D(ctx, state.goalPreview.x, state.goalPreview.y, state.goalPreview.yaw, "#22c55e", "#ffffff", 13);
       }
 
-      // 5. Robot Footprint & Arrow
+      // 5. Robot Footprint (Polygon or Circle) & Arrow
       if (state.hasPose && state.layers.footprint && state.footprint) {
         const fp = state.footprint;
-        const f = Number(fp.front) || 0;
-        const b = Number(fp.rear) || 0;
-        const l = Number(fp.left) || 0;
-        const r = Number(fp.right) || 0;
-        if (f + b > 1e-4 && l + r > 1e-4) {
-          const rx = state.robotPos[0];
-          const ry = state.robotPos[1];
-          const c = Math.cos(state.robotYaw);
-          const s = Math.sin(state.robotYaw);
-          const toCanvas = (lx, ly) => this.worldToCanvas(rx + c * lx - s * ly, ry + s * lx + c * ly);
-          const pFL = toCanvas( f,  l);
-          const pFR = toCanvas( f, -r);
-          const pRR = toCanvas(-b, -r);
-          const pRL = toCanvas(-b,  l);
-          const active = fp.enable !== false;
+        const rx = state.robotPos[0];
+        const ry = state.robotPos[1];
+        const c = Math.cos(state.robotYaw);
+        const s = Math.sin(state.robotYaw);
+        const active = fp.enable !== false;
+        const isCircle = (fp.shape === "circle") || !Array.isArray(fp.points) || fp.points.length < 3;
 
-          ctx.save();
+        ctx.save();
+        if (isCircle) {
+          const rad = Number(fp.radius) || 0;
+          if (rad > 1e-4 && this.meta.resolution > 1e-6) {
+            const [cx, cy] = this.worldToCanvas(rx, ry);
+            const rPx = (rad / this.meta.resolution) * this.scale;
+            ctx.beginPath();
+            ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+            ctx.fillStyle = active ? "rgba(34, 211, 238, 0.16)" : "rgba(148, 163, 184, 0.12)";
+            ctx.fill();
+            ctx.strokeStyle = active ? "#22d3ee" : "#94a3b8";
+            ctx.lineWidth = 2.0;
+            ctx.stroke();
+
+            // Forward heading arc highlight
+            ctx.beginPath();
+            ctx.arc(cx, cy, rPx, -state.robotYaw - 0.52, -state.robotYaw + 0.52);
+            ctx.strokeStyle = active ? "#4ade80" : "#f59e0b";
+            ctx.lineWidth = 3.0;
+            ctx.stroke();
+          }
+        } else {
+          const pts = fp.points;
+          const toCanvas = (lx, ly) => this.worldToCanvas(rx + c * lx - s * ly, ry + s * lx + c * ly);
+          let maxX = -1e9;
+          for (let i = 0; i < pts.length; i++) {
+            const lx = Number(pts[i][0]) || 0;
+            if (lx > maxX) maxX = lx;
+          }
           ctx.beginPath();
-          ctx.moveTo(pFL[0], pFL[1]);
-          ctx.lineTo(pFR[0], pFR[1]);
-          ctx.lineTo(pRR[0], pRR[1]);
-          ctx.lineTo(pRL[0], pRL[1]);
+          for (let i = 0; i < pts.length; i++) {
+            const p = toCanvas(Number(pts[i][0]) || 0, Number(pts[i][1]) || 0);
+            if (i === 0) ctx.moveTo(p[0], p[1]);
+            else ctx.lineTo(p[0], p[1]);
+          }
           ctx.closePath();
           ctx.fillStyle = active ? "rgba(34, 211, 238, 0.16)" : "rgba(148, 163, 184, 0.12)";
           ctx.fill();
@@ -1531,15 +1620,23 @@
           ctx.lineWidth = 2.0;
           ctx.stroke();
 
-          // Highlight front edge (+X)
-          ctx.beginPath();
-          ctx.moveTo(pFL[0], pFL[1]);
-          ctx.lineTo(pFR[0], pFR[1]);
+          // Highlight front-most edge (+X)
           ctx.strokeStyle = active ? "#4ade80" : "#f59e0b";
           ctx.lineWidth = 3.0;
-          ctx.stroke();
-          ctx.restore();
+          for (let i = 0; i < pts.length; i++) {
+            const a = pts[i];
+            const b = pts[(i + 1) % pts.length];
+            if ((Number(a[0]) || 0) >= maxX - 0.02 && (Number(b[0]) || 0) >= maxX - 0.02) {
+              const p0 = toCanvas(Number(a[0]) || 0, Number(a[1]) || 0);
+              const p1 = toCanvas(Number(b[0]) || 0, Number(b[1]) || 0);
+              ctx.beginPath();
+              ctx.moveTo(p0[0], p0[1]);
+              ctx.lineTo(p1[0], p1[1]);
+              ctx.stroke();
+            }
+          }
         }
+        ctx.restore();
       }
       if (state.hasPose) {
         this._drawArrow2D(ctx, state.robotPos[0], state.robotPos[1], state.robotYaw, "#ef4444", "#ffffff", 11);
@@ -1556,8 +1653,9 @@
         if (state.goalMode && e.button === 0) {
           const hit = this.clientToWorld(e.clientX, e.clientY);
           if (hit) {
+            const gz = computeGoalHeight(hit[0], hit[1], hit[2]);
             goalDragging = true;
-            state.goalPreview = { x: hit[0], y: hit[1], z: hit[2], yaw: state.robotYaw || 0 };
+            state.goalPreview = { x: hit[0], y: hit[1], z: gz, yaw: state.robotYaw || 0 };
           }
           return;
         }
@@ -1589,7 +1687,7 @@
           const g = state.goalPreview;
           goalDragging = false;
           state.goalPreview = null;
-          submitGoalPose(g.x, g.y, g.z, g.yaw, true);
+          submitInteractiveGoal(g.x, g.y, g.z, g.yaw);
           setGoalMode(false);
         }
         dragging = false;
@@ -1615,8 +1713,9 @@
         if (state.goalMode && e.touches.length === 1) {
           const hit = this.clientToWorld(e.touches[0].clientX, e.touches[0].clientY);
           if (hit) {
+            const gz = computeGoalHeight(hit[0], hit[1], hit[2]);
             goalDragging = true;
-            state.goalPreview = { x: hit[0], y: hit[1], z: hit[2], yaw: state.robotYaw || 0 };
+            state.goalPreview = { x: hit[0], y: hit[1], z: gz, yaw: state.robotYaw || 0 };
           }
           return;
         }
@@ -1688,7 +1787,7 @@
           const g = state.goalPreview;
           goalDragging = false;
           state.goalPreview = null;
-          submitGoalPose(g.x, g.y, g.z, g.yaw, true);
+          submitInteractiveGoal(g.x, g.y, g.z, g.yaw);
           setGoalMode(false);
           return;
         }
@@ -1716,7 +1815,19 @@
     document.getElementById("canvas-grid2d").classList.toggle("goal-cursor", state.goalMode);
   }
 
-  function submitGoalPose(x, y, z, yawRad, snapTerrain) {
+  function computeGoalHeight(wx, wy, fallbackZ) {
+    if (state.goalZMode === "abs") {
+      return state.goalZ;
+    }
+    const ez = getTerrainElevation(wx, wy);
+    const baseZ = (ez !== null) ? ez : (Number.isFinite(fallbackZ) ? fallbackZ : 0.0);
+    if (state.goalZMode === "agl") {
+      return baseZ + state.goalZ;
+    }
+    return baseZ;
+  }
+
+  function submitGoalPose(x, y, z, yawRad, snapTerrain, zOffset = 0.0) {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(yawRad)) {
       showToast("Invalid goal coordinates.", "error");
       return;
@@ -1727,8 +1838,123 @@
       z: Number((Number.isFinite(z) ? z : 0).toFixed(4)),
       yaw: Number(yawRad.toFixed(4)),
       snap_terrain: Boolean(snapTerrain),
+      z_offset: Number((Number.isFinite(zOffset) ? zOffset : 0).toFixed(4)),
     });
   }
+
+  function submitInteractiveGoal(x, y, z, yawRad) {
+    if (state.goalZMode === "abs") {
+      submitGoalPose(x, y, state.goalZ, yawRad, false, 0.0);
+    } else if (state.goalZMode === "agl") {
+      submitGoalPose(x, y, z, yawRad, true, state.goalZ);
+    } else {
+      submitGoalPose(x, y, z, yawRad, true, 0.0);
+    }
+  }
+
+  function syncGoalAltitudeUi() {
+    const zStr = state.goalZ.toFixed(1);
+    const zSlider = document.getElementById("goal-z-slider");
+    const ctrlSlider = document.getElementById("ctrl-goal-z");
+    const popSlider = document.getElementById("goal-pop-z-slider");
+    const popInput = document.getElementById("goal-input-z");
+    if (zSlider) zSlider.value = zStr;
+    if (ctrlSlider) ctrlSlider.value = zStr;
+    if (popSlider) popSlider.value = zStr;
+    if (popInput && document.activeElement !== popInput) popInput.value = zStr;
+
+    const valBanner = document.getElementById("val-goal-z");
+    const valCtrl = document.getElementById("val-ctrl-goal-z");
+    const valPop = document.getElementById("val-goal-pop-z");
+    const lblBanner = document.getElementById("goal-z-label");
+    if (valBanner) valBanner.textContent = (state.goalZMode === "agl" ? `+${zStr} m` : `${zStr} m`);
+    if (valCtrl) valCtrl.textContent = zStr;
+    if (valPop) valPop.textContent = zStr;
+    if (lblBanner) lblBanner.textContent = (state.goalZMode === "agl" ? "ΔZ" : "Z");
+
+    const modeSelect = document.getElementById("ctrl-goal-z-mode");
+    if (modeSelect) modeSelect.value = state.goalZMode;
+    document.querySelectorAll("#goal-z-mode-pill button").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.zmode === state.goalZMode);
+    });
+    const sliderWrap = document.getElementById("goal-alt-slider-wrap");
+    if (sliderWrap) sliderWrap.classList.toggle("disabled", state.goalZMode === "terrain");
+  }
+
+  function setGoalZ(val) {
+    const clamped = Math.max(0.2, Math.min(5.0, Math.round(Number(val) * 10) / 10));
+    if (!Number.isFinite(clamped)) return;
+    state.goalZ = clamped;
+    syncGoalAltitudeUi();
+  }
+
+  function setGoalZMode(mode, byUser = true) {
+    if (mode !== "terrain" && mode !== "agl" && mode !== "abs") return;
+    state.goalZMode = mode;
+    if (byUser) state.goalZModeUserSet = true;
+    const snapCb = document.getElementById("goal-snap-terrain");
+    if (snapCb) snapCb.checked = (mode === "terrain");
+    syncGoalAltitudeUi();
+  }
+
+  function applyGoalAltitudeHere() {
+    if (!state.hasPose) {
+      showToast("Waiting for robot pose (TF).", "error");
+      return;
+    }
+    const rx = state.robotPos[0];
+    const ry = state.robotPos[1];
+    const rz = state.robotPos[2];
+    const ryaw = state.robotYaw || 0;
+    if (state.goalZMode === "terrain") {
+      // Even if user kept "terrain" mode, "Set Z Here" explicitly commands the slider altitude
+      submitGoalPose(rx, ry, state.goalZ, ryaw, false, 0.0);
+    } else if (state.goalZMode === "agl") {
+      const gz = computeGoalHeight(rx, ry, rz);
+      submitGoalPose(rx, ry, gz, ryaw, true, state.goalZ);
+    } else {
+      submitGoalPose(rx, ry, state.goalZ, ryaw, false, 0.0);
+    }
+  }
+
+  document.querySelectorAll("#goal-z-mode-pill button").forEach((btn) => {
+    btn.addEventListener("click", () => setGoalZMode(btn.dataset.zmode, true));
+  });
+  document.getElementById("ctrl-goal-z-mode").addEventListener("change", (e) => {
+    setGoalZMode(e.target.value, true);
+  });
+  document.getElementById("goal-z-slider").addEventListener("input", (e) => {
+    if (state.goalZMode === "terrain") setGoalZMode(state.aerialMode ? "agl" : "abs", true);
+    setGoalZ(parseFloat(e.target.value));
+  });
+  document.getElementById("ctrl-goal-z").addEventListener("input", (e) => {
+    if (state.goalZMode === "terrain") setGoalZMode(state.aerialMode ? "agl" : "abs", true);
+    setGoalZ(parseFloat(e.target.value));
+  });
+  document.getElementById("goal-pop-z-slider").addEventListener("input", (e) => {
+    setGoalZ(parseFloat(e.target.value));
+    const snapCb = document.getElementById("goal-snap-terrain");
+    if (snapCb) snapCb.checked = false;
+  });
+  document.getElementById("goal-input-z").addEventListener("input", (e) => {
+    const v = parseFloat(e.target.value);
+    if (Number.isFinite(v)) {
+      state.goalZ = Math.max(0.2, Math.min(5.0, v));
+      const popSlider = document.getElementById("goal-pop-z-slider");
+      const valPop = document.getElementById("val-goal-pop-z");
+      if (popSlider) popSlider.value = state.goalZ.toFixed(1);
+      if (valPop) valPop.textContent = v.toFixed(1);
+    }
+  });
+  document.querySelectorAll("#goal-z-presets button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (state.goalZMode === "terrain") setGoalZMode(state.aerialMode ? "agl" : "abs", true);
+      setGoalZ(parseFloat(btn.dataset.z));
+    });
+  });
+  document.getElementById("btn-goal-apply-z-here").addEventListener("click", applyGoalAltitudeHere);
+  document.getElementById("btn-ctrl-apply-z").addEventListener("click", applyGoalAltitudeHere);
+  syncGoalAltitudeUi();
 
   function updatePlannerButtons(planner) {
     const p = (planner || "ilqr").toLowerCase();
@@ -2474,6 +2700,13 @@
       case "pose":
         state.hasPose = Boolean(msg.has_pose);
         state.tfSource = msg.source || "waiting...";
+        if (typeof msg.aerial_mode === "boolean") {
+          const prevAerial = state.aerialMode;
+          state.aerialMode = msg.aerial_mode;
+          if (state.aerialMode && !prevAerial && !state.goalZModeUserSet) {
+            setGoalZMode("agl", false);
+          }
+        }
         if (Array.isArray(msg.map_pose) && msg.map_pose.length === 16) {
           state.mapPose = new Float32Array(msg.map_pose);
           state.robotPos = [state.mapPose[12], state.mapPose[13], state.mapPose[14]];
@@ -2484,12 +2717,18 @@
           updatePlannerButtons(msg.nav.planner);
         }
         if (msg.footprint) {
+          const fp = msg.footprint;
+          let pts = Array.isArray(fp.points) ? fp.points : [];
+          if (pts.length < 3 && (typeof fp.front === "number" || typeof fp.rear === "number")) {
+            const f = Number(fp.front) || 0.45, b = Number(fp.rear) || 0.45;
+            const l = Number(fp.left) || 0.38, r = Number(fp.right) || 0.38;
+            pts = [[f, l], [f, -r], [-b, -r], [-b, l]];
+          }
           state.footprint = {
-            enable: Boolean(msg.footprint.enable),
-            front: Number(msg.footprint.front) || 0,
-            rear: Number(msg.footprint.rear) || 0,
-            left: Number(msg.footprint.left) || 0,
-            right: Number(msg.footprint.right) || 0,
+            enable: fp.enable !== false,
+            shape: fp.shape === "circle" ? "circle" : "polygon",
+            radius: Number(fp.radius) || 0.45,
+            points: pts,
           };
         }
         if (msg.horizon) {

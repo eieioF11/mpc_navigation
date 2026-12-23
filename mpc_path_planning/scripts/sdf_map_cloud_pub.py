@@ -209,7 +209,7 @@ def sample_sdf_static_world(sdf_path, spacing=0.14):
         max_x = max(p[0] for p in pts)
         min_y = min(p[1] for p in pts)
         max_y = max(p[1] for p in pts)
-        floor_step = min(spacing, 0.12)
+        floor_step = min(spacing, 0.09)
         for x in frange_inclusive(min_x, max_x, floor_step):
             for y in frange_inclusive(min_y, max_y, floor_step):
                 covered = False

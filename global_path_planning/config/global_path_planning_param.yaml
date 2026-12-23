@@ -13,18 +13,22 @@ global_path_planning_node:
       tf_frame:
         map_frame: "map"
         robot_frame: "base_link"
-      planning_period: 0.1
+      planning_period: 0.2 # [s] 既存経路の有効性・障害物チェック周期
+      replan_period: 1.5 # [s] 既存経路が有効な場合の定期再計画周期（振動抑制）
+      replan_hysteresis_ratio: 0.15 # 新経路が既存経路よりこの割合(15%)以上優れている場合のみ切替
+      path_deviation_threshold: 0.8 # [m] 既存経路からこれ以上逸脱したら即座に再計画
+      goal_change_threshold: 0.10 # [m] ゴール変更とみなす距離閾値
+      smooth_path: true # グリッドのジグザグを除去する経路平滑化
       time_out: 2.0
       path_planner: "extension_a_star"
       extension_a_star:
         weight: 0.5
-      # ロボット矩形フットプリント（base_link 基準 [m]、この範囲内のライブ点群を自己障害物として除外）
+      # ロボットフットプリント設定（base_link 基準 [m]、ライブ点群の自己障害物を除外）
       robot_footprint:
         enable: true
-        front: 0.45
-        rear: 0.45
-        left: 0.38
-        right: 0.38
+        shape: "polygon" # "polygon" または "circle"
+        radius: 0.45 # shape: "circle" 時の半径 [m]
+        points: "[[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]]" # 頂点リスト [[x, y], ...]
 
       # 2.5D 地形マップ設定（use_3d_map: true 時に使用）
       terrain:
@@ -40,6 +44,9 @@ global_path_planning_node:
         unknown_cost: 0.0
         z_window_below: 3.0
         z_window_above: 3.0
+        aerial_mode: false # ドローン向け空中障害物モード
+        aerial_clearance_below: 0.35
+        aerial_clearance_above: 0.35
         cost_weight: 5.0
         slope_weight: 0.5
       log_level: "DEBUG" # TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
