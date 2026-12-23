@@ -9,7 +9,7 @@ It features a dynamically switchable **iLQR / MPPI** local planner, real-time 2.
 
 ## Features
 
-- **Switchable Local MPC Planners (`mpc_path_planning`)**
+- **Switchable Local MPC Planners (`mpc_path_planner`)**
   - Supports **iLQR** (Box-iLQR + 2-pass Chamfer ESDF barrier + multi-seed detour + 2-stage goal heading convergence) and **MPPI** (correlated AR(1) noise, adaptive temperature tuning, ESDF barrier), switchable via YAML or at runtime.
   - Supports both non-holonomic differential/skid-steer robots (`holonomic: false`) and holonomic robots such as quadrupeds and drones (`holonomic: true`).
 - **2.5D Terrain & 3D Obstacle Navigation (`mpc_terrain`)**
@@ -34,10 +34,11 @@ It features a dynamically switchable **iLQR / MPPI** local planner, real-time 2.
 
 | Package | Description |
 |---|---|
+| `mpc_navigation` | Integration package hosting the **Web Viewer** (`web_viewer`), **3D Gazebo simulation environments** (`worlds/`, `scripts/`), **centralized launches** (`launch/`, using `component_container_mt`), **centralized YAML configs** (`config/`), and RViz configs |
 | `mpc_terrain` | `TerrainMap25D` (2.5D elevation, slope/step check, tunnel ceiling filtering, Chamfer inflation, aerial mode) and polygon/circle footprint filtering |
-| `mpc_path_planning` | MPC local planner node (`iLQR` / `MPPI`), Web Viewer component (`web_viewer`), launch files, YAML configs, and 3D Gazebo worlds |
-| `global_path_planning` | 2D grid planners (`A*`, `Extension A*`, `Dijkstra`, `WavePropagation`) and 2.5D `TerrainAStar` with path smoothing and hysteresis replanning |
-| `sub_goal_generator` | Continuous lookahead interpolation and smoothed sub-goal generator (2D / 3D) |
+| `mpc_path_planner` | MPC local planner component (`iLQR` / `MPPI`) |
+| `global_path_planner` | 2D grid planners (`A*`, `Extension A*`, `Dijkstra`, `WavePropagation`) and 2.5D `TerrainAStar` with path smoothing and hysteresis replanning |
+| `sub_goal_generator` | Continuous lookahead interpolation and smoothed sub-goal generator component (2D / 3D) |
 | `control` | Horizon velocity interpolation (`/cmd_vel`), goal convergence detection, and optional drone Z-altitude PD controller (`linear.z`) |
 | `mpc_msgs` | Custom ROS 2 messages (`ControlCommand`, `ControlParams`, `TwistMultiArray`) |
 
@@ -106,29 +107,29 @@ source install/setup.bash
 ### 1. 4WD UGV (Skid-Steer, Default)
 
 ```bash
-ros2 launch mpc_path_planning sim_3d.launch.py robot_type:=ugv
+ros2 launch mpc_navigation sim_3d.launch.py robot_type:=ugv
 ```
 
 ### 2. Quadruped (Holonomic + Trot Gait Animation + Octagonal Footprint)
 
 ```bash
-ros2 launch mpc_path_planning sim_3d.launch.py robot_type:=quadruped
+ros2 launch mpc_navigation sim_3d.launch.py robot_type:=quadruped
 ```
 
 ### 3. Drone / Quadrotor UAV (3D Altitude Control + Circular Footprint)
 
 ```bash
-ros2 launch mpc_path_planning sim_3d.launch.py robot_type:=drone
+ros2 launch mpc_navigation sim_3d.launch.py robot_type:=drone
 ```
 
 ### Additional Launch Examples
 
 ```bash
 # Run with MPPI planner and headless Gazebo server (-s)
-ros2 launch mpc_path_planning sim_3d.launch.py robot_type:=quadruped planner_type:=mppi headless:=true
+ros2 launch mpc_navigation sim_3d.launch.py robot_type:=quadruped planner_type:=mppi headless:=true
 
 # Integrate with an external SLAM stack (e.g. simple_slam) by disabling GT TF and SDF map publisher
-ros2 launch mpc_path_planning sim_3d.launch.py publish_gt_tf:=false publish_sim_map:=false
+ros2 launch mpc_navigation sim_3d.launch.py publish_gt_tf:=false publish_sim_map:=false
 ```
 
 ### `sim_3d.launch.py` Arguments
@@ -162,10 +163,12 @@ All three simulation worlds (`worlds/nav_3d_*.sdf`) share the same test arena:
 
 ## Standalone Navigation & Web Viewer Launch (Real Robot / SLAM)
 
+All navigation launches run the composable nodes inside a multi-threaded `rclcpp_components` container (`component_container_mt`) with intra-process communication enabled.
+
 ### 3D (2.5D Terrain) Navigation
 
 ```bash
-ros2 launch mpc_path_planning mpc_3d.launch.py \
+ros2 launch mpc_navigation mpc_3d.launch.py \
   robot_type:=ugv \
   planner_type:=ilqr \
   pointcloud_topic:=/scan_matcher/out_points \
@@ -177,17 +180,17 @@ ros2 launch mpc_path_planning mpc_3d.launch.py \
 ### 2D (OccupancyGrid) Navigation
 
 ```bash
-ros2 launch mpc_path_planning mpc.launch.py planner_type:=ilqr
+ros2 launch mpc_navigation mpc.launch.py planner_type:=ilqr
 ```
 
 ### Web Viewer Only / Combined Launch
 
 ```bash
-# Web Viewer standalone
-ros2 launch mpc_path_planning web_viewer.launch.py web_port:=8081
+# Web Viewer standalone (component_container_mt)
+ros2 launch mpc_navigation web_viewer.launch.py web_port:=8081
 
-# Navigation + Web Viewer together (use_3d:=true for 3D, false for 2D)
-ros2 launch mpc_path_planning mpc_web.launch.py use_3d:=true web_port:=8081
+# Navigation + Web Viewer in one component_container_mt (use_3d:=true for 3D, false for 2D)
+ros2 launch mpc_navigation mpc_web.launch.py use_3d:=true web_port:=8081
 ```
 
 ### Runtime Planner Switching
@@ -195,8 +198,8 @@ ros2 launch mpc_path_planning mpc_web.launch.py use_3d:=true web_port:=8081
 Switch between `ilqr` and `mppi` anytime from the Web Viewer top bar or via ROS 2 CLI:
 
 ```bash
-ros2 param set /mpc_path_planning_node mpc_path_planning.planner_type mppi
-ros2 param set /mpc_path_planning_node mpc_path_planning.planner_type ilqr
+ros2 param set /mpc_path_planner_node mpc_path_planner.planner_type mppi
+ros2 param set /mpc_path_planner_node mpc_path_planner.planner_type ilqr
 ```
 
 ---
@@ -222,17 +225,17 @@ Open `http://<host-ip>:8081` (or `http://localhost:8081`) in your browser.
 
 ## Configuration
 
-Main YAML parameter files (also editable from the Web Viewer's `Manage -> Parameters (YAML)` tab):
+All YAML parameter files are centralized under `mpc_navigation/config/` (and are also editable from the Web Viewer's `Manage -> Parameters (YAML)` tab):
 
-- `mpc_path_planning/config/mpc_path_planning_param.yaml`
-- `global_path_planning/config/global_path_planning_param.yaml`
-- `sub_goal_generator/config/sub_goal_generator_param.yaml`
-- `control/config/control_param.yaml`
-- `mpc_path_planning/config/web_viewer_param.yaml`
+- `mpc_navigation/config/mpc_path_planner_param.yaml`
+- `mpc_navigation/config/global_path_planner_param.yaml`
+- `mpc_navigation/config/sub_goal_generator_param.yaml`
+- `mpc_navigation/config/control_param.yaml`
+- `mpc_navigation/config/web_viewer_param.yaml`
 
 ### Robot Footprint (Polygon List / Circle)
 
-Configured consistently across `mpc_path_planning`, `global_path_planning`, and `web_viewer` in the `base_link` frame `[m]`:
+Configured consistently across `mpc_path_planner`, `global_path_planner`, and `web_viewer` in the `base_link` frame `[m]`:
 
 ```yaml
 # Polygon footprint (arbitrary vertex list)
@@ -256,7 +259,7 @@ robot_footprint:
 ### Global Path Stabilization & Sub-Goal Smoothing
 
 ```yaml
-# global_path_planning_param.yaml
+# global_path_planner_param.yaml
 planning_period: 0.2            # Validity / collision check period [s]
 replan_period: 1.5              # Periodic replanning interval while active path is valid [s]
 replan_hysteresis_ratio: 0.15   # Switch paths only if candidate cost improves by >= 15%

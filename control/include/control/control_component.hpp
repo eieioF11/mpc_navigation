@@ -202,13 +202,6 @@ namespace mpc_navigation {
         }
       });
       end_srv_ = this->create_client<std_srvs::srv::Trigger>("/planner/end");
-      while (!end_srv_->wait_for_service(1s)) {
-        if (!rclcpp::ok()) {
-          RCLCPP_ERROR(this->get_logger(), "Client interrupted while waiting for service");
-          return;
-        }
-        RCLCPP_INFO(this->get_logger(), "waiting for service...");
-      }
     }
 
     ~Control() { cmd_vel_pub_->publish(ros2_utils::stop()); }
@@ -285,6 +278,7 @@ namespace mpc_navigation {
     }
 
     void end() {
+      if (!end_srv_ || !end_srv_->service_is_ready()) return;
       auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
       auto result  = end_srv_->async_send_request(request, [&](rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture future) {
         RCLCPP_INFO(this->get_logger(), "%s", future.get()->message.c_str());

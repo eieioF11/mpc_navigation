@@ -1,0 +1,100 @@
+mpc_path_planner_node:
+  ros__parameters:
+    mpc_path_planner:
+      # プランナーの切り替え ("mppi" または "ilqr")
+      planner_type: "ilqr"
+      # planner_type: "mppi"
+      use_3d_map: false # true で PointCloud2 ベースの 2.5D 地形・3D 障害物プランニングを有効化
+      planning_period: 0.1
+      log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
+      use_sub_goal: true
+      holonomic: false # 対向二輪のため false に変更
+      num_threads: 4 # ラズパイ等の低スペック環境向けスレッド数上限
+
+      # 速度ローパスフィルタの時定数 [s] (0.0 で無効)
+      xy_vel_time_constant: 0.0
+      theta_vel_time_constant: 0.0
+
+      # 制御入力の制限 [vx, vy, w]
+      # バックさせたくない場合は min_vel[0] を 0.0 にしてください
+      min_vel: [-0.3, 0.0, -1.0]
+      max_vel: [0.3, 0.0, 1.0]
+
+      # コストマップ設定（iLQR で勾配が取れるよう有効帯域を広く確保。緩斜面の低コストは障害物扱いしない）
+      cost_map: true
+      min_cost_map_value: 0.25
+      max_cost_map_value: 0.95
+
+      tf_frame:
+        map_frame: "map"
+        robot_frame: "base_link"
+
+      topic_name:
+        map: "/mpc_nav/cost_map"
+        pointcloud: "/scan_matcher/out_points"
+        map_pointcloud: "/map_builder/global_map"
+        target: "/mpc_nav/sub_goal"
+        odom: "/odom"
+        opti_path: "mpc/opti_path"
+        sample_path: "mpc/sample_path"
+
+      # ロボットフットプリント設定（base_link 基準 [m]、ライブ点群の自己障害物を除外）
+      robot_footprint:
+        enable: true
+        shape: "polygon" # "polygon" または "circle"
+        radius: 0.45 # shape: "circle" 時の半径 [m]
+        points: "[[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]]" # 頂点リスト [[x, y], ...]
+
+      # 2.5D 地形・3D 障害物マップ設定（use_3d_map: true 時に使用）
+      terrain:
+        resolution: 0.1
+        width: 15.0
+        height: 15.0
+        robot_height: 0.8
+        ground_clearance: 0.12
+        max_step_height: 0.15
+        max_slope_deg: 25.0
+        inflation_radius: 0.38
+        slope_cost_weight: 0.15
+        unknown_cost: 0.0
+        z_window_below: 1.5
+        z_window_above: 2.0
+        aerial_mode: false # ドローン向け空中障害物モード
+        aerial_clearance_below: 0.35
+        aerial_clearance_above: 0.35
+
+      # 共通 MPC コスト・ホライズン設定
+      mpc:
+        T: 40 # dt=0.1 で 4.0s 先読み
+        dt: 0.1
+        obstacle_cost: 10000.0
+        terminal_distance: 0.20 # control_param.yaml の goal.pos_range (0.25m) より内側に設定
+        angle_normalization: true
+        weight:
+          # [vx, vy, w, x, y, yaw]
+          # ゴール近傍の減速・安定収束のため速度減衰と入力重みのバランスを調整
+          state: [30.0, 0.0, 10.0, 200.0, 200.0, 50.0]
+          control: [10.0, 1.0, 10.0]
+          terminal: [20.0, 0.0, 10.0, 600.0, 600.0, 100.0]
+
+      # MPPI 固有パラメータ
+      mppi:
+        K: 500
+        J: 0.1
+        lambda: 50.0
+        alpha: 0.2
+        window_size: 5.0
+        lambda_auto_tuning: true
+        sigma: [0.5, 0.0001, 2.5]
+
+      # iLQR 固有パラメータ
+      ilqr:
+        max_iter: 15
+        reg_init: 1.0e-3
+        reg_factor: 10.0
+        reg_min: 1.0e-7
+        reg_max: 1000000.0
+        cost_tol: 1.0e-4
+        fd_eps: 1.0e-6
+        u_diff_weight: 20.0 # 入力変化率ペナルティ（ゴール付近のチャタリング抑制）
+        yaw_stop_tol: 0.05  # 最終姿勢収束許容誤差 [rad]（約 2.9 deg）

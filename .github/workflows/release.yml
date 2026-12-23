@@ -3,18 +3,52 @@ name: Release .deb
 on: push
 
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ws/mpc_navigation
+
+      - uses: actions/checkout@v4
+        with:
+          repository: eieioF11/ros2_common_tools
+          ref: ${{ matrix.distro == 'jazzy' && 'jazzy' || 'main' }}
+          submodules: recursive
+          path: ws/ros2_common_tools
+
+      - id: build
+        uses: eieioF11/deb-build@amd64
+        with:
+          distro: ${{ matrix.distro }}
+          source_dir: ws
+          extra_apt_packages: libspdlog-dev libboost-dev
+          skip_tests: true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.distro }}
+          path: ${{ steps.build.outputs.archives }}/*.deb
+
   release:
-    runs-on: ubuntu-22.04
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
-      - uses: actions/checkout@v3
-
-      - id: build
-        uses: eieioF11/deb-build@amd64
-
-      - uses: softprops/action-gh-release@v1
-        if: startsWith(github.ref, 'refs/tags/')
+      - uses: actions/download-artifact@v4
         with:
-          files: ${{ steps.build.outputs.archives }}/*.deb
+          pattern: deb-*
+          path: archives
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: archives/*.deb
