@@ -64,6 +64,15 @@ namespace mpc_navigation {
       std::string CMD_VEL_TOPIC = param<std::string>("control.topic_name.cmd_vel", "/auto/cmd_vel");
       // param
       PLANNING_PERIOD           = param<double>("control.control_period", 0.1);
+      USE_3D                    = param<bool>("control.use_3d", false);
+      ENABLE_ALTITUDE_CONTROL   = param<bool>("control.enable_altitude_control", false);
+      DEFAULT_ALTITUDE          = param<double>("control.default_altitude", 1.2);
+      MIN_ALTITUDE              = param<double>("control.min_altitude", 0.4);
+      MAX_ALTITUDE              = param<double>("control.max_altitude", 6.0);
+      ALTITUDE_KP               = param<double>("control.altitude_kp", 1.4);
+      ALTITUDE_KD               = param<double>("control.altitude_kd", 0.35);
+      MAX_VZ                    = std::max(0.1, param<double>("control.max_vz", 0.8));
+      hover_altitude_           = std::clamp(DEFAULT_ALTITUDE, MIN_ALTITUDE, MAX_ALTITUDE);
       std::string LOG_LEVEL_STR = param<std::string>("control.log_level", "DEBUG"); // TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
       logger_                   = init_logger("control_node", LOG_LEVEL_STR);
       // 収束判定
@@ -90,15 +99,35 @@ namespace mpc_navigation {
           RCLCPP_WARN(get_logger(), "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
           return;
         }
-        if (!command_) return;
+        auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
+        double current_z      = 0.0;
+        if (map_to_base_link) {
+          current_z = map_to_base_link.value().transform.translation.z;
+        }
+
+        if (!command_) {
+          if (ENABLE_ALTITUDE_CONTROL) {
+            cmd_vel_pub_->publish(make_hover_twist(current_z, hover_altitude_));
+          }
+          return;
+        }
         if (!command_.value()->control_params.control_enabled) {
           command_ = std::nullopt;
-          cmd_vel_pub_->publish(ros2_utils::stop());
+          if (ENABLE_ALTITUDE_CONTROL) {
+            cmd_vel_pub_->publish(make_hover_twist(current_z, hover_altitude_));
+          } else {
+            cmd_vel_pub_->publish(ros2_utils::stop());
+          }
           return;
         }
         vec6_t x_t, x_tar;
         vec3_t u_t;
-        auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
+        double x_t_z   = current_z;
+        double x_tar_z = command_.value()->control_params.target_pose.position.z;
+        if (ENABLE_ALTITUDE_CONTROL) {
+          x_tar_z         = std::clamp((std::abs(x_tar_z) > 0.05) ? x_tar_z : DEFAULT_ALTITUDE, MIN_ALTITUDE, MAX_ALTITUDE);
+          hover_altitude_ = x_tar_z;
+        }
         if (map_to_base_link) {
           auto transform = map_to_base_link.value().transform;
           x_t(0)         = odom_vel_.linear.x;
@@ -107,6 +136,7 @@ namespace mpc_navigation {
           x_t(3)         = transform.translation.x;
           x_t(4)         = transform.translation.y;
           x_t(5)         = tf2::getYaw(transform.rotation);
+          x_t_z          = transform.translation.z;
           log_.set("vx", x_t(0));
           log_.set("vy", x_t(1));
           log_.set("w", x_t(2));
@@ -138,7 +168,10 @@ namespace mpc_navigation {
           logger_->debug("t: {}", t);
           logger_->debug("u_t: {}", eigen_to_string(u_t.transpose()));
           logger_->debug("diff_x: {}", eigen_to_string((x_tar - x_t).tail(3).head(2).transpose()));
-          double target_dist       = (x_tar - x_t).tail(3).head(2).norm();
+          const double dx          = x_tar(3) - x_t(3);
+          const double dy          = x_tar(4) - x_t(4);
+          const double dz          = x_tar_z - x_t_z;
+          double target_dist       = USE_3D ? std::sqrt(dx * dx + dy * dy + dz * dz) : std::hypot(dx, dy);
           double target_diff_angle = std::abs(common_utils::normalize_angle(x_tar(5) - x_t(5)));
           double vel               = std::hypot(x_t(0), x_t(1));
           double angular           = std::abs(x_t(2));
@@ -154,11 +187,17 @@ namespace mpc_navigation {
                 RCLCPP_INFO(get_logger(), "goal !");
                 command_ = std::nullopt;
                 end();
-                cmd_vel_pub_->publish(ros2_utils::stop());
+                if (ENABLE_ALTITUDE_CONTROL) {
+                  cmd_vel_pub_->publish(make_hover_twist(x_t_z, hover_altitude_));
+                } else {
+                  cmd_vel_pub_->publish(ros2_utils::stop());
+                }
+                return;
               }
             }
           }
-          cmd_vel_pub_->publish(make_twist(u_t));
+          const double vz = ENABLE_ALTITUDE_CONTROL ? compute_altitude_vz(x_t_z, x_tar_z) : 0.0;
+          cmd_vel_pub_->publish(make_twist(u_t, vz));
           log_.publish();
         }
       });
@@ -178,6 +217,15 @@ namespace mpc_navigation {
     int THREAD_NUM;
     // param
     bool HOLONOMIC;
+    bool USE_3D                  = false;
+    bool ENABLE_ALTITUDE_CONTROL = false;
+    double DEFAULT_ALTITUDE      = 1.2;
+    double MIN_ALTITUDE          = 0.4;
+    double MAX_ALTITUDE          = 6.0;
+    double ALTITUDE_KP           = 1.4;
+    double ALTITUDE_KD           = 0.35;
+    double MAX_VZ                = 0.8;
+    double hover_altitude_       = 1.2;
     std::string MAP_FRAME;
     std::string ROBOT_FRAME;
     double PLANNING_PERIOD;
@@ -242,10 +290,22 @@ namespace mpc_navigation {
         RCLCPP_INFO(this->get_logger(), "%s", future.get()->message.c_str());
       });
     }
-    geometry_msgs::msg::Twist make_twist(const vec3_t& v) {
+    double compute_altitude_vz(double current_z, double target_z) const {
+      const double err = target_z - current_z;
+      return std::clamp(ALTITUDE_KP * err - ALTITUDE_KD * odom_vel_.linear.z, -MAX_VZ, MAX_VZ);
+    }
+
+    geometry_msgs::msg::Twist make_hover_twist(double current_z, double target_z) const {
+      geometry_msgs::msg::Twist twist;
+      twist.linear.z = compute_altitude_vz(current_z, target_z);
+      return twist;
+    }
+
+    geometry_msgs::msg::Twist make_twist(const vec3_t& v, double vz = 0.0) {
       geometry_msgs::msg::Twist twist;
       twist.linear.x  = v(0);
       twist.linear.y  = v(1);
+      twist.linear.z  = vz;
       twist.angular.z = v(2);
       return twist;
     }

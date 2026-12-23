@@ -28,6 +28,7 @@ def launch_setup(context, *args, **kwargs):
         Node(
             package='mpc_path_planning',
             executable='mpc_path_planning',
+            name='mpc_path_planning_node',
             namespace='',
             output="screen",
             parameters=mpc_params,

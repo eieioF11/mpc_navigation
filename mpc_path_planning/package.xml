@@ -11,12 +11,14 @@
 
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>
+  <depend>ament_index_cpp</depend>
   <depend>rosgraph_msgs</depend>
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>rclcpp_action</depend>
   <depend>tf2</depend>
   <depend>tf2_ros</depend>
+  <depend>tf2_eigen</depend>
   <depend>tf2_geometry_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>visualization_msgs</depend>
@@ -32,6 +34,7 @@
 
   <depend>common_utils</depend>
   <depend>extension_node</depend>
+  <depend>mpc_terrain</depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>

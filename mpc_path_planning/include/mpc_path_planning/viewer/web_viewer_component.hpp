@@ -1,0 +1,1439 @@
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <iomanip>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include <Eigen/Dense>
+
+#include <ament_index_cpp/get_package_share_directory.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/transform_stamped.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/path.hpp>
+#include <rcl_interfaces/msg/log.hpp>
+#include <rcl_interfaces/srv/set_parameters.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <sensor_msgs/point_cloud2_iterator.hpp>
+#include <std_msgs/msg/float32.hpp>
+#include <std_msgs/msg/string.hpp>
+#include <std_srvs/srv/set_bool.hpp>
+#include <std_srvs/srv/trigger.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
+#include <mpc_msgs/msg/control_command.hpp>
+
+#include <tf2/utils.h>
+#include <tf2_eigen/tf2_eigen.hpp>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
+
+#include "extension_node/extension_node.hpp"
+#include "mpc_path_planning/viewer/web_viewer_server.hpp"
+#include "mpc_path_planning/viewer/web_viewer_system.hpp"
+#include "mpc_terrain/footprint_ros_param.hpp"
+#include "mpc_terrain/terrain_map_25d.hpp"
+
+namespace mpc_navigation {
+
+  class WebViewer : public ext_rclcpp::ExtensionNode {
+  public:
+    WebViewer(const rclcpp::NodeOptions& options) : WebViewer("", options) {}
+    WebViewer(const std::string& name_space = "", const rclcpp::NodeOptions& options = rclcpp::NodeOptions())
+        : ext_rclcpp::ExtensionNode("web_viewer", name_space, options) {
+      RCLCPP_INFO(this->get_logger(), "Starting mpc_navigation Web Viewer Component...");
+
+      web_server_config_t server_cfg;
+      server_cfg.host     = param<std::string>("web_viewer.host", "0.0.0.0");
+      server_cfg.port     = static_cast<uint16_t>(param<int>("web_viewer.port", 8081));
+      server_cfg.web_root = param<std::string>("web_viewer.web_root", "");
+
+      std::string pkg_share_dir;
+      try {
+        pkg_share_dir = ament_index_cpp::get_package_share_directory("mpc_path_planning");
+      } catch (const std::exception& e) {
+        RCLCPP_WARN(this->get_logger(), "Failed to resolve mpc_path_planning share dir (%s).", e.what());
+      }
+
+      if (server_cfg.web_root.empty()) {
+        server_cfg.web_root = pkg_share_dir.empty() ? "web" : (pkg_share_dir + "/web");
+      }
+
+      custom_launch_dir_ = param<std::string>("web_viewer.launch_dir", "");
+      custom_config_dir_ = param<std::string>("web_viewer.config_dir", "");
+      if (!pkg_share_dir.empty()) {
+        default_launch_dir_ = pkg_share_dir + "/launch";
+        default_config_dir_ = pkg_share_dir + "/config";
+      }
+
+      default_rosbag_dir_ = param<std::string>("web_viewer.default_rosbag_dir", "~/rosbag");
+      active_rosbag_dir_  = default_rosbag_dir_;
+      shutdown_command_   = param<std::string>("web_viewer.shutdown_command", "");
+
+      map_frame_id_  = param<std::string>("web_viewer.map_frame_id", "map");
+      odom_frame_id_ = param<std::string>("web_viewer.odom_frame_id", "odom");
+      base_frame_id_ = param<std::string>("web_viewer.base_frame_id", "base_link");
+
+      // トピック設定
+      std::string pointcloud_topic     = param<std::string>("web_viewer.topic_name.pointcloud", "/scan_matcher/out_points");
+      std::string map_pointcloud_topic = param<std::string>("web_viewer.topic_name.map_pointcloud", "/map_builder/global_map");
+      std::string grid_map_topic       = param<std::string>("web_viewer.topic_name.grid_map", "/mpc_nav/cost_map");
+      std::string global_path_topic = param<std::string>("web_viewer.topic_name.global_path", "/global_path_planning/path");
+      std::string opti_path_topic   = param<std::string>("web_viewer.topic_name.opti_path", "/mpc/opti_path");
+      std::string sample_path_topic = param<std::string>("web_viewer.topic_name.sample_path", "/mpc/sample_path");
+      goal_topic_                   = param<std::string>("web_viewer.topic_name.goal", "/goal_pose");
+      std::string sub_goal_topic    = param<std::string>("web_viewer.topic_name.sub_goal", "/mpc_nav/sub_goal");
+      std::string odom_topic        = param<std::string>("web_viewer.topic_name.odom", "/odom");
+      std::string nav_status_topic  = param<std::string>("web_viewer.topic_name.nav_status", "/mpc_nav/nav_status");
+      std::string solve_time_topic  = param<std::string>("web_viewer.topic_name.solve_time", "/mpc_nav/solve_time");
+      std::string control_cmd_topic = param<std::string>("web_viewer.topic_name.control_command", "/mpc_nav/control_command");
+
+      // 3D TerrainMap25D 設定
+      enable_terrain_map_               = param<bool>("web_viewer.terrain.enable", true);
+      terrain_config_.resolution        = param<double>("web_viewer.terrain.resolution", 0.15);
+      terrain_config_.width             = param<double>("web_viewer.terrain.width", 20.0);
+      terrain_config_.height            = param<double>("web_viewer.terrain.height", 20.0);
+      terrain_config_.robot_height      = param<double>("web_viewer.terrain.robot_height", 0.8);
+      terrain_config_.ground_clearance  = param<double>("web_viewer.terrain.ground_clearance", 0.12);
+      terrain_config_.max_step_height   = param<double>("web_viewer.terrain.max_step_height", 0.15);
+      terrain_config_.max_slope_deg     = param<double>("web_viewer.terrain.max_slope_deg", 25.0);
+      terrain_config_.inflation_radius  = param<double>("web_viewer.terrain.inflation_radius", 0.35);
+      terrain_config_.slope_cost_weight = param<double>("web_viewer.terrain.slope_cost_weight", 0.15);
+      terrain_config_.unknown_cost      = param<double>("web_viewer.terrain.unknown_cost", 0.0);
+      terrain_config_.z_window_below         = param<double>("web_viewer.terrain.z_window_below", 2.0);
+      terrain_config_.z_window_above         = param<double>("web_viewer.terrain.z_window_above", 2.5);
+      terrain_config_.aerial_mode            = param<bool>("web_viewer.terrain.aerial_mode", false);
+      terrain_config_.aerial_clearance_below = param<double>("web_viewer.terrain.aerial_clearance_below", 0.35);
+      terrain_config_.aerial_clearance_above = param<double>("web_viewer.terrain.aerial_clearance_above", 0.35);
+
+      // ロボットフットプリント設定 (Polygon / Circle, base_link 基準 [m])
+      terrain_config_.footprint = mpc_terrain::load_footprint_from_node(*this, "web_viewer.robot_footprint");
+
+      max_cloud_points_ = static_cast<size_t>(param<int>("web_viewer.max_cloud_points", 100000));
+      max_sample_paths_ = static_cast<size_t>(param<int>("web_viewer.max_sample_paths", 250));
+
+      double pose_rate_hz    = param<double>("web_viewer.pose_publish_rate", 20.0);
+      double cloud_rate_hz   = param<double>("web_viewer.cloud_rate", 5.0);
+      double terrain_rate_hz = param<double>("web_viewer.terrain_rate", 2.0);
+      double sample_rate_hz  = param<double>("web_viewer.sample_path_rate", 10.0);
+      cloud_min_period_      = (cloud_rate_hz > 0.0) ? (1.0 / cloud_rate_hz) : 0.0;
+      terrain_min_period_    = (terrain_rate_hz > 0.0) ? (1.0 / terrain_rate_hz) : 0.0;
+      sample_min_period_     = (sample_rate_hz > 0.0) ? (1.0 / sample_rate_hz) : 0.0;
+
+      tf_buffer_   = std::make_unique<tf2_ros::Buffer>(this->get_clock());
+      tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+
+      server_ = std::make_unique<WebViewerServer>(server_cfg);
+      server_->setInfoLogger([this](const std::string& msg) { RCLCPP_INFO(this->get_logger(), "%s", msg.c_str()); });
+      server_->setWarnLogger([this](const std::string& msg) { RCLCPP_WARN(this->get_logger(), "%s", msg.c_str()); });
+
+      // Goal publisher & navigation service clients
+      goal_pub_         = this->create_publisher<geometry_msgs::msg::PoseStamped>(goal_topic_, rclcpp::QoS(10));
+      planner_end_cli_  = this->create_client<std_srvs::srv::Trigger>("/planner/end");
+      planner_rst_cli_  = this->create_client<std_srvs::srv::SetBool>("/planner/reset");
+      set_param_cli_    = this->create_client<rcl_interfaces::srv::SetParameters>("/mpc_path_planning_node/set_parameters");
+
+      // 子プロセス (ros2 launch / ros2 bag) の出力をブラウザの Logs タブへ転送
+      nav_proc_.setOutputCallback([this](const std::string& line) {
+        if (shutting_down_ || !server_) return;
+        std::string lvl = (line.find("ERROR") != std::string::npos || line.find("error:") != std::string::npos) ? "ERROR"
+                        : (line.find("WARN") != std::string::npos)                                              ? "WARN"
+                                                                                                                : "INFO";
+        server_->pushLog({lvl, "nav_launch", line});
+      });
+      rosbag_proc_.setOutputCallback([this](const std::string& line) {
+        if (shutting_down_ || !server_) return;
+        std::string lvl = (line.find("ERROR") != std::string::npos || line.find("error:") != std::string::npos) ? "ERROR"
+                        : (line.find("WARN") != std::string::npos)                                              ? "WARN"
+                                                                                                                : "INFO";
+        server_->pushLog({lvl, "rosbag_record", line});
+      });
+
+      registerNavigationActions();
+      registerSystemActions();
+
+      // Subscribers
+      cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+          pointcloud_topic, rclcpp::QoS(5).best_effort(), std::bind(&WebViewer::pointCloudCallback, this, std::placeholders::_1));
+
+      if (!map_pointcloud_topic.empty() && map_pointcloud_topic != pointcloud_topic) {
+        map_cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+            map_pointcloud_topic, rclcpp::QoS(1).transient_local().reliable(),
+            std::bind(&WebViewer::mapPointCloudCallback, this, std::placeholders::_1));
+      }
+
+      grid_map_sub_ = this->create_subscription<nav_msgs::msg::OccupancyGrid>(
+          grid_map_topic, rclcpp::QoS(1).transient_local(), std::bind(&WebViewer::gridMapCallback, this, std::placeholders::_1));
+
+      global_path_sub_ = this->create_subscription<nav_msgs::msg::Path>(
+          global_path_topic, rclcpp::QoS(10), std::bind(&WebViewer::globalPathCallback, this, std::placeholders::_1));
+
+      opti_path_sub_ = this->create_subscription<nav_msgs::msg::Path>(
+          opti_path_topic, rclcpp::QoS(10), std::bind(&WebViewer::optiPathCallback, this, std::placeholders::_1));
+
+      sample_path_sub_ = this->create_subscription<visualization_msgs::msg::MarkerArray>(
+          sample_path_topic, rclcpp::QoS(5), std::bind(&WebViewer::samplePathCallback, this, std::placeholders::_1));
+
+      goal_sub_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
+          goal_topic_, rclcpp::QoS(10), [&](const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+            std::lock_guard<std::mutex> lock(nav_mtx_);
+            goal_pose_ = Eigen::Vector4d(msg->pose.position.x, msg->pose.position.y, msg->pose.position.z, tf2::getYaw(msg->pose.orientation));
+          });
+
+      sub_goal_sub_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
+          sub_goal_topic, rclcpp::QoS(10), [&](const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+            std::lock_guard<std::mutex> lock(nav_mtx_);
+            sub_goal_pose_ =
+                Eigen::Vector4d(msg->pose.position.x, msg->pose.position.y, msg->pose.position.z, tf2::getYaw(msg->pose.orientation));
+          });
+
+      odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
+          odom_topic, rclcpp::QoS(10), [&](const nav_msgs::msg::Odometry::SharedPtr msg) {
+            std::lock_guard<std::mutex> lock(nav_mtx_);
+            odom_vx_ = msg->twist.twist.linear.x;
+            odom_vy_ = msg->twist.twist.linear.y;
+            odom_w_  = msg->twist.twist.angular.z;
+          });
+
+      nav_status_sub_ = this->create_subscription<std_msgs::msg::String>(
+          nav_status_topic, rclcpp::QoS(5), [&](const std_msgs::msg::String::SharedPtr msg) {
+            std::lock_guard<std::mutex> lock(nav_mtx_);
+            nav_status_ = msg->data;
+            if (msg->data == "reset" || msg->data == "end") {
+              goal_pose_       = std::nullopt;
+              sub_goal_pose_   = std::nullopt;
+              horizon_enabled_ = false;
+              horizon_vx_.clear();
+              horizon_vy_.clear();
+              horizon_w_.clear();
+            }
+          });
+
+      solve_time_sub_ = this->create_subscription<std_msgs::msg::Float32>(
+          solve_time_topic, rclcpp::QoS(10), [&](const std_msgs::msg::Float32::SharedPtr msg) {
+            solve_time_ms_.store(msg->data * 1000.0f);
+          });
+
+      control_cmd_sub_ = this->create_subscription<mpc_msgs::msg::ControlCommand>(
+          control_cmd_topic, rclcpp::QoS(10).reliable(), [&](const mpc_msgs::msg::ControlCommand::SharedPtr msg) {
+            std::lock_guard<std::mutex> lock(nav_mtx_);
+            horizon_enabled_   = msg->control_params.control_enabled;
+            horizon_holonomic_ = msg->control_params.holonomic;
+            horizon_dt_        = (msg->control_params.dt > 1e-4) ? msg->control_params.dt : 0.1;
+            const auto& tw     = msg->optimal_twists.twists;
+            if (!horizon_enabled_ || tw.empty()) {
+              horizon_vx_.clear();
+              horizon_vy_.clear();
+              horizon_w_.clear();
+              return;
+            }
+            const size_t n = tw.size();
+            horizon_vx_.resize(n);
+            horizon_vy_.resize(n);
+            horizon_w_.resize(n);
+            for (size_t i = 0; i < n; ++i) {
+              horizon_vx_[i] = static_cast<float>(tw[i].twist.linear.x);
+              horizon_vy_[i] = static_cast<float>(tw[i].twist.linear.y);
+              horizon_w_[i]  = static_cast<float>(tw[i].twist.angular.z);
+            }
+          });
+
+      rosout_sub_ = this->create_subscription<rcl_interfaces::msg::Log>(
+          "/rosout", rclcpp::QoS(50), std::bind(&WebViewer::rosoutCallback, this, std::placeholders::_1));
+
+      auto pose_period = std::chrono::milliseconds(static_cast<int>(1000.0 / std::max(1.0, pose_rate_hz)));
+      pose_timer_      = this->create_wall_timer(pose_period, std::bind(&WebViewer::publishPoseAndStats, this));
+      system_timer_    = this->create_wall_timer(std::chrono::seconds(1), std::bind(&WebViewer::publishSystemState, this));
+
+      publishSystemState();
+
+      if (!server_->start()) {
+        RCLCPP_ERROR(this->get_logger(), "Failed to start Web Viewer HTTP/WebSocket server on %s:%u", server_cfg.host.c_str(), server_cfg.port);
+      } else {
+        RCLCPP_INFO(this->get_logger(), "mpc_navigation Web Viewer ready! Open http://<host-ip>:%u in browser (web_root=%s)",
+                    server_cfg.port, server_cfg.web_root.c_str());
+      }
+    }
+
+    ~WebViewer() {
+      RCLCPP_INFO(this->get_logger(), "Shutting down mpc_navigation Web Viewer...");
+      shutting_down_ = true;
+      if (server_) {
+        server_->stop();
+      }
+      rosbag_proc_.stop(5000);
+      nav_proc_.stop(5000);
+    }
+
+  private:
+    std::string map_frame_id_;
+    std::string odom_frame_id_;
+    std::string base_frame_id_;
+    std::string goal_topic_;
+
+    std::string custom_launch_dir_;
+    std::string default_launch_dir_;
+    std::string custom_config_dir_;
+    std::string default_config_dir_;
+    std::string default_rosbag_dir_;
+    std::string active_rosbag_dir_;
+    std::atomic<size_t> active_rosbag_topic_count_{0};
+    std::string shutdown_command_;
+
+    ManagedProcess nav_proc_;
+    ManagedProcess rosbag_proc_;
+    SystemMonitor sys_monitor_;
+    system_metrics_t last_metrics_{};
+    std::chrono::steady_clock::time_point last_metrics_time_{};
+    std::mutex sys_mtx_;
+    std::atomic<bool> shutting_down_{false};
+
+    bool enable_terrain_map_ = true;
+    mpc_terrain::TerrainMapConfig terrain_config_;
+    std::shared_ptr<mpc_terrain::TerrainMap25D> latest_terrain_;
+    std::mutex terrain_mtx_;
+    std::mutex cloud_mtx_;
+    std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_map_points_;
+    std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_scan_points_;
+
+    size_t max_cloud_points_ = 100000;
+    size_t max_sample_paths_ = 250;
+
+    double cloud_min_period_   = 0.2;
+    double terrain_min_period_ = 0.5;
+    double sample_min_period_  = 0.1;
+    std::chrono::steady_clock::time_point last_cloud_time_{};
+    std::chrono::steady_clock::time_point last_terrain_time_{};
+    std::chrono::steady_clock::time_point last_sample_time_{};
+
+    std::atomic<size_t> cloud_pt_count_{0};
+    std::atomic<size_t> global_path_count_{0};
+    std::atomic<size_t> opti_path_count_{0};
+    std::atomic<size_t> sample_count_{0};
+    std::atomic<float> solve_time_ms_{0.0f};
+    int tf_warn_cnt_ = 0;
+
+    std::mutex nav_mtx_;
+    std::optional<Eigen::Vector4d> goal_pose_;
+    std::optional<Eigen::Vector4d> sub_goal_pose_;
+    double odom_vx_          = 0.0;
+    double odom_vy_          = 0.0;
+    double odom_w_           = 0.0;
+    std::string nav_status_  = "standby";
+    std::string active_planner_ = "ilqr";
+    Eigen::Vector3d last_robot_pos_ = Eigen::Vector3d::Zero();
+    double last_robot_yaw_          = 0.0;
+    bool horizon_enabled_   = false;
+    bool horizon_holonomic_ = false;
+    double horizon_dt_      = 0.1;
+    std::vector<float> horizon_vx_;
+    std::vector<float> horizon_vy_;
+    std::vector<float> horizon_w_;
+
+    std::unique_ptr<WebViewerServer> server_;
+    std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
+    std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+
+    rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr goal_pub_;
+    rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr planner_end_cli_;
+    rclcpp::Client<std_srvs::srv::SetBool>::SharedPtr planner_rst_cli_;
+    rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedPtr set_param_cli_;
+
+    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
+    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr map_cloud_sub_;
+    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr grid_map_sub_;
+    rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr global_path_sub_;
+    rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr opti_path_sub_;
+    rclcpp::Subscription<visualization_msgs::msg::MarkerArray>::SharedPtr sample_path_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr sub_goal_sub_;
+    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr nav_status_sub_;
+    rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr solve_time_sub_;
+    rclcpp::Subscription<mpc_msgs::msg::ControlCommand>::SharedPtr control_cmd_sub_;
+    rclcpp::Subscription<rcl_interfaces::msg::Log>::SharedPtr rosout_sub_;
+    rclcpp::TimerBase::SharedPtr pose_timer_;
+    rclcpp::TimerBase::SharedPtr system_timer_;
+
+    std::vector<std::string> getLaunchSearchDirs() {
+      std::vector<std::string> dirs;
+      std::string custom;
+      {
+        std::lock_guard<std::mutex> lock(sys_mtx_);
+        custom = custom_launch_dir_;
+      }
+      if (!custom.empty()) dirs.push_back(custom);
+      if (const char* ws = std::getenv("ROS_WORKSPACE"); ws && ws[0] != '\0') {
+        dirs.push_back(std::string(ws) + "/src/mpc_navigation/mpc_path_planning/launch");
+        dirs.push_back(std::string(ws) + "/install/mpc_path_planning/share/mpc_path_planning/launch");
+      }
+      if (const char* ws = std::getenv("ROS_WS"); ws && ws[0] != '\0') {
+        dirs.push_back(std::string(ws) + "/src/mpc_navigation/mpc_path_planning/launch");
+        dirs.push_back(std::string(ws) + "/install/mpc_path_planning/share/mpc_path_planning/launch");
+      }
+      if (!default_launch_dir_.empty()) dirs.push_back(default_launch_dir_);
+      dirs.push_back("~/ros2_ws/src/mpc_navigation/mpc_path_planning/launch");
+      return dirs;
+    }
+
+    std::vector<std::string> getConfigSearchDirs() {
+      std::vector<std::string> dirs;
+      std::string custom;
+      {
+        std::lock_guard<std::mutex> lock(sys_mtx_);
+        custom = custom_config_dir_;
+      }
+      if (!custom.empty()) {
+        dirs.push_back(custom);
+        return dirs;
+      }
+      // mpc_navigation リポジトリ全体の config をまとめて編集可能にする
+      if (const char* ws = std::getenv("ROS_WORKSPACE"); ws && ws[0] != '\0') {
+        dirs.push_back(std::string(ws) + "/src/mpc_navigation");
+      }
+      if (const char* ws = std::getenv("ROS_WS"); ws && ws[0] != '\0') {
+        dirs.push_back(std::string(ws) + "/src/mpc_navigation");
+      }
+      dirs.push_back("~/ros2_ws/src/mpc_navigation");
+      if (!default_config_dir_.empty()) dirs.push_back(default_config_dir_);
+      return dirs;
+    }
+
+    std::string resolveConfigFilePath(const std::string& rel_file) {
+      auto files = scanConfigFiles(getConfigSearchDirs());
+      for (const auto& f : files) {
+        if (f.rel_path == rel_file) return f.full_path;
+      }
+      return "";
+    }
+
+    void publishConfigList() {
+      auto search_dirs = getConfigSearchDirs();
+      auto files       = scanConfigFiles(search_dirs);
+      std::string cur_dir;
+      {
+        std::lock_guard<std::mutex> lock(sys_mtx_);
+        cur_dir = custom_config_dir_;
+      }
+      if (cur_dir.empty() && !files.empty()) {
+        namespace fs = std::filesystem;
+        fs::path fp(files.front().full_path);
+        fs::path rp(files.front().rel_path);
+        size_t depth = 0;
+        for (auto it = rp.begin(); it != rp.end(); ++it) ++depth;
+        for (size_t i = 0; i < depth; ++i) fp = fp.parent_path();
+        cur_dir = fp.string();
+      } else if (cur_dir.empty()) {
+        cur_dir = default_config_dir_;
+      }
+
+      std::ostringstream ss;
+      ss << "{\"type\":\"config_list\",\"config_dir\":\"" << escapeJsonString(cur_dir) << "\",\"files\":[";
+      for (size_t i = 0; i < files.size(); ++i) {
+        if (i > 0) ss << ",";
+        ss << "{\"rel_path\":\"" << escapeJsonString(files[i].rel_path) << "\",\"full_path\":\"" << escapeJsonString(files[i].full_path) << "\"}";
+      }
+      ss << "]}";
+      server_->broadcastJson(ss.str());
+    }
+
+    bool publishConfigData(const std::string& rel_file, std::string& err_msg) {
+      std::string full_path = resolveConfigFilePath(rel_file);
+      if (full_path.empty()) {
+        err_msg = "Config file not found: " + rel_file;
+        return false;
+      }
+      std::string raw_text;
+      auto params = parseYamlParameters(full_path, raw_text);
+
+      std::ostringstream ss;
+      ss << "{\"type\":\"config_data\",\"file\":\"" << escapeJsonString(rel_file) << "\",\"full_path\":\"" << escapeJsonString(full_path)
+         << "\",\"params\":[";
+      for (size_t i = 0; i < params.size(); ++i) {
+        if (i > 0) ss << ",";
+        const auto& p = params[i];
+        ss << "{\"key\":\"" << escapeJsonString(p.full_key) << "\",\"display_key\":\"" << escapeJsonString(p.display_key) << "\",\"value\":\""
+           << escapeJsonString(p.value) << "\",\"raw_value\":\"" << escapeJsonString(p.raw_value) << "\",\"value_type\":\""
+           << escapeJsonString(p.value_type) << "\",\"comment\":\"" << escapeJsonString(p.comment) << "\",\"line\":" << (p.line_index + 1) << "}";
+      }
+      ss << "],\"raw\":\"" << escapeJsonString(raw_text) << "\"}";
+      server_->broadcastJson(ss.str());
+      return true;
+    }
+
+    void registerNavigationActions() {
+      // 1. ゴール位置・姿勢送信 (/goal_pose)
+      server_->registerAction({"set_goal", "Set Goal", "primary", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                bool has_x = false, has_y = false, has_z = false;
+                                double x   = extractJsonDoubleField(raw_json, "x", 0.0, &has_x);
+                                double y   = extractJsonDoubleField(raw_json, "y", 0.0, &has_y);
+                                double z      = extractJsonDoubleField(raw_json, "z", 0.0, &has_z);
+                                double yaw    = extractJsonDoubleField(raw_json, "yaw", 0.0);
+                                bool snap_z   = extractJsonBoolField(raw_json, "snap_terrain", true);
+                                double z_off  = extractJsonDoubleField(raw_json, "z_offset", 0.0);
+
+                                if (!has_x || !has_y || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(yaw) || !std::isfinite(z_off)) {
+                                  respond(false, "Invalid goal coordinates.");
+                                  return;
+                                }
+
+                                if (snap_z || !has_z) {
+                                  std::shared_ptr<mpc_terrain::TerrainMap25D> tmap;
+                                  {
+                                    std::lock_guard<std::mutex> lock(terrain_mtx_);
+                                    tmap = latest_terrain_;
+                                  }
+                                  double z_elev = 0.0;
+                                  if (tmap && tmap->get_elevation(x, y, z_elev)) {
+                                    z = z_elev + z_off;
+                                  } else if (terrain_config_.aerial_mode && !has_z) {
+                                    std::lock_guard<std::mutex> lock(nav_mtx_);
+                                    z = std::max(1.2, last_robot_pos_.z());
+                                  } else if (!has_z) {
+                                    std::lock_guard<std::mutex> lock(nav_mtx_);
+                                    z = last_robot_pos_.z() + z_off;
+                                  }
+                                }
+
+                                geometry_msgs::msg::PoseStamped msg;
+                                msg.header.frame_id = map_frame_id_;
+                                msg.header.stamp    = this->now();
+                                msg.pose.position.x = x;
+                                msg.pose.position.y = y;
+                                msg.pose.position.z = z;
+                                tf2::Quaternion q;
+                                q.setRPY(0.0, 0.0, yaw);
+                                msg.pose.orientation = tf2::toMsg(q);
+                                goal_pub_->publish(msg);
+
+                                {
+                                  std::lock_guard<std::mutex> lock(nav_mtx_);
+                                  goal_pose_ = Eigen::Vector4d(x, y, z, yaw);
+                                }
+
+                                std::ostringstream ss;
+                                ss << std::fixed << std::setprecision(2) << "Goal sent: (" << x << ", " << y << ", " << z
+                                   << ") yaw=" << (yaw * 180.0 / 3.14159265358979323846) << " deg";
+                                RCLCPP_INFO(this->get_logger(), "%s", ss.str().c_str());
+                                respond(true, ss.str());
+                              });
+
+      // 2. ナビゲーション停止 (/planner/end)
+      server_->registerAction({"stop_nav", "Stop Nav", "danger", "actions"},
+                              [this](const std::string& /*raw_json*/, WebViewerServer::ActionResponder respond) {
+                                if (!planner_end_cli_->service_is_ready()) {
+                                  respond(false, "Service '/planner/end' is not available.");
+                                  return;
+                                }
+                                auto req = std::make_shared<std_srvs::srv::Trigger::Request>();
+                                planner_end_cli_->async_send_request(
+                                    req, [this, respond](rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture future) {
+                                      try {
+                                        auto res = future.get();
+                                        {
+                                          std::lock_guard<std::mutex> lock(nav_mtx_);
+                                          goal_pose_     = std::nullopt;
+                                          sub_goal_pose_ = std::nullopt;
+                                        }
+                                        respond(res->success, res->message.empty() ? "Navigation stopped." : res->message);
+                                      } catch (const std::exception& e) {
+                                        respond(false, std::string("Stop failed: ") + e.what());
+                                      }
+                                    });
+                              });
+
+      // 3. プランナーリセット (/planner/reset)
+      server_->registerAction({"reset_planner", "Reset Nav", "default", "actions"},
+                              [this](const std::string& /*raw_json*/, WebViewerServer::ActionResponder respond) {
+                                if (!planner_rst_cli_->service_is_ready()) {
+                                  respond(false, "Service '/planner/reset' is not available.");
+                                  return;
+                                }
+                                auto req  = std::make_shared<std_srvs::srv::SetBool::Request>();
+                                req->data = true;
+                                planner_rst_cli_->async_send_request(
+                                    req, [this, respond](rclcpp::Client<std_srvs::srv::SetBool>::SharedFuture future) {
+                                      try {
+                                        auto res = future.get();
+                                        {
+                                          std::lock_guard<std::mutex> lock(nav_mtx_);
+                                          goal_pose_     = std::nullopt;
+                                          sub_goal_pose_ = std::nullopt;
+                                        }
+                                        respond(res->success, res->message.empty() ? "Planner reset." : res->message);
+                                      } catch (const std::exception& e) {
+                                        respond(false, std::string("Reset failed: ") + e.what());
+                                      }
+                                    });
+                              });
+
+      // 4. プランナー動的切り替え (ilqr / mppi)
+      server_->registerAction({"switch_planner", "Switch Planner", "default", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                std::string planner_type = extractJsonStringField(raw_json, "planner_type");
+                                if (planner_type != "mppi" && planner_type != "ilqr") {
+                                  respond(false, "Unsupported planner_type: " + planner_type);
+                                  return;
+                                }
+                                if (!set_param_cli_->service_is_ready()) {
+                                  respond(false, "mpc_path_planning_node is not running.");
+                                  return;
+                                }
+                                auto req = std::make_shared<rcl_interfaces::srv::SetParameters::Request>();
+                                rcl_interfaces::msg::Parameter p;
+                                p.name               = "mpc_path_planning.planner_type";
+                                p.value.type         = rcl_interfaces::msg::ParameterType::PARAMETER_STRING;
+                                p.value.string_value = planner_type;
+                                req->parameters.push_back(p);
+
+                                set_param_cli_->async_send_request(
+                                    req, [this, planner_type, respond](rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedFuture future) {
+                                      try {
+                                        auto res = future.get();
+                                        if (!res->results.empty() && res->results[0].successful) {
+                                          {
+                                            std::lock_guard<std::mutex> lock(nav_mtx_);
+                                            active_planner_ = planner_type;
+                                          }
+                                          if (planner_type != "mppi") {
+                                            sample_count_ = 0;
+                                            server_->updateBinaryLayer(WebBinaryType::MPPI_SAMPLES,
+                                                                       packColoredLinesFrame(WebBinaryType::MPPI_SAMPLES, nullptr, 0));
+                                          }
+                                          respond(true, "Switched planner to: " + planner_type);
+                                        } else {
+                                          std::string reason = res->results.empty() ? "Unknown error" : res->results[0].reason;
+                                          respond(false, "Failed to switch planner: " + reason);
+                                        }
+                                      } catch (const std::exception& e) {
+                                        respond(false, std::string("Switch planner error: ") + e.what());
+                                      }
+                                    });
+                              });
+    }
+
+    void registerSystemActions() {
+      // 1. Navigation Launch 起動
+      server_->registerAction({"nav_start", "Start Nav", "primary", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                std::string launch_file = extractJsonStringField(raw_json, "launch_file");
+                                if (launch_file.empty()) {
+                                  respond(false, "Launch file is not specified.");
+                                  return;
+                                }
+                                auto files = scanLaunchFiles(getLaunchSearchDirs());
+                                std::string matched_path;
+                                for (const auto& f : files) {
+                                  if (f.name == launch_file) {
+                                    matched_path = f.path;
+                                    break;
+                                  }
+                                }
+                                if (matched_path.empty()) {
+                                  respond(false, "Launch file not found: " + launch_file);
+                                  return;
+                                }
+
+                                std::string err;
+                                bool ok = false;
+                                {
+                                  std::lock_guard<std::mutex> lock(sys_mtx_);
+                                  ok = nav_proc_.start({"ros2", "launch", matched_path}, launch_file, matched_path, err);
+                                }
+                                publishSystemState();
+                                if (ok) {
+                                  RCLCPP_INFO(this->get_logger(), "Started Nav launch: %s (%s)", launch_file.c_str(), matched_path.c_str());
+                                  respond(true, "Started Navigation: " + launch_file);
+                                } else {
+                                  RCLCPP_WARN(this->get_logger(), "Failed to start Nav launch: %s", err.c_str());
+                                  respond(false, err);
+                                }
+                              });
+
+      // 2. Navigation Launch 停止
+      server_->registerAction({"nav_stop", "Stop Nav Launch", "danger", "system"},
+                              [this](const std::string& /*raw_json*/, WebViewerServer::ActionResponder respond) {
+                                std::thread([this, respond]() {
+                                  bool stopped = false;
+                                  {
+                                    std::lock_guard<std::mutex> lock(sys_mtx_);
+                                    stopped = nav_proc_.stop(5000);
+                                  }
+                                  if (!shutting_down_) publishSystemState();
+                                  respond(stopped, stopped ? "Navigation launch stopped." : "Navigation launch is not running.");
+                                }).detach();
+                              });
+
+      // 3. Launch ファイル一覧更新
+      server_->registerAction({"refresh_launch_files", "Refresh Launch", "default", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                std::string new_dir = extractJsonStringField(raw_json, "launch_dir");
+                                if (raw_json.find("\"launch_dir\"") != std::string::npos) {
+                                  std::lock_guard<std::mutex> lock(sys_mtx_);
+                                  custom_launch_dir_ = new_dir;
+                                }
+                                publishSystemState();
+                                auto files = scanLaunchFiles(getLaunchSearchDirs());
+                                respond(true, "Found " + std::to_string(files.size()) + " launch file(s).");
+                              });
+
+      // 3.5 Viewer リセット
+      server_->registerAction({"viewer_reset", "Clear Viewer", "default", "system"},
+                              [this](const std::string& /*raw_json*/, WebViewerServer::ActionResponder respond) {
+                                cloud_pt_count_    = 0;
+                                global_path_count_ = 0;
+                                opti_path_count_   = 0;
+                                sample_count_      = 0;
+                                {
+                                  std::lock_guard<std::mutex> lock(nav_mtx_);
+                                  goal_pose_       = std::nullopt;
+                                  sub_goal_pose_   = std::nullopt;
+                                  horizon_enabled_ = false;
+                                  horizon_vx_.clear();
+                                  horizon_vy_.clear();
+                                  horizon_w_.clear();
+                                }
+                                {
+                                  std::lock_guard<std::mutex> lock(terrain_mtx_);
+                                  latest_terrain_.reset();
+                                }
+                                {
+                                  std::lock_guard<std::mutex> lock(cloud_mtx_);
+                                  cached_map_points_.reset();
+                                  cached_scan_points_.reset();
+                                }
+                                if (tf_buffer_) tf_buffer_->clear();
+                                server_->clearVisualState();
+                                respond(true, "Viewer cleared.");
+                              });
+
+      // 4. Rosbag 記録開始
+      server_->registerAction({"rosbag_start", "Start Rosbag", "primary", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                std::string dir_raw  = extractJsonStringField(raw_json, "dir");
+                                std::string bag_name = sanitizeBagPrefix(extractJsonStringField(raw_json, "bag_name"));
+                                bool record_all      = extractJsonBoolField(raw_json, "record_all", false);
+                                auto topics          = extractJsonStringArrayField(raw_json, "topics");
+                                if (dir_raw.empty()) dir_raw = default_rosbag_dir_;
+                                std::string expanded_dir = expandHomePath(dir_raw);
+
+                                std::error_code ec;
+                                std::filesystem::create_directories(expanded_dir, ec);
+                                if (ec) {
+                                  respond(false, "Failed to create directory '" + expanded_dir + "': " + ec.message());
+                                  return;
+                                }
+
+                                std::string prefix      = bag_name.empty() ? "rosbag" : bag_name;
+                                std::string output_path = (std::filesystem::path(expanded_dir) / (prefix + "_" + makeTimestampString())).string();
+                                std::vector<std::string> args = {"ros2", "bag", "record", "--disable-keyboard-controls", "-o", output_path};
+                                size_t valid_topic_count      = 0;
+
+                                if (record_all) {
+                                  args.push_back("-a");
+                                } else {
+                                  for (const auto& t : topics) {
+                                    if (t.empty() || t[0] != '/' || t.find_first_of(" \t\r\n") != std::string::npos) continue;
+                                    args.push_back(t);
+                                    ++valid_topic_count;
+                                  }
+                                  if (valid_topic_count == 0) {
+                                    respond(false, "No topics selected for rosbag recording.");
+                                    return;
+                                  }
+                                }
+
+                                std::string err;
+                                bool ok = false;
+                                {
+                                  std::lock_guard<std::mutex> lock(sys_mtx_);
+                                  active_rosbag_dir_         = dir_raw;
+                                  active_rosbag_topic_count_ = valid_topic_count;
+                                  ok                         = rosbag_proc_.start(args, output_path, dir_raw, err);
+                                }
+                                publishSystemState();
+                                if (!ok) {
+                                  respond(false, err);
+                                  return;
+                                }
+                                std::thread([this, output_path, respond]() {
+                                  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                                  if (!rosbag_proc_.isRunning()) {
+                                    std::string detail = rosbag_proc_.getLastOutput();
+                                    if (!shutting_down_) publishSystemState();
+                                    std::string msg = "ros2 bag record exited immediately.";
+                                    if (!detail.empty()) msg += " (" + detail + ")";
+                                    respond(false, msg);
+                                  } else {
+                                    respond(true, "Recording rosbag to " + output_path);
+                                  }
+                                }).detach();
+                              });
+
+      // 5. Rosbag 記録停止
+      server_->registerAction({"rosbag_stop", "Stop Rosbag", "danger", "system"},
+                              [this](const std::string& /*raw_json*/, WebViewerServer::ActionResponder respond) {
+                                std::thread([this, respond]() {
+                                  std::string saved_path;
+                                  bool stopped = false;
+                                  {
+                                    std::lock_guard<std::mutex> lock(sys_mtx_);
+                                    saved_path = rosbag_proc_.getStatus().label;
+                                    stopped    = rosbag_proc_.stop(8000);
+                                  }
+                                  if (!shutting_down_) {
+                                    publishSystemState();
+                                    publishRosbagList();
+                                  }
+                                  respond(stopped, stopped ? ("Rosbag saved: " + saved_path) : "Rosbag is not recording.");
+                                }).detach();
+                              });
+
+      // 5.5 Rosbag 一覧取得
+      server_->registerAction({"rosbag_list", "List Rosbags", "default", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                publishRosbagList(extractJsonStringField(raw_json, "dir"));
+                                respond(true, "Rosbag list updated.");
+                              });
+
+      // 5.6 Rosbag 削除
+      server_->registerAction({"rosbag_delete", "Delete Rosbags", "danger", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                if (!extractJsonBoolField(raw_json, "confirm", false)) {
+                                  respond(false, "Deletion requires confirmation.");
+                                  return;
+                                }
+                                std::string dir = extractJsonStringField(raw_json, "dir");
+                                auto names      = extractJsonStringArrayField(raw_json, "names");
+                                if (names.empty()) {
+                                  std::string single = extractJsonStringField(raw_json, "name");
+                                  if (!single.empty()) names.push_back(single);
+                                }
+                                if (names.empty()) {
+                                  respond(false, "No rosbag selected.");
+                                  return;
+                                }
+                                std::thread([this, dir, names = std::move(names), respond]() {
+                                  std::string target_dir = dir;
+                                  if (target_dir.empty()) {
+                                    std::lock_guard<std::mutex> lock(sys_mtx_);
+                                    target_dir = active_rosbag_dir_.empty() ? default_rosbag_dir_ : active_rosbag_dir_;
+                                  }
+                                  auto bag_st             = rosbag_proc_.getStatus();
+                                  std::string active_path = bag_st.running ? bag_st.label : "";
+                                  size_t deleted_cnt      = 0;
+                                  uint64_t total_freed    = 0;
+                                  std::vector<std::string> errors;
+                                  for (const auto& name : names) {
+                                    uint64_t freed = 0;
+                                    std::string err;
+                                    if (deleteRosbagDirectory(target_dir, name, active_path, freed, err)) {
+                                      deleted_cnt++;
+                                      total_freed += freed;
+                                    } else {
+                                      errors.push_back(err);
+                                    }
+                                  }
+                                  if (!shutting_down_) {
+                                    {
+                                      std::lock_guard<std::mutex> lock(sys_mtx_);
+                                      last_metrics_time_ = {};
+                                    }
+                                    publishSystemState();
+                                    publishRosbagList(target_dir);
+                                  }
+                                  std::ostringstream msg;
+                                  msg << std::fixed << std::setprecision(1) << "Deleted " << deleted_cnt << " rosbag(s) (freed "
+                                      << (static_cast<double>(total_freed) / (1024.0 * 1024.0)) << " MB)";
+                                  if (!errors.empty()) msg << ". Error: " << errors.front();
+                                  respond(deleted_cnt > 0 && errors.empty(), msg.str());
+                                }).detach();
+                              });
+
+      // 6. ROS トピック一覧更新
+      server_->registerAction({"refresh_topics", "Refresh Topics", "default", "system"},
+                              [this](const std::string& /*raw_json*/, WebViewerServer::ActionResponder respond) {
+                                publishSystemState();
+                                respond(true, "Topic list refreshed.");
+                              });
+
+      // 6.5 YAML パラメータファイル一覧取得
+      server_->registerAction({"config_list", "List Configs", "default", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                if (raw_json.find("\"config_dir\"") != std::string::npos) {
+                                  std::string new_dir = extractJsonStringField(raw_json, "config_dir");
+                                  std::lock_guard<std::mutex> lock(sys_mtx_);
+                                  custom_config_dir_ = new_dir;
+                                }
+                                publishConfigList();
+                                auto files = scanConfigFiles(getConfigSearchDirs());
+                                respond(true, "Found " + std::to_string(files.size()) + " YAML file(s).");
+                              });
+
+      // 6.6 YAML パラメータ読み込み
+      server_->registerAction({"config_read", "Read Config", "default", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                std::string file = extractJsonStringField(raw_json, "file");
+                                std::string err;
+                                respond(publishConfigData(file, err), err.empty() ? ("Loaded " + file) : err);
+                              });
+
+      // 6.7 YAML パラメータ一括保存
+      server_->registerAction({"config_save_params", "Save Config Params", "primary", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                std::string file = extractJsonStringField(raw_json, "file");
+                                auto keys        = extractJsonStringArrayField(raw_json, "keys");
+                                auto values      = extractJsonStringArrayField(raw_json, "values");
+                                std::string full_path = resolveConfigFilePath(file);
+                                if (full_path.empty()) {
+                                  respond(false, "Config file not found: " + file);
+                                  return;
+                                }
+                                if (keys.empty() || keys.size() != values.size()) {
+                                  respond(false, "No parameter updates specified.");
+                                  return;
+                                }
+                                std::vector<std::pair<std::string, std::string>> updates;
+                                for (size_t i = 0; i < keys.size(); ++i) updates.emplace_back(keys[i], values[i]);
+                                size_t updated_cnt = 0;
+                                std::string err;
+                                if (!updateYamlParametersInPlace(full_path, updates, updated_cnt, err)) {
+                                  respond(false, err);
+                                  return;
+                                }
+                                publishConfigData(file, err);
+                                std::string msg = "Saved " + std::to_string(updated_cnt) + " change(s) to " + file;
+                                if (nav_proc_.isRunning()) msg += " (Restart Nav to apply)";
+                                respond(true, msg);
+                              });
+
+      // 6.8 YAML 生テキスト保存
+      server_->registerAction({"config_save_raw", "Save Raw YAML", "primary", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                std::string file      = extractJsonStringField(raw_json, "file");
+                                std::string raw_text  = extractJsonStringField(raw_json, "raw");
+                                std::string full_path = resolveConfigFilePath(file);
+                                if (full_path.empty()) {
+                                  respond(false, "Config file not found: " + file);
+                                  return;
+                                }
+                                std::ofstream ofs(full_path, std::ios::trunc);
+                                if (!ofs) {
+                                  respond(false, "Failed to write file: " + full_path);
+                                  return;
+                                }
+                                ofs << raw_text;
+                                if (!raw_text.empty() && raw_text.back() != '\n') ofs << "\n";
+                                ofs.close();
+                                std::string err;
+                                publishConfigData(file, err);
+                                respond(true, "Saved " + file);
+                              });
+
+      // 7. PC シャットダウン
+      server_->registerAction({"system_shutdown", "Shutdown", "danger", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                if (!extractJsonBoolField(raw_json, "confirm", false)) {
+                                  respond(false, "Shutdown rejected: confirmation is required.");
+                                  return;
+                                }
+                                std::thread([this, respond]() {
+                                  {
+                                    std::lock_guard<std::mutex> lock(sys_mtx_);
+                                    rosbag_proc_.stop(5000);
+                                    nav_proc_.stop(5000);
+                                  }
+                                  if (!shutting_down_) publishSystemState();
+                                  std::string msg;
+                                  bool ok = executeShutdownCommand(shutdown_command_, msg);
+                                  respond(ok, msg);
+                                }).detach();
+                              });
+    }
+
+    void publishSystemState() {
+      auto launch_files = scanLaunchFiles(getLaunchSearchDirs());
+      auto nav_st       = nav_proc_.getStatus();
+      auto bag_st       = rosbag_proc_.getStatus();
+
+      std::string bag_dir;
+      std::string current_launch_dir;
+      {
+        std::lock_guard<std::mutex> lock(sys_mtx_);
+        bag_dir            = active_rosbag_dir_.empty() ? default_rosbag_dir_ : active_rosbag_dir_;
+        current_launch_dir = custom_launch_dir_.empty() ? default_launch_dir_ : custom_launch_dir_;
+      }
+
+      auto topics_map = this->get_topic_names_and_types();
+
+      system_metrics_t metrics;
+      {
+        std::lock_guard<std::mutex> lock(sys_mtx_);
+        auto now = std::chrono::steady_clock::now();
+        if (last_metrics_time_.time_since_epoch().count() == 0 ||
+            std::chrono::duration<double>(now - last_metrics_time_).count() >= 0.5) {
+          last_metrics_      = sys_monitor_.sample(bag_dir);
+          last_metrics_time_ = now;
+        }
+        metrics = last_metrics_;
+      }
+
+      std::ostringstream ss;
+      ss << "{\"type\":\"system_state\",\"launch_dir\":\"" << escapeJsonString(current_launch_dir) << "\",\"launch_files\":[";
+      for (size_t i = 0; i < launch_files.size(); ++i) {
+        if (i > 0) ss << ",";
+        ss << "{\"name\":\"" << escapeJsonString(launch_files[i].name) << "\",\"path\":\"" << escapeJsonString(launch_files[i].path) << "\"}";
+      }
+      ss << "],\"nav\":{\"running\":" << (nav_st.running ? "true" : "false") << ",\"launch_file\":\"" << escapeJsonString(nav_st.label)
+         << "\",\"uptime_sec\":" << nav_st.elapsed_sec << "},\"rosbag\":{\"recording\":" << (bag_st.running ? "true" : "false")
+         << ",\"default_dir\":\"" << escapeJsonString(default_rosbag_dir_) << "\",\"dir\":\"" << escapeJsonString(bag_dir)
+         << "\",\"output_path\":\"" << escapeJsonString(bag_st.label) << "\",\"duration_sec\":" << bag_st.elapsed_sec
+         << ",\"topic_count\":" << active_rosbag_topic_count_.load() << "},\"metrics\":{";
+      ss << std::fixed << std::setprecision(1);
+      ss << "\"cpu\":" << metrics.cpu_percent << ",\"cores\":[";
+      for (size_t i = 0; i < metrics.cpu_cores.size(); ++i) {
+        if (i > 0) ss << ",";
+        ss << metrics.cpu_cores[i];
+      }
+      ss << "],\"mem_used_mb\":" << metrics.mem_used_mb << ",\"mem_total_mb\":" << metrics.mem_total_mb << ",\"mem_pct\":" << metrics.mem_percent
+         << ",\"has_temp\":" << (metrics.has_temp ? "true" : "false") << ",\"temp_c\":" << metrics.cpu_temp_c
+         << ",\"disk_free_gb\":" << metrics.disk_free_gb << ",\"disk_total_gb\":" << metrics.disk_total_gb
+         << ",\"disk_pct\":" << metrics.disk_used_percent;
+      ss << std::setprecision(2);
+      ss << ",\"load\":[" << metrics.load_1m << "," << metrics.load_5m << "," << metrics.load_15m << "]},\"topics\":[";
+
+      bool first_topic = true;
+      for (const auto& kv : topics_map) {
+        if (!first_topic) ss << ",";
+        first_topic           = false;
+        std::string type_name = kv.second.empty() ? "" : kv.second.front();
+        ss << "{\"name\":\"" << escapeJsonString(kv.first) << "\",\"type\":\"" << escapeJsonString(type_name) << "\"}";
+      }
+      ss << "]}";
+      server_->updateSystemStateJson(ss.str());
+    }
+
+    void publishRosbagList(const std::string& dir_override = "") {
+      std::string target_dir = dir_override;
+      if (target_dir.empty()) {
+        std::lock_guard<std::mutex> lock(sys_mtx_);
+        target_dir = active_rosbag_dir_.empty() ? default_rosbag_dir_ : active_rosbag_dir_;
+      }
+
+      auto bag_st             = rosbag_proc_.getStatus();
+      std::string active_path = bag_st.running ? bag_st.label : "";
+      auto bags               = scanRosbags(target_dir, active_path);
+
+      std::string expanded = expandHomePath(target_dir);
+      std::error_code ec;
+      bool dir_exists      = std::filesystem::exists(expanded, ec) && std::filesystem::is_directory(expanded, ec);
+      uint64_t total_bytes = 0;
+      for (const auto& b : bags) total_bytes += b.size_bytes;
+
+      std::filesystem::path sp_target(expanded);
+      while (!sp_target.empty() && !std::filesystem::exists(sp_target, ec)) {
+        auto parent = sp_target.parent_path();
+        if (parent == sp_target) break;
+        sp_target = parent;
+      }
+      if (sp_target.empty() || !std::filesystem::exists(sp_target, ec)) sp_target = "/";
+      auto si              = std::filesystem::space(sp_target, ec);
+      double disk_free_gb  = (!ec && si.capacity > 0) ? (static_cast<double>(si.available) / (1024.0 * 1024.0 * 1024.0)) : 0.0;
+      double disk_total_gb = (!ec && si.capacity > 0) ? (static_cast<double>(si.capacity) / (1024.0 * 1024.0 * 1024.0)) : 0.0;
+
+      std::ostringstream ss;
+      ss << "{\"type\":\"rosbag_list\",\"dir\":\"" << escapeJsonString(target_dir) << "\",\"resolved_dir\":\"" << escapeJsonString(expanded)
+         << "\",\"exists\":" << (dir_exists ? "true" : "false") << ",\"total_bytes\":" << total_bytes;
+      ss << std::fixed << std::setprecision(1) << ",\"disk_free_gb\":" << disk_free_gb << ",\"disk_total_gb\":" << disk_total_gb << ",\"bags\":[";
+      for (size_t i = 0; i < bags.size(); ++i) {
+        if (i > 0) ss << ",";
+        const auto& b = bags[i];
+        ss << "{\"name\":\"" << escapeJsonString(b.name) << "\",\"storage\":\"" << escapeJsonString(b.storage_type) << "\",\"modified\":\""
+           << escapeJsonString(b.modified_str) << "\",\"size_bytes\":" << b.size_bytes << ",\"file_count\":" << b.file_count
+           << ",\"has_metadata\":" << (b.has_metadata ? "true" : "false") << ",\"is_recording\":" << (b.is_recording ? "true" : "false") << "}";
+      }
+      ss << "]}";
+      server_->broadcastJson(ss.str());
+    }
+
+    Eigen::Matrix4f lookupToMap(const std::string& src_frame, bool* ok = nullptr) const {
+      if (ok) *ok = true;
+      if (src_frame.empty() || src_frame == map_frame_id_) return Eigen::Matrix4f::Identity();
+      try {
+        geometry_msgs::msg::TransformStamped t = tf_buffer_->lookupTransform(map_frame_id_, src_frame, tf2::TimePointZero);
+        return tf2::transformToEigen(t.transform).matrix().cast<float>();
+      } catch (const tf2::TransformException&) {
+        if (ok) *ok = false;
+        return Eigen::Matrix4f::Identity();
+      }
+    }
+
+    std::shared_ptr<std::vector<Eigen::Vector3f>> extractCloudToMap(const sensor_msgs::msg::PointCloud2& msg) {
+      const std::string src_frame = msg.header.frame_id.empty() ? map_frame_id_ : msg.header.frame_id;
+      geometry_msgs::msg::TransformStamped tf_cloud;
+      const geometry_msgs::msg::TransformStamped* tf_ptr = nullptr;
+      if (src_frame != map_frame_id_) {
+        try {
+          tf_cloud = tf_buffer_->lookupTransform(map_frame_id_, src_frame, tf2::TimePointZero);
+          tf_ptr   = &tf_cloud;
+        } catch (const tf2::TransformException&) {
+          return nullptr;
+        }
+      }
+      return std::make_shared<std::vector<Eigen::Vector3f>>(mpc_terrain::TerrainMap25D::extract_points_from_pointcloud2(msg, tf_ptr));
+    }
+
+    void publishFusedCloudAndTerrain(bool force_send) {
+      auto now           = std::chrono::steady_clock::now();
+      bool send_cloud    = force_send || (cloud_min_period_ <= 0.0 || last_cloud_time_.time_since_epoch().count() == 0 ||
+                                       std::chrono::duration<double>(now - last_cloud_time_).count() >= cloud_min_period_);
+      bool build_terrain = enable_terrain_map_ && (force_send || terrain_min_period_ <= 0.0 || last_terrain_time_.time_since_epoch().count() == 0 ||
+                                                   std::chrono::duration<double>(now - last_terrain_time_).count() >= terrain_min_period_);
+      if (!send_cloud && !build_terrain) return;
+
+      std::shared_ptr<const std::vector<Eigen::Vector3f>> map_pts;
+      std::shared_ptr<const std::vector<Eigen::Vector3f>> scan_pts;
+      {
+        std::lock_guard<std::mutex> lock(cloud_mtx_);
+        map_pts  = cached_map_points_;
+        scan_pts = cached_scan_points_;
+      }
+      const size_t n_map  = map_pts ? map_pts->size() : 0;
+      const size_t n_scan = scan_pts ? scan_pts->size() : 0;
+      const size_t total  = n_map + n_scan;
+      if (total == 0) return;
+
+      Eigen::Vector3d center;
+      double center_yaw = 0.0;
+      {
+        std::lock_guard<std::mutex> lock(nav_mtx_);
+        center     = last_robot_pos_;
+        center_yaw = last_robot_yaw_;
+      }
+
+      if (send_cloud) {
+        last_cloud_time_     = now;
+        const size_t stride  = (max_cloud_points_ > 0 && total > max_cloud_points_) ? ((total + max_cloud_points_ - 1) / max_cloud_points_) : 1;
+        const bool filter_fp = terrain_config_.footprint.is_active();
+        const double cos_yaw = std::cos(center_yaw);
+        const double sin_yaw = std::sin(center_yaw);
+        std::vector<float> xyz;
+        xyz.reserve(((total + stride - 1) / stride) * 3);
+        size_t idx = 0;
+        if (map_pts) {
+          for (const auto& p : *map_pts) {
+            if (stride == 1 || (idx % stride) == 0) {
+              xyz.push_back(p.x());
+              xyz.push_back(p.y());
+              xyz.push_back(p.z());
+            }
+            ++idx;
+          }
+        }
+        if (scan_pts) {
+          for (const auto& p : *scan_pts) {
+            if (filter_fp && terrain_config_.footprint.contains_world(p.x(), p.y(), center.x(), center.y(), cos_yaw, sin_yaw)) {
+              ++idx;
+              continue;
+            }
+            if (stride == 1 || (idx % stride) == 0) {
+              xyz.push_back(p.x());
+              xyz.push_back(p.y());
+              xyz.push_back(p.z());
+            }
+            ++idx;
+          }
+        }
+        uint32_t pt_count = static_cast<uint32_t>(xyz.size() / 3);
+        cloud_pt_count_   = pt_count;
+        server_->updateBinaryLayer(WebBinaryType::POINT_CLOUD, packPointCloudFrame(WebBinaryType::POINT_CLOUD, xyz.data(), pt_count));
+      }
+
+      if (build_terrain) {
+        last_terrain_time_ = now;
+        auto tmap = std::make_shared<mpc_terrain::TerrainMap25D>(terrain_config_);
+        tmap->build_from_point_sets(map_pts.get(), scan_pts.get(), center.x(), center.y(), center.z(), center_yaw);
+        {
+          std::lock_guard<std::mutex> lock(terrain_mtx_);
+          latest_terrain_ = tmap;
+        }
+        if (!tmap->empty()) {
+          const auto& elev = tmap->elevation_data();
+          const auto& cost = tmap->cost_data();
+          std::vector<uint8_t> cost_u8(cost.size(), 0);
+          for (size_t i = 0; i < cost.size(); ++i) {
+            cost_u8[i] = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(cost[i] * 100.0f)), 0, 100));
+          }
+          auto frame = packTerrainMapFrame(static_cast<uint32_t>(tmap->width()), static_cast<uint32_t>(tmap->height()),
+                                           static_cast<float>(tmap->resolution()), static_cast<float>(tmap->origin_x()),
+                                           static_cast<float>(tmap->origin_y()), static_cast<float>(center.z()), elev.data(), cost_u8.data(),
+                                           elev.size());
+          server_->updateBinaryLayer(WebBinaryType::TERRAIN_MAP, std::move(frame));
+        }
+      }
+    }
+
+    void mapPointCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
+      auto pts = extractCloudToMap(*msg);
+      if (!pts) return;
+      {
+        std::lock_guard<std::mutex> lock(cloud_mtx_);
+        cached_map_points_ = std::move(pts);
+      }
+      RCLCPP_INFO(this->get_logger(), "WebViewer received map pointcloud (%zu pts).", cached_map_points_->size());
+      publishFusedCloudAndTerrain(true);
+    }
+
+    void pointCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
+      auto now           = std::chrono::steady_clock::now();
+      bool send_cloud    = (cloud_min_period_ <= 0.0 || last_cloud_time_.time_since_epoch().count() == 0 ||
+                         std::chrono::duration<double>(now - last_cloud_time_).count() >= cloud_min_period_);
+      bool build_terrain = enable_terrain_map_ && (terrain_min_period_ <= 0.0 || last_terrain_time_.time_since_epoch().count() == 0 ||
+                                                   std::chrono::duration<double>(now - last_terrain_time_).count() >= terrain_min_period_);
+      if (!send_cloud && !build_terrain) return;
+
+      auto pts = extractCloudToMap(*msg);
+      if (!pts) return;
+      {
+        std::lock_guard<std::mutex> lock(cloud_mtx_);
+        cached_scan_points_ = std::move(pts);
+      }
+      publishFusedCloudAndTerrain(false);
+    }
+
+    void gridMapCallback(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg) {
+      const uint32_t w = msg->info.width;
+      const uint32_t h = msg->info.height;
+      if (w == 0 || h == 0 || msg->data.size() < static_cast<size_t>(w) * h) return;
+
+      auto frame = packGridMapFrame(w, h, msg->info.resolution, static_cast<float>(msg->info.origin.position.x),
+                                    static_cast<float>(msg->info.origin.position.y), static_cast<float>(msg->info.origin.position.z),
+                                    msg->data.data(), static_cast<size_t>(w) * h);
+      server_->updateBinaryLayer(WebBinaryType::GRID_MAP, std::move(frame));
+    }
+
+    void globalPathCallback(const nav_msgs::msg::Path::SharedPtr msg) {
+      std::vector<float> xyz;
+      xyz.reserve(msg->poses.size() * 3);
+      for (const auto& ps : msg->poses) {
+        xyz.push_back(static_cast<float>(ps.pose.position.x));
+        xyz.push_back(static_cast<float>(ps.pose.position.y));
+        xyz.push_back(static_cast<float>(ps.pose.position.z));
+      }
+      uint32_t pt_count  = static_cast<uint32_t>(xyz.size() / 3);
+      global_path_count_ = pt_count;
+      server_->updateBinaryLayer(WebBinaryType::GLOBAL_PATH, packPointCloudFrame(WebBinaryType::GLOBAL_PATH, xyz.data(), pt_count));
+    }
+
+    void optiPathCallback(const nav_msgs::msg::Path::SharedPtr msg) {
+      std::vector<float> xyz;
+      xyz.reserve(msg->poses.size() * 3);
+      for (const auto& ps : msg->poses) {
+        xyz.push_back(static_cast<float>(ps.pose.position.x));
+        xyz.push_back(static_cast<float>(ps.pose.position.y));
+        xyz.push_back(static_cast<float>(ps.pose.position.z));
+      }
+      uint32_t pt_count = static_cast<uint32_t>(xyz.size() / 3);
+      opti_path_count_  = pt_count;
+      server_->updateBinaryLayer(WebBinaryType::OPTI_PATH, packPointCloudFrame(WebBinaryType::OPTI_PATH, xyz.data(), pt_count));
+    }
+
+    void samplePathCallback(const visualization_msgs::msg::MarkerArray::SharedPtr msg) {
+      // DELETEALL の場合は即座にクライアント側のサンプルを消去
+      for (const auto& mk : msg->markers) {
+        if (mk.action == visualization_msgs::msg::Marker::DELETEALL) {
+          sample_count_ = 0;
+          server_->updateBinaryLayer(WebBinaryType::MPPI_SAMPLES, packColoredLinesFrame(WebBinaryType::MPPI_SAMPLES, nullptr, 0));
+          return;
+        }
+      }
+
+      auto now = std::chrono::steady_clock::now();
+      if (sample_min_period_ > 0.0 && last_sample_time_.time_since_epoch().count() > 0) {
+        if (std::chrono::duration<double>(now - last_sample_time_).count() < sample_min_period_) return;
+      }
+      last_sample_time_ = now;
+
+      const size_t total_markers = msg->markers.size();
+      const size_t stride        = (max_sample_paths_ > 0 && total_markers > max_sample_paths_)
+                                       ? ((total_markers + max_sample_paths_ - 1) / max_sample_paths_)
+                                       : 1;
+
+      std::vector<float> verts;
+      size_t kept_paths = 0;
+      for (size_t i = 0; i < total_markers; i += stride) {
+        const auto& mk = msg->markers[i];
+        if (mk.points.size() < 2) continue;
+        ++kept_paths;
+        const float r = mk.color.r;
+        const float g = mk.color.g;
+        const float b = mk.color.b;
+        const float a = std::max(0.15f, mk.color.a);
+        for (size_t j = 0; j + 1 < mk.points.size(); ++j) {
+          const auto& p0 = mk.points[j];
+          const auto& p1 = mk.points[j + 1];
+          verts.push_back(static_cast<float>(p0.x));
+          verts.push_back(static_cast<float>(p0.y));
+          verts.push_back(static_cast<float>(p0.z));
+          verts.push_back(r);
+          verts.push_back(g);
+          verts.push_back(b);
+          verts.push_back(a);
+
+          verts.push_back(static_cast<float>(p1.x));
+          verts.push_back(static_cast<float>(p1.y));
+          verts.push_back(static_cast<float>(p1.z));
+          verts.push_back(r);
+          verts.push_back(g);
+          verts.push_back(b);
+          verts.push_back(a);
+        }
+      }
+
+      sample_count_        = kept_paths;
+      uint32_t vertex_cnt  = static_cast<uint32_t>(verts.size() / 7);
+      server_->updateBinaryLayer(WebBinaryType::MPPI_SAMPLES, packColoredLinesFrame(WebBinaryType::MPPI_SAMPLES, verts.data(), vertex_cnt));
+    }
+
+    void rosoutCallback(const rcl_interfaces::msg::Log::SharedPtr msg) {
+      web_log_entry_t entry;
+      switch (msg->level) {
+        case rcl_interfaces::msg::Log::DEBUG: entry.level = "DEBUG"; break;
+        case rcl_interfaces::msg::Log::INFO: entry.level = "INFO"; break;
+        case rcl_interfaces::msg::Log::WARN: entry.level = "WARN"; break;
+        case rcl_interfaces::msg::Log::ERROR: entry.level = "ERROR"; break;
+        case rcl_interfaces::msg::Log::FATAL: entry.level = "FATAL"; break;
+        default: entry.level = "INFO"; break;
+      }
+      entry.node = msg->name;
+      entry.msg  = msg->msg;
+      server_->pushLog(entry);
+    }
+
+    static void appendMat4Json(std::ostringstream& ss, const Eigen::Matrix4f& m) {
+      ss << "[";
+      const float* d = m.data();
+      for (int i = 0; i < 16; ++i) {
+        if (i > 0) ss << ",";
+        ss << (std::isfinite(d[i]) ? d[i] : 0.0f);
+      }
+      ss << "]";
+    }
+
+    void publishPoseAndStats() {
+      bool has_pose               = false;
+      Eigen::Matrix4f latest_pose = Eigen::Matrix4f::Identity();
+      std::string pose_source     = "waiting...";
+
+      try {
+        geometry_msgs::msg::TransformStamped t = tf_buffer_->lookupTransform(map_frame_id_, base_frame_id_, tf2::TimePointZero);
+        latest_pose                            = tf2::transformToEigen(t.transform).matrix().cast<float>();
+        pose_source                            = map_frame_id_ + "->" + base_frame_id_;
+        has_pose                               = true;
+        {
+          std::lock_guard<std::mutex> lock(nav_mtx_);
+          last_robot_pos_ = Eigen::Vector3d(t.transform.translation.x, t.transform.translation.y, t.transform.translation.z);
+          last_robot_yaw_ = tf2::getYaw(t.transform.rotation);
+        }
+      } catch (const tf2::TransformException& ex) {
+        if (++tf_warn_cnt_ % 200 == 1) {
+          RCLCPP_DEBUG(this->get_logger(), "TF lookup failed (%s->%s): %s", map_frame_id_.c_str(), base_frame_id_.c_str(), ex.what());
+        }
+        pose_source = "waiting TF (" + map_frame_id_ + "->" + base_frame_id_ + ")";
+      }
+
+      std::optional<Eigen::Vector4d> goal_copy, sub_goal_copy;
+      double vx = 0.0, vy = 0.0, w = 0.0;
+      std::string status_copy, planner_copy;
+      bool h_enabled = false, h_holonomic = false;
+      double h_dt = 0.1;
+      std::vector<float> h_vx, h_vy, h_w;
+      {
+        std::lock_guard<std::mutex> lock(nav_mtx_);
+        goal_copy     = goal_pose_;
+        sub_goal_copy = sub_goal_pose_;
+        vx            = odom_vx_;
+        vy            = odom_vy_;
+        w             = odom_w_;
+        status_copy   = nav_status_;
+        planner_copy  = active_planner_;
+        h_enabled     = horizon_enabled_;
+        h_holonomic   = horizon_holonomic_;
+        h_dt          = horizon_dt_;
+        h_vx          = horizon_vx_;
+        h_vy          = horizon_vy_;
+        h_w           = horizon_w_;
+      }
+
+      auto appendFloatArray = [](std::ostringstream& out, const std::vector<float>& arr) {
+        out << "[";
+        for (size_t i = 0; i < arr.size(); ++i) {
+          if (i > 0) out << ",";
+          out << (std::isfinite(arr[i]) ? arr[i] : 0.0f);
+        }
+        out << "]";
+      };
+
+      std::ostringstream ss;
+      ss << std::fixed << std::setprecision(4);
+      ss << "{\"type\":\"pose\",\"has_pose\":" << (has_pose ? "true" : "false")
+         << ",\"aerial_mode\":" << (terrain_config_.aerial_mode ? "true" : "false") << ",\"source\":\"" << escapeJsonString(pose_source)
+         << "\",\"map_pose\":";
+      appendMat4Json(ss, latest_pose);
+      ss << ",\"nav\":{\"status\":\"" << escapeJsonString(status_copy) << "\",\"planner\":\"" << escapeJsonString(planner_copy)
+         << "\",\"solve_time_ms\":" << solve_time_ms_.load() << ",\"vx\":" << vx << ",\"vy\":" << vy << ",\"w\":" << w;
+
+      if (goal_copy) {
+        const auto& g = goal_copy.value();
+        ss << ",\"goal\":{\"x\":" << g(0) << ",\"y\":" << g(1) << ",\"z\":" << g(2) << ",\"yaw\":" << g(3) << "}";
+      } else {
+        ss << ",\"goal\":null";
+      }
+      if (sub_goal_copy) {
+        const auto& sg = sub_goal_copy.value();
+        ss << ",\"sub_goal\":{\"x\":" << sg(0) << ",\"y\":" << sg(1) << ",\"z\":" << sg(2) << ",\"yaw\":" << sg(3) << "}";
+      } else {
+        ss << ",\"sub_goal\":null";
+      }
+      const auto& fp = terrain_config_.footprint;
+      ss << "},\"footprint\":{\"enable\":" << (fp.enable ? "true" : "false") << ",\"shape\":\"" << fp.shape_string()
+         << "\",\"radius\":" << fp.radius << ",\"points\":[";
+      for (size_t i = 0; i < fp.polygon.size(); ++i) {
+        if (i > 0) ss << ",";
+        ss << "[" << fp.polygon[i].x() << "," << fp.polygon[i].y() << "]";
+      }
+      ss << "]},\"horizon\":{\"enabled\":" << (h_enabled ? "true" : "false") << ",\"holonomic\":" << (h_holonomic ? "true" : "false")
+         << ",\"dt\":" << h_dt << ",\"vx\":";
+      ss << std::setprecision(3);
+      appendFloatArray(ss, h_vx);
+      ss << ",\"vy\":";
+      appendFloatArray(ss, h_vy);
+      ss << ",\"w\":";
+      appendFloatArray(ss, h_w);
+      ss << "},\"counts\":{\"cloud\":" << cloud_pt_count_.load() << ",\"global_path\":" << global_path_count_.load()
+         << ",\"opti_path\":" << opti_path_count_.load() << ",\"samples\":" << sample_count_.load() << "},\"clients\":" << server_->clientCount()
+         << "}";
+
+      server_->updatePoseJson(ss.str());
+    }
+  };
+
+} // namespace mpc_navigation
+
+#include <rclcpp_components/register_node_macro.hpp>
+RCLCPP_COMPONENTS_REGISTER_NODE(mpc_navigation::WebViewer)

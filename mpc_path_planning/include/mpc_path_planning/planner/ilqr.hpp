@@ -276,7 +276,38 @@ namespace mpc_navigation {
       angle_normalize(x_tar);
       x_tar_cur_ = x_tar;
 
-      init_control_sequence(N, x_t, x_tar_cur_);
+      // 障害物接近・遮蔽時は直線方向への yaw コストを緩和して迂回を妨げないようにする
+      bool obstacle_blocking = false;
+      if (has_obstacles_ && !param_.holonomic && x_idx_ < DIM_X && y_idx_ < DIM_X && yaw_idx_ < DIM_X) {
+        const Eigen::Index ix   = static_cast<Eigen::Index>(x_idx_);
+        const Eigen::Index iy   = static_cast<Eigen::Index>(y_idx_);
+        const Eigen::Index iyaw = static_cast<Eigen::Index>(yaw_idx_);
+        const Scalar dx_g       = x_tar_cur_(ix) - x_t(ix);
+        const Scalar dy_g       = x_tar_cur_(iy) - x_t(iy);
+        const Scalar dist_g     = std::hypot(dx_g, dy_g);
+        const Scalar check_len  = std::min(dist_g, static_cast<Scalar>(param_.T * param_.dt) * std::max(std::abs(VEL_MAX[0]), static_cast<Scalar>(0.3)));
+        const int n_chk         = std::max(2, static_cast<int>(std::ceil(check_len / std::max(static_cast<Scalar>(0.1), map_resolution_))));
+        for (int s = 0; s <= n_chk; ++s) {
+          const Scalar frac = (dist_g > static_cast<Scalar>(1e-4)) ? (check_len * static_cast<Scalar>(s) / (static_cast<Scalar>(n_chk) * dist_g)) : static_cast<Scalar>(0.0);
+          Scalar sd = static_cast<Scalar>(0.0), gx = static_cast<Scalar>(0.0), gy = static_cast<Scalar>(0.0);
+          if (sample_sdf(static_cast<double>(x_t(ix) + dx_g * frac), static_cast<double>(x_t(iy) + dy_g * frac), sd, gx, gy)) {
+            if (sd < d_safe_) {
+              obstacle_blocking = true;
+              break;
+            }
+          }
+        }
+        if (obstacle_blocking) {
+          const Scalar q_yaw  = Q_cur_(iyaw, iyaw) * static_cast<Scalar>(0.1);
+          const Scalar qt_yaw = QT_cur_(iyaw, iyaw) * static_cast<Scalar>(0.1);
+          Q_cur_(iyaw, iyaw)  = q_yaw;
+          QT_cur_(iyaw, iyaw) = qt_yaw;
+          Q_cur_diag_(iyaw)   = q_yaw;
+          QT_cur_diag_(iyaw)  = qt_yaw;
+        }
+      }
+
+      init_control_sequence(N, x_t, x_tar_cur_, obstacle_blocking);
       Scalar current_cost = rollout(x_t, u_bar_, x_traj_, x_tar_cur_);
       cost_history_.assign(1, current_cost);
 
@@ -340,6 +371,37 @@ namespace mpc_navigation {
       opt_path_.assign(x_traj_.begin() + 1, x_traj_.end());
       std::vector<control_t> result(u_bar_.begin(), u_bar_.end());
 
+      // 最終安全ブレーキ：直近ステップが障害物へ突入している場合は並進速度を止めて回避方向へ旋回
+      if (has_obstacles_ && !param_.holonomic && x_idx_ < DIM_X && y_idx_ < DIM_X && yaw_idx_ < DIM_X) {
+        if constexpr (DIM_U >= 3) {
+          const Eigen::Index ix   = static_cast<Eigen::Index>(x_idx_);
+          const Eigen::Index iy   = static_cast<Eigen::Index>(y_idx_);
+          const Eigen::Index iyaw = static_cast<Eigen::Index>(yaw_idx_);
+          const size_t n_imm      = std::min<size_t>(3, N);
+          Scalar min_imm_sdf      = static_cast<Scalar>(1e9);
+          for (size_t k = 1; k <= n_imm; ++k) {
+            Scalar sd = static_cast<Scalar>(0.0), gx = static_cast<Scalar>(0.0), gy = static_cast<Scalar>(0.0);
+            if (sample_sdf(static_cast<double>(x_traj_[k](ix)), static_cast<double>(x_traj_[k](iy)), sd, gx, gy)) {
+              min_imm_sdf = std::min(min_imm_sdf, sd);
+            }
+          }
+          if (min_imm_sdf < static_cast<Scalar>(0.05)) {
+            const Scalar yaw = x_t(iyaw);
+            const Scalar r_probe = std::max(static_cast<Scalar>(0.35), d_safe_);
+            Scalar sd_l = static_cast<Scalar>(0.0), sd_r = static_cast<Scalar>(0.0), gx = static_cast<Scalar>(0.0), gy = static_cast<Scalar>(0.0);
+            const bool ok_l = sample_sdf(static_cast<double>(x_t(ix) + r_probe * std::cos(yaw + static_cast<Scalar>(0.8))),
+                                         static_cast<double>(x_t(iy) + r_probe * std::sin(yaw + static_cast<Scalar>(0.8))), sd_l, gx, gy);
+            const bool ok_r = sample_sdf(static_cast<double>(x_t(ix) + r_probe * std::cos(yaw - static_cast<Scalar>(0.8))),
+                                         static_cast<double>(x_t(iy) + r_probe * std::sin(yaw - static_cast<Scalar>(0.8))), sd_r, gx, gy);
+            const Scalar turn_w = (ok_l && ok_r && sd_r > sd_l) ? (static_cast<Scalar>(0.7) * VEL_MIN[2]) : (static_cast<Scalar>(0.7) * VEL_MAX[2]);
+            for (size_t k = 0; k < std::min<size_t>(5, N); ++k) {
+              if (result[k](0) > static_cast<Scalar>(0.0)) result[k](0) = static_cast<Scalar>(0.0);
+              result[k](2) = std::clamp(turn_w, VEL_MIN[2], VEL_MAX[2]);
+            }
+          }
+        }
+      }
+
       // 次回ステップのウォームスタート用に左シフト
       for (size_t k = 0; k + 1 < N; ++k) {
         u_bar_[k] = u_bar_[k + 1];
@@ -367,11 +429,15 @@ namespace mpc_navigation {
       map_resolution_ = static_cast<Scalar>(0.05);
       inv_2h_         = static_cast<Scalar>(10.0);
       map_inv_res_    = 20.0;
+      map_origin_x_   = 0.0;
+      map_origin_y_   = 0.0;
       map_origin_ix_  = 0.0;
       map_origin_iy_  = 0.0;
       map_w_          = 0;
       map_h_          = 0;
       step_cells_     = 1;
+      has_obstacles_  = false;
+      sdf_.clear();
       if (!map_) return;
       if (map_->info.resolution > 1e-9 && map_->info.width > 0 && map_->info.height > 0 &&
           map_->data.size() >= static_cast<size_t>(map_->info.width) * static_cast<size_t>(map_->info.height)) {
@@ -380,12 +446,110 @@ namespace mpc_navigation {
         map_resolution_  = static_cast<Scalar>(h);
         inv_2h_          = static_cast<Scalar>(0.5 / h);
         map_inv_res_     = 1.0 / res;
-        map_origin_ix_   = std::round(-map_->info.origin.x() * map_inv_res_);
-        map_origin_iy_   = std::round(-map_->info.origin.y() * map_inv_res_);
+        map_origin_x_    = map_->info.origin.x();
+        map_origin_y_    = map_->info.origin.y();
+        map_origin_ix_   = std::round(-map_origin_x_ * map_inv_res_);
+        map_origin_iy_   = std::round(-map_origin_y_ * map_inv_res_);
         map_w_           = static_cast<int>(map_->info.width);
         map_h_           = static_cast<int>(map_->info.height);
         step_cells_      = std::max(1, static_cast<int>(std::lround(h * map_inv_res_)));
+        d_safe_          = static_cast<Scalar>(std::clamp(std::max(0.45, 3.0 * res), 0.35, 0.75));
+        build_signed_distance_field();
       }
+    }
+
+    // 2パス Chamfer 距離変換による符号付き距離場 (ESDF) の構築
+    // 障害物内部でも負の距離が単調減少し、常に最寄りの自由空間へ向かう非ゼロ勾配を保証する
+    void build_signed_distance_field() {
+      const size_t n_cells = static_cast<size_t>(map_w_) * static_cast<size_t>(map_h_);
+      const int8_t* data   = map_->data.data();
+      const int lethal_thr = param_.use_cost_map
+                                 ? std::clamp(static_cast<int>(std::lround(param_.max_cost_map_value * 100.0)), 60, 100)
+                                 : static_cast<int>(ext::GridMap::WALL_VALUE);
+
+      constexpr float kInf  = 1e6f;
+      constexpr float kDiag = 1.41421356f;
+      std::vector<float> d_out(n_cells, kInf);
+      std::vector<float> d_in(n_cells, kInf);
+      bool any_obs  = false;
+      bool any_free = false;
+
+      for (size_t i = 0; i < n_cells; ++i) {
+        if (static_cast<int>(data[i]) >= lethal_thr) {
+          d_out[i] = 0.0f;
+          any_obs  = true;
+        } else {
+          d_in[i]  = 0.0f;
+          any_free = true;
+        }
+      }
+
+      has_obstacles_ = any_obs && any_free;
+      if (!has_obstacles_) {
+        sdf_.clear();
+        return;
+      }
+
+      auto chamfer_pass = [this](std::vector<float>& d) {
+        const int w = map_w_;
+        const int h = map_h_;
+        for (int y = 0; y < h; ++y) {
+          const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
+          for (int x = 0; x < w; ++x) {
+            float v = d[row + static_cast<size_t>(x)];
+            if (v == 0.0f) continue;
+            if (x > 0) v = std::min(v, d[row + static_cast<size_t>(x - 1)] + 1.0f);
+            if (y > 0) v = std::min(v, d[row - static_cast<size_t>(w) + static_cast<size_t>(x)] + 1.0f);
+            if (x > 0 && y > 0) v = std::min(v, d[row - static_cast<size_t>(w) + static_cast<size_t>(x - 1)] + kDiag);
+            if (x + 1 < w && y > 0) v = std::min(v, d[row - static_cast<size_t>(w) + static_cast<size_t>(x + 1)] + kDiag);
+            d[row + static_cast<size_t>(x)] = v;
+          }
+        }
+        for (int y = h - 1; y >= 0; --y) {
+          const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
+          for (int x = w - 1; x >= 0; --x) {
+            float v = d[row + static_cast<size_t>(x)];
+            if (v == 0.0f) continue;
+            if (x + 1 < w) v = std::min(v, d[row + static_cast<size_t>(x + 1)] + 1.0f);
+            if (y + 1 < h) v = std::min(v, d[row + static_cast<size_t>(w) + static_cast<size_t>(x)] + 1.0f);
+            if (x + 1 < w && y + 1 < h) v = std::min(v, d[row + static_cast<size_t>(w) + static_cast<size_t>(x + 1)] + kDiag);
+            if (x > 0 && y + 1 < h) v = std::min(v, d[row + static_cast<size_t>(w) + static_cast<size_t>(x - 1)] + kDiag);
+            d[row + static_cast<size_t>(x)] = v;
+          }
+        }
+      };
+
+      chamfer_pass(d_out);
+      chamfer_pass(d_in);
+
+      const float res_f = static_cast<float>(map_->info.resolution);
+      sdf_.resize(n_cells);
+      for (size_t i = 0; i < n_cells; ++i) {
+        sdf_[i] = (d_out[i] - d_in[i]) * res_f;
+      }
+    }
+
+    inline bool sample_sdf(double x, double y, Scalar& sdf_out, Scalar& gx_out, Scalar& gy_out) const {
+      if (!has_obstacles_ || map_w_ < 2 || map_h_ < 2 || sdf_.empty()) return false;
+      const double fx = (x - map_origin_x_) * map_inv_res_ - 0.5;
+      const double fy = (y - map_origin_y_) * map_inv_res_ - 0.5;
+      if (fx < 0.0 || fy < 0.0 || fx >= static_cast<double>(map_w_ - 1) || fy >= static_cast<double>(map_h_ - 1)) return false;
+      const int x0    = static_cast<int>(std::floor(fx));
+      const int y0    = static_cast<int>(std::floor(fy));
+      const double tx = fx - static_cast<double>(x0);
+      const double ty = fy - static_cast<double>(y0);
+      const size_t r0 = static_cast<size_t>(y0) * static_cast<size_t>(map_w_);
+      const size_t r1 = r0 + static_cast<size_t>(map_w_);
+      const double s00 = static_cast<double>(sdf_[r0 + static_cast<size_t>(x0)]);
+      const double s10 = static_cast<double>(sdf_[r0 + static_cast<size_t>(x0 + 1)]);
+      const double s01 = static_cast<double>(sdf_[r1 + static_cast<size_t>(x0)]);
+      const double s11 = static_cast<double>(sdf_[r1 + static_cast<size_t>(x0 + 1)]);
+      const double s0  = s00 + tx * (s10 - s00);
+      const double s1  = s01 + tx * (s11 - s01);
+      sdf_out          = static_cast<Scalar>(s0 + ty * (s1 - s0));
+      gx_out           = static_cast<Scalar>(((s10 - s00) * (1.0 - ty) + (s11 - s01) * ty) * map_inv_res_);
+      gy_out           = static_cast<Scalar>(((s01 - s00) * (1.0 - tx) + (s11 - s10) * tx) * map_inv_res_);
+      return true;
     }
 
     inline void angle_normalize(state_t& x) const {
@@ -420,8 +584,8 @@ namespace mpc_navigation {
     // 離散グリッドを 3x3 ガウス平滑化して連続的な障害物度 r in [0, 1] を取得
     inline Scalar smoothed_obstacle_level(double x, double y, const int8_t* map_data) const {
       if (!map_data) return static_cast<Scalar>(0.0);
-      const int gx = static_cast<int>(std::lround(x * map_inv_res_ + map_origin_ix_));
-      const int gy = static_cast<int>(std::lround(y * map_inv_res_ + map_origin_iy_));
+      const int gx = static_cast<int>(std::floor((x - map_origin_x_) * map_inv_res_));
+      const int gy = static_cast<int>(std::floor((y - map_origin_y_) * map_inv_res_));
       const int s  = step_cells_;
       Scalar acc   = static_cast<Scalar>(4.0) * raw_obstacle_level_idx(map_data, gx, gy);
       acc += static_cast<Scalar>(2.0) * raw_obstacle_level_idx(map_data, gx + s, gy);
@@ -435,32 +599,76 @@ namespace mpc_navigation {
       return acc * static_cast<Scalar>(0.0625);
     }
 
-    // 2乗ペナルティ形式: c_obs = w_obs * r^2
+    // ESDF 滑らかバリアコスト + コストマップ（傾斜等のソフトコスト）
     inline Scalar map_obstacle_cost(const state_t& x_s, const int8_t* map_data) const {
       if (!map_data || x_idx_ >= DIM_X || y_idx_ >= DIM_X) return static_cast<Scalar>(0.0);
-      const Scalar r = smoothed_obstacle_level(static_cast<double>(x_s(static_cast<Eigen::Index>(x_idx_))),
-                                               static_cast<double>(x_s(static_cast<Eigen::Index>(y_idx_))), map_data);
-      return obstacle_cost_ * r * r;
+      const double px = static_cast<double>(x_s(static_cast<Eigen::Index>(x_idx_)));
+      const double py = static_cast<double>(x_s(static_cast<Eigen::Index>(y_idx_)));
+      Scalar cost     = static_cast<Scalar>(0.0);
+
+      Scalar sd = static_cast<Scalar>(0.0), gx = static_cast<Scalar>(0.0), gy = static_cast<Scalar>(0.0);
+      if (sample_sdf(px, py, sd, gx, gy) && sd < d_safe_) {
+        const Scalar inv_ds = static_cast<Scalar>(1.0) / d_safe_;
+        const Scalar phi    = (d_safe_ - sd) * inv_ds;
+        cost += obstacle_cost_ * phi * phi;
+        if (sd < static_cast<Scalar>(0.0)) {
+          const Scalar pen = -sd * inv_ds;
+          cost += static_cast<Scalar>(3.0) * obstacle_cost_ * pen * pen;
+        }
+      }
+
+      if (param_.use_cost_map) {
+        const Scalar r = smoothed_obstacle_level(px, py, map_data);
+        cost += static_cast<Scalar>(0.25) * obstacle_cost_ * r * r;
+      }
+      return cost;
     }
 
-    // 21 セルの一括取得＋自由空間の早期終了による高速な障害物勾配・Gauss-Newton ヘッセ計算
+    // ESDF 勾配・Gauss-Newton ヘッセ + ソフトコストマップ勾配
     void add_map_obstacle_derivatives(const state_t& x_s, const int8_t* map_data, state_t& grad_x, StateMat& hess_xx) const {
       if (!map_data || x_idx_ >= DIM_X || y_idx_ >= DIM_X) return;
       const Eigen::Index ix = static_cast<Eigen::Index>(x_idx_);
       const Eigen::Index iy = static_cast<Eigen::Index>(y_idx_);
-      const int gx          = static_cast<int>(std::lround(static_cast<double>(x_s(ix)) * map_inv_res_ + map_origin_ix_));
-      const int gy          = static_cast<int>(std::lround(static_cast<double>(x_s(iy)) * map_inv_res_ + map_origin_iy_));
-      const int s           = step_cells_;
+      const double px       = static_cast<double>(x_s(ix));
+      const double py       = static_cast<double>(x_s(iy));
 
-      // 5x5 のうち四隅 (±2, ±2) を除く 21 セルのみ評価（従来 45 回 → 21 回）
+      // 1. ESDF バリア項（障害物内部でも非ゼロ勾配で確実に外へ押し出す）
+      Scalar sd = static_cast<Scalar>(0.0), g_x = static_cast<Scalar>(0.0), g_y = static_cast<Scalar>(0.0);
+      if (sample_sdf(px, py, sd, g_x, g_y) && sd < d_safe_) {
+        const Scalar inv_ds  = static_cast<Scalar>(1.0) / d_safe_;
+        const Scalar inv_ds2 = inv_ds * inv_ds;
+        const Scalar phi     = (d_safe_ - sd) * inv_ds;
+        const Scalar w2      = static_cast<Scalar>(2.0) * obstacle_cost_;
+        Scalar d_coeff       = -w2 * phi * inv_ds;
+        Scalar h_coeff       = w2 * inv_ds2;
+        if (sd < static_cast<Scalar>(0.0)) {
+          const Scalar pen = -sd * inv_ds;
+          d_coeff -= static_cast<Scalar>(6.0) * obstacle_cost_ * pen * inv_ds;
+          h_coeff += static_cast<Scalar>(6.0) * obstacle_cost_ * inv_ds2;
+        }
+        grad_x(ix) += d_coeff * g_x;
+        grad_x(iy) += d_coeff * g_y;
+        hess_xx(ix, ix) += h_coeff * g_x * g_x;
+        hess_xx(ix, iy) += h_coeff * g_x * g_y;
+        hess_xx(iy, ix) += h_coeff * g_y * g_x;
+        hess_xx(iy, iy) += h_coeff * g_y * g_y;
+      }
+
+      if (!param_.use_cost_map) return;
+
+      // 2. ソフトコストマップ勾配（傾斜やインフレーション帯域）
+      const int gx = static_cast<int>(std::floor((px - map_origin_x_) * map_inv_res_));
+      const int gy = static_cast<int>(std::floor((py - map_origin_y_) * map_inv_res_));
+      const int s  = step_cells_;
+
       Scalar c[5][5]   = {};
       bool any_nonzero = false;
       for (int a = -2; a <= 2; ++a) {
-        const int px    = gx + a * s;
+        const int cx    = gx + a * s;
         const int b_min = (a == -2 || a == 2) ? -1 : -2;
         const int b_max = (a == -2 || a == 2) ? 1 : 2;
         for (int b = b_min; b <= b_max; ++b) {
-          const Scalar val = raw_obstacle_level_idx(map_data, px, gy + b * s);
+          const Scalar val = raw_obstacle_level_idx(map_data, cx, gy + b * s);
           c[a + 2][b + 2]  = val;
           if (val > static_cast<Scalar>(0.0)) any_nonzero = true;
         }
@@ -477,17 +685,15 @@ namespace mpc_navigation {
       const Scalar r0    = smooth_at(2, 2);
       const Scalar dr_dx = (smooth_at(3, 2) - smooth_at(1, 2)) * inv_2h_;
       const Scalar dr_dy = (smooth_at(2, 3) - smooth_at(2, 1)) * inv_2h_;
-
       if (dr_dx == static_cast<Scalar>(0.0) && dr_dy == static_cast<Scalar>(0.0)) return;
 
-      const Scalar w2 = static_cast<Scalar>(2.0) * obstacle_cost_;
-      grad_x(ix) += w2 * r0 * dr_dx;
-      grad_x(iy) += w2 * r0 * dr_dy;
-
-      hess_xx(ix, ix) += w2 * dr_dx * dr_dx;
-      hess_xx(ix, iy) += w2 * dr_dx * dr_dy;
-      hess_xx(iy, ix) += w2 * dr_dy * dr_dx;
-      hess_xx(iy, iy) += w2 * dr_dy * dr_dy;
+      const Scalar w2_soft = static_cast<Scalar>(0.5) * obstacle_cost_;
+      grad_x(ix) += w2_soft * r0 * dr_dx;
+      grad_x(iy) += w2_soft * r0 * dr_dy;
+      hess_xx(ix, ix) += w2_soft * dr_dx * dr_dx;
+      hess_xx(ix, iy) += w2_soft * dr_dx * dr_dy;
+      hess_xx(iy, ix) += w2_soft * dr_dy * dr_dx;
+      hess_xx(iy, iy) += w2_soft * dr_dy * dr_dy;
     }
 
     // 入力変化率コスト: w_du * sum_j (u_k(j) - v_k(j))^2
@@ -543,7 +749,54 @@ namespace mpc_navigation {
       K_fb_.assign(N, GainMat::Zero());
     }
 
-    void init_control_sequence(size_t N, const state_t& x_t, const state_t& x_tar) {
+    void build_detour_seed(size_t N, const state_t& x_t, const state_t& x_tar, Scalar w_bias, Scalar v_scale, size_t bias_steps,
+                           std::vector<control_t>& u_out) const {
+      u_out.assign(N, control_t::Zero());
+      if constexpr (DIM_U < 3) return;
+      const Eigen::Index ix   = static_cast<Eigen::Index>(x_idx_);
+      const Eigen::Index iy   = static_cast<Eigen::Index>(y_idx_);
+      const Eigen::Index iyaw = static_cast<Eigen::Index>(yaw_idx_);
+      const Scalar dt         = static_cast<Scalar>(param_.dt);
+      const Scalar max_v      = reverse_mode_ ? std::abs(VEL_MIN[0]) : std::abs(VEL_MAX[0]);
+      const Scalar dir        = reverse_mode_ ? static_cast<Scalar>(-1.0) : static_cast<Scalar>(1.0);
+      state_t x_sim           = x_t;
+      for (size_t k = 0; k < N; ++k) {
+        const Scalar dx = x_tar(ix) - x_sim(ix);
+        const Scalar dy = x_tar(iy) - x_sim(iy);
+        const Scalar d  = std::hypot(dx, dy);
+        control_t u_k   = control_t::Zero();
+        if (k < bias_steps) {
+          u_k(2) = std::clamp(w_bias, VEL_MIN[2], VEL_MAX[2]);
+          u_k(0) = std::clamp(dir * std::min(d, v_scale * max_v), VEL_MIN[0], VEL_MAX[0]);
+        } else {
+          Scalar tgt_yaw = std::atan2(dy, dx);
+          if (reverse_mode_) tgt_yaw = common_utils::normalize_angle(tgt_yaw + static_cast<Scalar>(3.14159265358979323846));
+          const Scalar e_yaw = common_utils::normalize_angle(tgt_yaw - x_sim(iyaw));
+          u_k(2)             = std::clamp(static_cast<Scalar>(1.6) * e_yaw, VEL_MIN[2], VEL_MAX[2]);
+          const Scalar align = std::max(static_cast<Scalar>(0.15), std::cos(e_yaw));
+          u_k(0)             = std::clamp(dir * std::min(static_cast<Scalar>(0.6) * d, v_scale * max_v) * align, VEL_MIN[0], VEL_MAX[0]);
+        }
+        u_out[k] = u_k;
+        x_sim    = f_(x_sim, u_k, dt);
+        angle_normalize(x_sim);
+      }
+    }
+
+    Scalar min_sdf_along_traj(const std::vector<state_t>& traj) const {
+      if (!has_obstacles_ || x_idx_ >= DIM_X || y_idx_ >= DIM_X) return static_cast<Scalar>(1e6);
+      const Eigen::Index ix = static_cast<Eigen::Index>(x_idx_);
+      const Eigen::Index iy = static_cast<Eigen::Index>(y_idx_);
+      Scalar min_sd         = static_cast<Scalar>(1e6);
+      for (size_t k = 1; k < traj.size(); ++k) {
+        Scalar sd = static_cast<Scalar>(0.0), gx = static_cast<Scalar>(0.0), gy = static_cast<Scalar>(0.0);
+        if (sample_sdf(static_cast<double>(traj[k](ix)), static_cast<double>(traj[k](iy)), sd, gx, gy)) {
+          min_sd = std::min(min_sd, sd);
+        }
+      }
+      return min_sd;
+    }
+
+    void init_control_sequence(size_t N, const state_t& x_t, const state_t& x_tar, bool obstacle_blocking) {
       if (!u_nominal_.empty()) {
         for (size_t k = 0; k < N; ++k) {
           u_bar_[k] = clamp(u_nominal_[std::min(k, u_nominal_.size() - 1)]);
@@ -558,31 +811,51 @@ namespace mpc_navigation {
         max_abs_u = std::max(max_abs_u, u_bar_[k].cwiseAbs().maxCoeff());
       }
 
-      // 初期入力がほぼゼロのとき、非ホロノミック v=0 特異点を避けるため緩やかな誘導シードを与える
-      if (!param_.holonomic && max_abs_u < static_cast<Scalar>(1e-3) && x_idx_ < DIM_X && y_idx_ < DIM_X && yaw_idx_ < DIM_X) {
-        if constexpr (DIM_U >= 3) {
-          const Eigen::Index ix   = static_cast<Eigen::Index>(x_idx_);
-          const Eigen::Index iy   = static_cast<Eigen::Index>(y_idx_);
-          const Eigen::Index iyaw = static_cast<Eigen::Index>(yaw_idx_);
-          const Scalar dt         = static_cast<Scalar>(param_.dt);
-          state_t x_sim           = x_t;
-          const Scalar max_v      = reverse_mode_ ? std::abs(VEL_MIN[0]) : std::abs(VEL_MAX[0]);
-          const Scalar dir        = reverse_mode_ ? static_cast<Scalar>(-1.0) : static_cast<Scalar>(1.0);
-          for (size_t k = 0; k < N; ++k) {
-            const Scalar dx    = x_tar(ix) - x_sim(ix);
-            const Scalar dy    = x_tar(iy) - x_sim(iy);
-            const Scalar d     = std::hypot(dx, dy);
-            const Scalar e_yaw = common_utils::normalize_angle(x_tar(iyaw) - x_sim(iyaw));
-            control_t u_k      = control_t::Zero();
-            u_k(2)             = std::clamp(static_cast<Scalar>(1.5) * e_yaw, VEL_MIN[2], VEL_MAX[2]);
-            const Scalar align = std::max(static_cast<Scalar>(0.15), std::cos(e_yaw));
-            const Scalar v_mag = std::min(static_cast<Scalar>(0.5) * d, static_cast<Scalar>(0.5) * max_v) * align;
-            u_k(0)             = std::clamp(dir * v_mag, VEL_MIN[0], VEL_MAX[0]);
-            u_bar_[k]          = u_k;
-            x_sim              = f_(x_sim, u_k, dt);
-            angle_normalize(x_sim);
+      if (param_.holonomic || x_idx_ >= DIM_X || y_idx_ >= DIM_X || yaw_idx_ >= DIM_X) return;
+
+      if constexpr (DIM_U >= 3) {
+        // ウォームスタートの評価
+        Scalar best_cost     = rollout(x_t, u_bar_, x_cand_, x_tar);
+        Scalar warm_min_sdf  = min_sdf_along_traj(x_cand_);
+        const bool need_seed = (max_abs_u < static_cast<Scalar>(1e-3)) || obstacle_blocking || (warm_min_sdf < d_safe_);
+        if (!need_seed) return;
+
+        // ウォームスタートが十分安全な場合は左右チャタリング防止のため 5% のヒステリシス優遇を付与
+        Scalar threshold = (max_abs_u >= static_cast<Scalar>(1e-3) && warm_min_sdf >= static_cast<Scalar>(0.15))
+                               ? (best_cost * static_cast<Scalar>(0.95))
+                               : best_cost;
+
+        std::vector<control_t> best_u = u_bar_;
+        std::vector<control_t> trial_u;
+        const Scalar w_hi = std::max(std::abs(VEL_MAX[2]), std::abs(VEL_MIN[2]));
+        const size_t half = std::max<size_t>(4, N / 2);
+        const size_t thrd = std::max<size_t>(3, N / 3);
+
+        struct SeedSpec {
+          Scalar w_bias;
+          Scalar v_scale;
+          size_t steps;
+        };
+        const std::array<SeedSpec, 7> specs = {{
+            {static_cast<Scalar>(0.0), static_cast<Scalar>(0.65), 0},
+            {static_cast<Scalar>(0.55) * w_hi, static_cast<Scalar>(0.65), half},
+            {static_cast<Scalar>(-0.55) * w_hi, static_cast<Scalar>(0.65), half},
+            {static_cast<Scalar>(0.95) * w_hi, static_cast<Scalar>(0.45), half},
+            {static_cast<Scalar>(-0.95) * w_hi, static_cast<Scalar>(0.45), half},
+            {static_cast<Scalar>(1.0) * w_hi, static_cast<Scalar>(0.10), thrd},
+            {static_cast<Scalar>(-1.0) * w_hi, static_cast<Scalar>(0.10), thrd},
+        }};
+
+        for (const auto& sp : specs) {
+          build_detour_seed(N, x_t, x_tar, sp.w_bias, sp.v_scale, sp.steps, trial_u);
+          const Scalar c = rollout(x_t, trial_u, x_cand_, x_tar);
+          if (std::isfinite(c) && c < threshold) {
+            threshold = c;
+            best_cost = c;
+            best_u    = trial_u;
           }
         }
+        u_bar_.swap(best_u);
       }
     }
 
@@ -864,11 +1137,16 @@ namespace mpc_navigation {
     Scalar map_resolution_ = static_cast<Scalar>(0.05);
     Scalar inv_2h_         = static_cast<Scalar>(10.0);
     double map_inv_res_    = 20.0;
+    double map_origin_x_   = 0.0;
+    double map_origin_y_   = 0.0;
     double map_origin_ix_  = 0.0;
     double map_origin_iy_  = 0.0;
     int map_w_             = 0;
     int map_h_             = 0;
     int step_cells_        = 1;
+    bool has_obstacles_    = false;
+    Scalar d_safe_         = static_cast<Scalar>(0.45);
+    std::vector<float> sdf_;
     Scalar obstacle_cost_  = static_cast<Scalar>(2000.0);
     std::array<Scalar, 101> obs_level_lut_{};
 

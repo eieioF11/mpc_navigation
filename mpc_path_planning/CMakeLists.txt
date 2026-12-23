@@ -20,6 +20,8 @@ endif()
 
 # find dependencies
 find_package(ament_cmake_auto REQUIRED)
+find_package(Boost REQUIRED)
+find_package(Eigen3 REQUIRED)
 find_package(OpenMP)
 
 if(OPENMP_FOUND)
@@ -48,10 +50,35 @@ target_link_libraries(${PROJECT_NAME}_component
   spdlog::spdlog
 )
 
-# install config
+# web viewer component & executable (distinct library name to avoid collision with simple_slam's libweb_viewer_component.so)
+ament_auto_add_library(mpc_web_viewer_component SHARED
+  src/web_viewer_main.cpp
+)
+target_include_directories(mpc_web_viewer_component PRIVATE
+  include
+  ${Boost_INCLUDE_DIRS}
+  ${EIGEN3_INCLUDE_DIR}
+)
+rclcpp_components_register_node(mpc_web_viewer_component
+  PLUGIN "mpc_navigation::WebViewer"
+  EXECUTABLE web_viewer
+)
+target_link_libraries(mpc_web_viewer_component
+  pthread
+  spdlog::spdlog
+)
+
+# install config, web assets & simulation worlds
 install(
-  DIRECTORY launch config rviz
+  DIRECTORY launch config rviz web worlds
   DESTINATION share/${PROJECT_NAME}/
+)
+
+install(
+  PROGRAMS
+    scripts/sdf_map_cloud_pub.py
+    scripts/quadruped_gait_node.py
+  DESTINATION lib/${PROJECT_NAME}
 )
 
 # build testing

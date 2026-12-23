@@ -4,6 +4,7 @@ mpc_path_planning_node:
       # プランナーの切り替え ("mppi" または "ilqr")
       planner_type: "ilqr"
       # planner_type: "mppi"
+      use_3d_map: false # true で PointCloud2 ベースの 2.5D 地形・3D 障害物プランニングを有効化
       planning_period: 0.1
       log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
       use_sub_goal: true
@@ -19,9 +20,9 @@ mpc_path_planning_node:
       min_vel: [-0.3, 0.0, -1.0]
       max_vel: [0.3, 0.0, 1.0]
 
-      # コストマップ設定（iLQR で勾配が取れるよう有効帯域を広く確保）
+      # コストマップ設定（iLQR で勾配が取れるよう有効帯域を広く確保。緩斜面の低コストは障害物扱いしない）
       cost_map: true
-      min_cost_map_value: 0.1
+      min_cost_map_value: 0.25
       max_cost_map_value: 0.95
 
       tf_frame:
@@ -30,16 +31,43 @@ mpc_path_planning_node:
 
       topic_name:
         map: "/mpc_nav/cost_map"
+        pointcloud: "/scan_matcher/out_points"
+        map_pointcloud: "/map_builder/global_map"
         target: "/mpc_nav/sub_goal"
         odom: "/odom"
         opti_path: "mpc/opti_path"
         sample_path: "mpc/sample_path"
 
+      # ロボットフットプリント設定（base_link 基準 [m]、ライブ点群の自己障害物を除外）
+      robot_footprint:
+        enable: true
+        shape: "polygon" # "polygon" または "circle"
+        radius: 0.45 # shape: "circle" 時の半径 [m]
+        points: "[[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]]" # 頂点リスト [[x, y], ...]
+
+      # 2.5D 地形・3D 障害物マップ設定（use_3d_map: true 時に使用）
+      terrain:
+        resolution: 0.1
+        width: 15.0
+        height: 15.0
+        robot_height: 0.8
+        ground_clearance: 0.12
+        max_step_height: 0.15
+        max_slope_deg: 25.0
+        inflation_radius: 0.38
+        slope_cost_weight: 0.15
+        unknown_cost: 0.0
+        z_window_below: 1.5
+        z_window_above: 2.0
+        aerial_mode: false # ドローン向け空中障害物モード
+        aerial_clearance_below: 0.35
+        aerial_clearance_above: 0.35
+
       # 共通 MPC コスト・ホライズン設定
       mpc:
         T: 40 # dt=0.1 で 4.0s 先読み
         dt: 0.1
-        obstacle_cost: 5000.0
+        obstacle_cost: 10000.0
         terminal_distance: 0.20 # control_param.yaml の goal.pos_range (0.25m) より内側に設定
         angle_normalization: true
         weight:
@@ -53,9 +81,9 @@ mpc_path_planning_node:
       mppi:
         K: 500
         J: 0.1
-        lambda: 1.0
+        lambda: 50.0
         alpha: 0.2
-        window_size: 70.0
+        window_size: 5.0
         lambda_auto_tuning: true
         sigma: [0.5, 0.0001, 2.5]
 
