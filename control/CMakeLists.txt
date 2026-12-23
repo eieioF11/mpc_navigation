@@ -45,12 +45,6 @@ target_link_libraries(${PROJECT_NAME}_component
   spdlog::spdlog
 )
 
-# install config
-install(
-  DIRECTORY config
-  DESTINATION share/${PROJECT_NAME}/
-)
-
 # build testing
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)

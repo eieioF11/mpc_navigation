@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>mpc_navigation</name>
+  <version>0.0.0</version>
+  <description>Integration package for mpc_navigation (Web Viewer, simulation environments, centralized launches and configs)</description>
+  <maintainer email="eieioeiji0501@gmail.com">f11</maintainer>
+  <license>Apache License 2.0</license>
+
+  <buildtool_depend>ament_cmake_auto</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>rclcpp_components</depend>
+  <depend>ament_index_cpp</depend>
+  <depend>rcl_interfaces</depend>
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>visualization_msgs</depend>
+  <depend>tf2</depend>
+  <depend>tf2_ros</depend>
+  <depend>tf2_eigen</depend>
+  <depend>tf2_geometry_msgs</depend>
+  <depend>mpc_msgs</depend>
+  <depend>mpc_terrain</depend>
+  <depend>eigen</depend>
+  <depend>common_utils</depend>
+  <depend>extension_node</depend>
+
+  <exec_depend>mpc_path_planner</exec_depend>
+  <exec_depend>global_path_planner</exec_depend>
+  <exec_depend>sub_goal_generator</exec_depend>
+  <exec_depend>control</exec_depend>
+
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
