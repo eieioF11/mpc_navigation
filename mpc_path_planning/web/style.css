@@ -2016,39 +2016,6 @@ html, body {
   color: #0f172a;
 }
 
-.alt-slider-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  transition: opacity 0.15s;
-}
-
-.alt-slider-wrap.disabled {
-  opacity: 0.42;
-}
-
-.alt-slider-label {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  color: #38bdf8;
-}
-
-#goal-z-slider {
-  width: 132px;
-  accent-color: #38bdf8;
-  cursor: pointer;
-}
-
-.alt-slider-val {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 700;
-  color: #e2e8f0;
-  min-width: 44px;
-  text-align: right;
-}
-
 .alt-presets {
   display: inline-flex;
   gap: 3px;
@@ -2084,6 +2051,137 @@ html, body {
 .alt-apply-btn:hover {
   background: #0284c7;
   color: #ffffff;
+}
+
+/* Vertical Target Altitude Slider Dock */
+.alt-vertical-dock {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  z-index: 20;
+  width: 68px;
+  padding: 8px 6px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  transition: right 0.16s ease;
+}
+
+.alt-vertical-dock.shifted {
+  right: 276px;
+}
+
+.alt-vertical-dock.hidden {
+  display: none;
+}
+
+.alt-dock-mode {
+  width: 100%;
+  padding: 3px 4px;
+  border-radius: 5px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  letter-spacing: 0.03em;
+}
+
+.alt-dock-mode:hover {
+  background: rgba(245, 158, 11, 0.32);
+}
+
+.alt-dock-val {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #38bdf8;
+  white-space: nowrap;
+}
+
+.alt-dock-track-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  height: 176px;
+  width: 100%;
+  gap: 2px;
+  transition: opacity 0.15s;
+}
+
+.alt-dock-track-wrap.disabled {
+  opacity: 0.4;
+}
+
+.alt-dock-ticks {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: #8b98ad;
+  text-align: right;
+  padding: 2px 0;
+  user-select: none;
+}
+
+.alt-dock-cur-track {
+  position: relative;
+  width: 6px;
+  height: 100%;
+  margin: 0 1px;
+}
+
+.alt-dock-cur-dot {
+  position: absolute;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.85);
+  transform: translateY(-50%);
+}
+
+.alt-dock-cur-dot.hidden {
+  display: none;
+}
+
+.alt-vertical-range {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  -webkit-appearance: slider-vertical;
+  width: 24px;
+  height: 176px;
+  margin: 0;
+  accent-color: #38bdf8;
+  cursor: ns-resize;
+}
+
+.alt-dock-apply {
+  width: 100%;
+  padding: 4px 4px;
+  font-size: 10.5px;
+}
+
+@media (max-width: 768px) {
+  .alt-vertical-dock.shifted {
+    right: 12px;
+  }
+  .alt-dock-track-wrap,
+  .alt-vertical-range {
+    height: 144px;
+  }
 }
 
 canvas.goal-cursor {

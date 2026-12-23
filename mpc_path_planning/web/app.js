@@ -54,6 +54,7 @@
       onClick: () => {
         document.getElementById("controls-panel").classList.toggle("hidden");
         refreshClientButtons();
+        syncAltitudeDockVisibility();
       },
     },
     {
@@ -1813,6 +1814,7 @@
     document.getElementById("goal-mode-banner").classList.toggle("hidden", !state.goalMode);
     document.getElementById("canvas-3d").classList.toggle("goal-cursor", state.goalMode);
     document.getElementById("canvas-grid2d").classList.toggle("goal-cursor", state.goalMode);
+    syncAltitudeDockVisibility();
   }
 
   function computeGoalHeight(wx, wy, fallbackZ) {
@@ -1855,22 +1857,17 @@
   function syncGoalAltitudeUi() {
     const zStr = state.goalZ.toFixed(1);
     const zSlider = document.getElementById("goal-z-slider");
-    const ctrlSlider = document.getElementById("ctrl-goal-z");
-    const popSlider = document.getElementById("goal-pop-z-slider");
     const popInput = document.getElementById("goal-input-z");
     if (zSlider) zSlider.value = zStr;
-    if (ctrlSlider) ctrlSlider.value = zStr;
-    if (popSlider) popSlider.value = zStr;
     if (popInput && document.activeElement !== popInput) popInput.value = zStr;
 
     const valBanner = document.getElementById("val-goal-z");
-    const valCtrl = document.getElementById("val-ctrl-goal-z");
-    const valPop = document.getElementById("val-goal-pop-z");
-    const lblBanner = document.getElementById("goal-z-label");
-    if (valBanner) valBanner.textContent = (state.goalZMode === "agl" ? `+${zStr} m` : `${zStr} m`);
-    if (valCtrl) valCtrl.textContent = zStr;
-    if (valPop) valPop.textContent = zStr;
-    if (lblBanner) lblBanner.textContent = (state.goalZMode === "agl" ? "ΔZ" : "Z");
+    const dockModeBtn = document.getElementById("btn-alt-dock-mode");
+    if (valBanner) valBanner.textContent = (state.goalZMode === "agl" ? `+${zStr}m` : `${zStr}m`);
+    if (dockModeBtn) {
+      const labels = { terrain: "GND", agl: "AGL", abs: "ABS" };
+      dockModeBtn.textContent = labels[state.goalZMode] || "ABS";
+    }
 
     const modeSelect = document.getElementById("ctrl-goal-z-mode");
     if (modeSelect) modeSelect.value = state.goalZMode;
@@ -1879,6 +1876,32 @@
     });
     const sliderWrap = document.getElementById("goal-alt-slider-wrap");
     if (sliderWrap) sliderWrap.classList.toggle("disabled", state.goalZMode === "terrain");
+    syncAltitudeDockVisibility();
+  }
+
+  function syncAltitudeDockVisibility() {
+    const dock = document.getElementById("alt-vertical-dock");
+    if (!dock) return;
+    const onMapTab = (state.activeTab === "nav3d" || state.activeTab === "grid");
+    const visible = onMapTab && (state.goalMode || state.aerialMode);
+    dock.classList.toggle("hidden", !visible);
+    const ctrlPanel = document.getElementById("controls-panel");
+    const ctrlOpen = (state.activeTab === "nav3d") && ctrlPanel && !ctrlPanel.classList.contains("hidden");
+    dock.classList.toggle("shifted", Boolean(ctrlOpen));
+  }
+
+  function updateCurrentAltitudeIndicator() {
+    const dot = document.getElementById("alt-dock-cur-dot");
+    if (!dot) return;
+    if (!state.hasPose) {
+      dot.classList.add("hidden");
+      return;
+    }
+    const zMin = 0.2, zMax = 5.0;
+    const curZ = Number(state.robotPos[2]) || 0;
+    const frac = clamp01((curZ - zMin) / (zMax - zMin));
+    dot.style.top = `${((1.0 - frac) * 100).toFixed(1)}%`;
+    dot.classList.remove("hidden");
   }
 
   function setGoalZ(val) {
@@ -1920,6 +1943,11 @@
   document.querySelectorAll("#goal-z-mode-pill button").forEach((btn) => {
     btn.addEventListener("click", () => setGoalZMode(btn.dataset.zmode, true));
   });
+  document.getElementById("btn-alt-dock-mode").addEventListener("click", () => {
+    const order = ["agl", "abs", "terrain"];
+    const next = order[(order.indexOf(state.goalZMode) + 1) % order.length];
+    setGoalZMode(next, true);
+  });
   document.getElementById("ctrl-goal-z-mode").addEventListener("change", (e) => {
     setGoalZMode(e.target.value, true);
   });
@@ -1927,23 +1955,14 @@
     if (state.goalZMode === "terrain") setGoalZMode(state.aerialMode ? "agl" : "abs", true);
     setGoalZ(parseFloat(e.target.value));
   });
-  document.getElementById("ctrl-goal-z").addEventListener("input", (e) => {
-    if (state.goalZMode === "terrain") setGoalZMode(state.aerialMode ? "agl" : "abs", true);
-    setGoalZ(parseFloat(e.target.value));
-  });
-  document.getElementById("goal-pop-z-slider").addEventListener("input", (e) => {
-    setGoalZ(parseFloat(e.target.value));
-    const snapCb = document.getElementById("goal-snap-terrain");
-    if (snapCb) snapCb.checked = false;
-  });
   document.getElementById("goal-input-z").addEventListener("input", (e) => {
     const v = parseFloat(e.target.value);
     if (Number.isFinite(v)) {
       state.goalZ = Math.max(0.2, Math.min(5.0, v));
-      const popSlider = document.getElementById("goal-pop-z-slider");
-      const valPop = document.getElementById("val-goal-pop-z");
-      if (popSlider) popSlider.value = state.goalZ.toFixed(1);
-      if (valPop) valPop.textContent = v.toFixed(1);
+      const zSlider = document.getElementById("goal-z-slider");
+      const valBanner = document.getElementById("val-goal-z");
+      if (zSlider) zSlider.value = state.goalZ.toFixed(1);
+      if (valBanner) valBanner.textContent = (state.goalZMode === "agl" ? `+${state.goalZ.toFixed(1)}m` : `${state.goalZ.toFixed(1)}m`);
     }
   });
   document.querySelectorAll("#goal-z-presets button").forEach((btn) => {
@@ -1953,7 +1972,6 @@
     });
   });
   document.getElementById("btn-goal-apply-z-here").addEventListener("click", applyGoalAltitudeHere);
-  document.getElementById("btn-ctrl-apply-z").addEventListener("click", applyGoalAltitudeHere);
   syncGoalAltitudeUi();
 
   function updatePlannerButtons(planner) {
@@ -2037,6 +2055,7 @@
       activateManageSubtab(state.system.manageSubtab);
     }
     syncHorizonOverlayVisibility();
+    syncAltitudeDockVisibility();
     resizeAllCanvases();
   }
 
@@ -2122,6 +2141,7 @@
   document.getElementById("btn-close-controls").addEventListener("click", () => {
     document.getElementById("controls-panel").classList.add("hidden");
     refreshClientButtons();
+    syncAltitudeDockVisibility();
   });
 
   document.getElementById("ctrl-follow").addEventListener("change", (e) => setFollowMode(e.target.value));
@@ -2706,6 +2726,9 @@
           if (state.aerialMode && !prevAerial && !state.goalZModeUserSet) {
             setGoalZMode("agl", false);
           }
+          if (state.aerialMode !== prevAerial) {
+            syncAltitudeDockVisibility();
+          }
         }
         if (Array.isArray(msg.map_pose) && msg.map_pose.length === 16) {
           state.mapPose = new Float32Array(msg.map_pose);
@@ -2742,6 +2765,7 @@
           state.clients = msg.clients;
         }
         updateTelemetryHud();
+        updateCurrentAltitudeIndicator();
         break;
       case "log":
         appendLog(msg);

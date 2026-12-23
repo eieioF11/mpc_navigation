@@ -1,36 +1,309 @@
 # mpc_navigation
 
 ![workflow](https://github.com/eieioF11/mpc_navigation/actions/workflows/release.yml/badge.svg)
-# Dependence
-- [ros2_common_tools](https://github.com/eieioF11/ros2_common_tools)
-- [casadi_ros2](https://github.com/eieioF11/casadi_ros2)
-- [map_tools](https://github.com/eieioF11/map_tools)
 
-# Installation
-## Installation with apt
-Go to the following site to add a repository
-※Installation by rosdep is also possible by adding a repository.
+A **2D / 3D (2.5D terrain-aware) MPC navigation stack** for ROS 2 (Jazzy).  
+It features a dynamically switchable **iLQR / MPPI** local planner, real-time 2.5D terrain & 3D obstacle mapping (`TerrainMap25D`), an offline built-in **Web Viewer**, and ready-to-run **Gazebo Harmonic 3D simulation environments** for **4WD UGV**, **holonomic quadruped**, and **quadrotor drone (UAV)** platforms.
+
+---
+
+## Features
+
+- **Switchable Local MPC Planners (`mpc_path_planning`)**
+  - Supports **iLQR** (Box-iLQR + 2-pass Chamfer ESDF barrier + multi-seed detour + 2-stage goal heading convergence) and **MPPI** (correlated AR(1) noise, adaptive temperature tuning, ESDF barrier), switchable via YAML or at runtime.
+  - Supports both non-holonomic differential/skid-steer robots (`holonomic: false`) and holonomic robots such as quadrupeds and drones (`holonomic: true`).
+- **2.5D Terrain & 3D Obstacle Navigation (`mpc_terrain`)**
+  - Fuses live 3D LiDAR scans (`/scan_matcher/out_points`) with static/SLAM map point clouds (`/map_builder/global_map`) to evaluate elevation, slope, step height, and 3D overhangs in real time.
+  - Supports **drivable ramp climbing** (within `max_slope_deg`), **tunnel / high-arch pass-through** (automatically filtering ceilings above `robot_height`), and **low-overhang avoidance**.
+  - **Aerial Mode (`aerial_mode`) for Drones**: Ignores ground curbs/slopes and avoids 3D obstacles strictly within the flight altitude slice.
+- **Stabilized Global Planning & Smooth Sub-Goal Generation**
+  - 2.5D `TerrainAStar` with collision-checked path smoothing and hysteresis-based replanning (`replan_period`, `replan_hysteresis_ratio`) to prevent high-frequency path flipping and oscillation.
+  - Continuous segment interpolation and exponential low-pass smoothing in `sub_goal_generator`.
+- **Polygon-List & Circular Robot Footprint Filtering**
+  - Configurable `base_link`-frame **polygon vertex list** or **circular radius** footprint that filters robot self-hits from live point clouds and renders in both 3D and 2D Web Viewer views.
+- **Built-in Offline Web Viewer**
+  - WebGL 3D view (PointCloud2, `TerrainMap25D` mesh, global/MPC paths, MPPI sample trajectories, robot footprint, 3D goal drop-line guide) and 2D Grid view.
+  - **Vertical Target Altitude Slider** for drones (`AGL` / `ABS` / `GND` modes, live altitude indicator dot, one-click `Set Z`).
+  - Live MPC horizon velocity chart (`vx` / `vy` / `w`), JSK-style CPU/MEM/temperature monitor, Navigation launch control, Rosbag recording/management, and in-browser YAML parameter editor.
+- **Gazebo Harmonic 3D Simulation**
+  - Switch between **4WD UGV**, **holonomic quadruped (with trot gait animation)**, and **quadrotor UAV** with a single `robot_type` launch argument.
+
+---
+
+## Packages
+
+| Package | Description |
+|---|---|
+| `mpc_terrain` | `TerrainMap25D` (2.5D elevation, slope/step check, tunnel ceiling filtering, Chamfer inflation, aerial mode) and polygon/circle footprint filtering |
+| `mpc_path_planning` | MPC local planner node (`iLQR` / `MPPI`), Web Viewer component (`web_viewer`), launch files, YAML configs, and 3D Gazebo worlds |
+| `global_path_planning` | 2D grid planners (`A*`, `Extension A*`, `Dijkstra`, `WavePropagation`) and 2.5D `TerrainAStar` with path smoothing and hysteresis replanning |
+| `sub_goal_generator` | Continuous lookahead interpolation and smoothed sub-goal generator (2D / 3D) |
+| `control` | Horizon velocity interpolation (`/cmd_vel`), goal convergence detection, and optional drone Z-altitude PD controller (`linear.z`) |
+| `mpc_msgs` | Custom ROS 2 messages (`ControlCommand`, `ControlParams`, `TwistMultiArray`) |
+
+---
+
+## Dependencies
+
+- [ros2_common_tools](https://github.com/eieioF11/ros2_common_tools) (`data_logger`, `extension_node`, `common_utils`)
+- [map_tools](https://github.com/eieioF11/map_tools)
+- `libspdlog-dev`
+- *(For 3D simulation)* Gazebo Harmonic + `ros-$ROS_DISTRO-ros-gz-sim` + `ros-$ROS_DISTRO-ros-gz-bridge`
+
+---
+
+## Installation
+
+<!--
+### Installation with apt
+
+Add the PPA repository by following the instructions below (`rosdep` is also supported once the repository is added):
 
 https://eieiof11.github.io/ppa/
 
-
 ```bash
-sudo apt install ros-$ROS_DISTRO-data-logger ros-$ROS_DISTRO-extension-node ros-$ROS_DISTRO-common-utils ros-$ROS_DISTRO-casadi-ament
+sudo apt install \
+  ros-$ROS_DISTRO-data-logger \
+  ros-$ROS_DISTRO-extension-node \
+  ros-$ROS_DISTRO-common-utils \
+  libspdlog-dev
 
-cd ros2_ws/src
+# Optional: for Gazebo Harmonic 3D simulation
+sudo apt install ros-$ROS_DISTRO-ros-gz-sim ros-$ROS_DISTRO-ros-gz-bridge
+
+cd ~/ros2_ws/src
 git clone https://github.com/eieioF11/map_tools.git
 git clone https://github.com/eieioF11/mpc_navigation.git
-cd ../
+cd ~/ros2_ws
 colcon build --symlink-install
+source install/setup.bash
 ```
+-->
 
-## Build Manually
+### Build Manually
+
 ```bash
-cd ros2_ws/src
+sudo apt install libspdlog-dev
+
+# Optional: for Gazebo Harmonic 3D simulation
+sudo apt install ros-$ROS_DISTRO-ros-gz-sim ros-$ROS_DISTRO-ros-gz-bridge
+
+cd ~/ros2_ws/src
 git clone --recursive https://github.com/eieioF11/ros2_common_tools.git
-git clone https://github.com/eieioF11/casadi_ros2
 git clone https://github.com/eieioF11/map_tools.git
 git clone https://github.com/eieioF11/mpc_navigation.git
-cd ../
+cd ~/ros2_ws
 colcon build --symlink-install
+source install/setup.bash
 ```
+
+---
+
+## 3D Simulation (Gazebo Harmonic)
+
+`sim_3d.launch.py` starts **Gazebo Harmonic**, `ros_gz_bridge`, a static SDF map point cloud publisher, the full 3D navigation stack, and the **Web Viewer** in a single command.
+
+### 1. 4WD UGV (Skid-Steer, Default)
+
+```bash
+ros2 launch mpc_path_planning sim_3d.launch.py robot_type:=ugv
+```
+
+### 2. Quadruped (Holonomic + Trot Gait Animation + Octagonal Footprint)
+
+```bash
+ros2 launch mpc_path_planning sim_3d.launch.py robot_type:=quadruped
+```
+
+### 3. Drone / Quadrotor UAV (3D Altitude Control + Circular Footprint)
+
+```bash
+ros2 launch mpc_path_planning sim_3d.launch.py robot_type:=drone
+```
+
+### Additional Launch Examples
+
+```bash
+# Run with MPPI planner and headless Gazebo server (-s)
+ros2 launch mpc_path_planning sim_3d.launch.py robot_type:=quadruped planner_type:=mppi headless:=true
+
+# Integrate with an external SLAM stack (e.g. simple_slam) by disabling GT TF and SDF map publisher
+ros2 launch mpc_path_planning sim_3d.launch.py publish_gt_tf:=false publish_sim_map:=false
+```
+
+### `sim_3d.launch.py` Arguments
+
+| Argument | Default | Description |
+|---|---|---|
+| `robot_type` | `ugv` | `ugv` (4WD skid-steer), `quadruped` (holonomic 4-leg), or `drone` (quadrotor UAV) |
+| `planner_type` | `""` | Override MPC planner (`ilqr` or `mppi`). Empty uses YAML default |
+| `headless` | `false` | Run Gazebo server-only (`-s`) without GUI |
+| `publish_gt_tf` | `true` | Publish 3D ground-truth TF (`map -> base_link`) from Gazebo |
+| `publish_sim_map` | `true` | Publish static 3D map `PointCloud2` sampled from the SDF world to `/map_builder/global_map` |
+| `launch_nav` | `true` | Also launch `mpc_3d.launch.py` |
+| `launch_web` | `true` | Also launch `web_viewer.launch.py` |
+| `web_port` / `web_host` | `8081` / `0.0.0.0` | Web Viewer HTTP/WebSocket port and bind host |
+| `lidar_topic` | `/scan_matcher/out_points` | Live 3D LiDAR `PointCloud2` topic |
+| `map_pointcloud_topic` | `/map_builder/global_map` | Static/SLAM map `PointCloud2` topic fused with live scans |
+
+### 3D Test Arena Layout
+
+All three simulation worlds (`worlds/nav_3d_*.sdf`) share the same test arena:
+
+- **Zone A (Obstacle Slalom)**: Boxes, cylinders, and an angled wall for obstacle avoidance testing.
+- **Zone B (Drivable Ramp & Elevated Deck)**: ~10° up/down ramps connected to a 0.80 m elevated deck with an obstacle on top.
+- **Zone C (Steep Ramp)**: ~35° unclimbable ramp (exceeds `max_slope_deg` and is avoided by UGV).
+- **Zone D (3D Tunnel & Low Overhang)**:
+  - 3.6 m-long passable tunnel with 1.35 m roof clearance (passable for `robot_height: 0.8 m`).
+  - Low overhead barrier at 0.42 m clearance (blocked as a 3D obstacle).
+- **Zone E (Step Curb)**: 0.28 m-tall block (avoided by UGV, flown over by drone).
+
+---
+
+## Standalone Navigation & Web Viewer Launch (Real Robot / SLAM)
+
+### 3D (2.5D Terrain) Navigation
+
+```bash
+ros2 launch mpc_path_planning mpc_3d.launch.py \
+  robot_type:=ugv \
+  planner_type:=ilqr \
+  pointcloud_topic:=/scan_matcher/out_points \
+  map_pointcloud_topic:=/map_builder/global_map
+```
+
+> Pass `map_pointcloud_topic:=""` to run with live point clouds only.
+
+### 2D (OccupancyGrid) Navigation
+
+```bash
+ros2 launch mpc_path_planning mpc.launch.py planner_type:=ilqr
+```
+
+### Web Viewer Only / Combined Launch
+
+```bash
+# Web Viewer standalone
+ros2 launch mpc_path_planning web_viewer.launch.py web_port:=8081
+
+# Navigation + Web Viewer together (use_3d:=true for 3D, false for 2D)
+ros2 launch mpc_path_planning mpc_web.launch.py use_3d:=true web_port:=8081
+```
+
+### Runtime Planner Switching
+
+Switch between `ilqr` and `mppi` anytime from the Web Viewer top bar or via ROS 2 CLI:
+
+```bash
+ros2 param set /mpc_path_planning_node mpc_path_planning.planner_type mppi
+ros2 param set /mpc_path_planning_node mpc_path_planning.planner_type ilqr
+```
+
+---
+
+## Using the Web Viewer
+
+Open `http://<host-ip>:8081` (or `http://localhost:8081`) in your browser.
+
+- **Setting Goals (`Set Goal` or press `G`)**
+  - Click and drag on the 3D Nav or 2D Grid canvas to set `(X, Y)` position and `Yaw` heading, publishing to `/goal_pose`.
+  - Use **`Goal XY`** in the top bar for numeric `(X, Y, Z, Yaw)` input.
+- **Vertical Target Altitude Slider (Drone / 3D Goals)**
+  - Displayed along the right side of the viewport during `Set Goal` mode or whenever `aerial_mode: true` (`robot_type:=drone`).
+  - Drag up/down to set target height (`0.2 – 5.0 m`); the green dot beside the scale tracks the live vehicle altitude.
+  - Toggle height mode between **`AGL`** (terrain elevation + ΔZ), **`ABS`** (absolute world Z), and **`GND`** (terrain surface snap), or click **`Set Z`** to climb/descend in place at the current `(X, Y)`.
+  - `Shift + Mouse Wheel` while in `Set Goal` mode also adjusts target altitude in `±0.1 m` steps.
+- **Visualization Layers (`Controls` panel)**
+  - Toggle `3D TerrainMap25D Mesh` (Cost + Elevation / Elevation / Cost color modes), `MPPI Sample Paths`, `MPC Optimal Path`, `Global Path`, `Robot Footprint`, `3D PointCloud2`, `MPC Horizon Velocity Graph`, and `JSK PieChart Overlay`.
+- **System Management (`Manage` tab & top bar)**
+  - Start/stop navigation launch files, record/browse/delete rosbags, edit YAML parameter files in form or raw mode, and monitor CPU/memory/temperature/disk usage.
+
+---
+
+## Configuration
+
+Main YAML parameter files (also editable from the Web Viewer's `Manage -> Parameters (YAML)` tab):
+
+- `mpc_path_planning/config/mpc_path_planning_param.yaml`
+- `global_path_planning/config/global_path_planning_param.yaml`
+- `sub_goal_generator/config/sub_goal_generator_param.yaml`
+- `control/config/control_param.yaml`
+- `mpc_path_planning/config/web_viewer_param.yaml`
+
+### Robot Footprint (Polygon List / Circle)
+
+Configured consistently across `mpc_path_planning`, `global_path_planning`, and `web_viewer` in the `base_link` frame `[m]`:
+
+```yaml
+# Polygon footprint (arbitrary vertex list)
+robot_footprint:
+  enable: true
+  shape: "polygon"
+  radius: 0.45
+  points: "[[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]]"
+```
+
+```yaml
+# Circular footprint (e.g. drone or round robot)
+robot_footprint:
+  enable: true
+  shape: "circle"
+  radius: 0.42
+```
+
+> `points` accepts Nav2-style strings (`"[[x0, y0], [x1, y1], ...]"`), flat numeric lists (`[x0, y0, x1, y1, ...]`), or string arrays.
+
+### Global Path Stabilization & Sub-Goal Smoothing
+
+```yaml
+# global_path_planning_param.yaml
+planning_period: 0.2            # Validity / collision check period [s]
+replan_period: 1.5              # Periodic replanning interval while active path is valid [s]
+replan_hysteresis_ratio: 0.15   # Switch paths only if candidate cost improves by >= 15%
+path_deviation_threshold: 0.8   # Trigger immediate replan if robot drifts farther than this [m]
+smooth_path: true               # Enable collision-checked grid path smoothing
+
+# sub_goal_generator_param.yaml
+target_distance: 1.2            # Lookahead distance [m]
+smoothing_time_constant: 0.20   # Exponential low-pass filter time constant [s]
+```
+
+### Drone Altitude Control (`control_param.yaml`)
+
+```yaml
+control:
+  use_3d: true
+  enable_altitude_control: true # Publish linear.z for auto-takeoff, hover, and 3D goal tracking
+  default_altitude: 1.2         # Standby / takeoff hover altitude [m]
+  min_altitude: 0.4
+  max_altitude: 6.0
+  altitude_kp: 1.4
+  altitude_kd: 0.35
+  max_vz: 0.8
+```
+
+---
+
+## Main Topics & Services
+
+| Kind | Name | Type | Description |
+|---|---|---|---|
+| Sub | `/scan_matcher/out_points` | `sensor_msgs/msg/PointCloud2` | Live 3D point cloud (default) |
+| Sub | `/map_builder/global_map` | `sensor_msgs/msg/PointCloud2` | Static/SLAM map point cloud for fusion |
+| Sub | `/odom` | `nav_msgs/msg/Odometry` | Robot odometry |
+| Sub | `/goal_pose` | `geometry_msgs/msg/PoseStamped` | Target 3D goal pose |
+| Pub | `/cmd_vel` | `geometry_msgs/msg/Twist` | Velocity command (`vx, vy, vz, wz`) |
+| Pub | `/global_path_planning/path` | `nav_msgs/msg/Path` | Global path |
+| Pub | `/mpc/opti_path` | `nav_msgs/msg/Path` | Optimal MPC predicted trajectory |
+| Pub | `/mpc/sample_path` | `visualization_msgs/msg/MarkerArray` | MPPI sampled trajectories |
+| Pub | `/mpc_nav/control_command` | `mpc_msgs/msg/ControlCommand` | MPC horizon velocity sequence |
+| Pub | `/mpc_nav/sub_goal` | `geometry_msgs/msg/PoseStamped` | Lookahead sub-goal pose |
+| Pub | `/mpc_nav/nav_status` | `std_msgs/msg/String` | Navigation status (`standby` / `running` / `end` / `reset`) |
+| Srv | `/planner/end` | `std_srvs/srv/Trigger` | Stop navigation |
+| Srv | `/planner/reset` | `std_srvs/srv/SetBool` | Reset planner state |
+
+---
+
+## License
+
+See [LICENSE](LICENSE) for details.
