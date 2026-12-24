@@ -32,6 +32,14 @@ ROBOT_SPECS = {
         'lidar_xyz': ('0.0', '0.0', '0.095'),
         'imu_xyz': ('0.0', '0.0', '0.02'),
     },
+    'ackermann': {
+        'world': 'nav_3d_ackermann.sdf',
+        'cmd_vel_gz': '/model/nav_ackermann/cmd_vel',
+        'odom_gz': '/model/nav_ackermann/odometry_3d',
+        'tf_gz': '/model/nav_ackermann/tf_3d',
+        'lidar_xyz': ('0.27', '0.0', '0.36'),
+        'imu_xyz': ('0.27', '0.0', '0.16'),
+    },
 }
 
 
@@ -192,7 +200,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'robot_type',
             default_value='ugv',
-            description='Robot to simulate: ugv (4WD skid-steer), quadruped (holonomic 4-leg), or drone (3D quadrotor).',
+            description='Robot to simulate: ugv (4WD skid-steer), ackermann (4-wheel Ackermann car), quadruped (holonomic 4-leg), or drone (3D quadrotor).',
         ),
         DeclareLaunchArgument(
             'headless',

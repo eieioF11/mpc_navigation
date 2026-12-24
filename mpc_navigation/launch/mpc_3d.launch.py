@@ -8,6 +8,7 @@ from launch_ros.descriptions import ComposableNode
 
 
 QUADRUPED_FOOTPRINT = "[[0.44, 0.24], [0.36, 0.30], [-0.36, 0.30], [-0.44, 0.24], [-0.44, -0.24], [-0.36, -0.30], [0.36, -0.30], [0.44, -0.24]]"
+ACKERMANN_FOOTPRINT = "[[0.74, 0.34], [0.74, -0.34], [-0.20, -0.34], [-0.20, 0.34]]"
 
 
 def launch_setup(context, *args, **kwargs):
@@ -71,6 +72,7 @@ def launch_setup(context, *args, **kwargs):
     if robot_type == 'quadruped':
         mpc_override.update({
             'mpc_path_planner.holonomic': True,
+            'mpc_path_planner.motion_model': 'holonomic',
             'mpc_path_planner.min_vel': [-0.45, -0.35, -1.2],
             'mpc_path_planner.max_vel': [0.55, 0.35, 1.2],
             'mpc_path_planner.mpc.weight.state': [25.0, 25.0, 10.0, 200.0, 200.0, 60.0],
@@ -101,6 +103,7 @@ def launch_setup(context, *args, **kwargs):
     elif robot_type == 'drone':
         mpc_override.update({
             'mpc_path_planner.holonomic': True,
+            'mpc_path_planner.motion_model': 'holonomic',
             'mpc_path_planner.min_vel': [-0.6, -0.6, -1.2],
             'mpc_path_planner.max_vel': [0.6, 0.6, 1.2],
             'mpc_path_planner.mpc.weight.state': [20.0, 20.0, 10.0, 200.0, 200.0, 50.0],
@@ -139,6 +142,46 @@ def launch_setup(context, *args, **kwargs):
             'web_viewer.terrain.inflation_radius': 0.45,
             'web_viewer.robot_footprint.shape': 'circle',
             'web_viewer.robot_footprint.radius': 0.42,
+        })
+    elif robot_type == 'ackermann':
+        mpc_override.update({
+            'mpc_path_planner.holonomic': False,
+            'mpc_path_planner.motion_model': 'ackermann',
+            'mpc_path_planner.ackermann.wheelbase': 0.54,
+            'mpc_path_planner.ackermann.max_steer_angle': 0.58,
+            'mpc_path_planner.xy_vel_time_constant': 0.05,
+            'mpc_path_planner.theta_vel_time_constant': 0.08,
+            'mpc_path_planner.min_vel': [-0.40, 0.0, -0.58],
+            'mpc_path_planner.max_vel': [0.65, 0.0, 0.58],
+            'mpc_path_planner.mpc.terminal_distance': 0.25,
+            'mpc_path_planner.mpc.weight.state': [15.0, 0.0, 8.0, 200.0, 200.0, 90.0],
+            'mpc_path_planner.mpc.weight.control': [8.0, 1.0, 12.0],
+            'mpc_path_planner.mpc.weight.terminal': [15.0, 0.0, 10.0, 600.0, 600.0, 350.0],
+            'mpc_path_planner.mppi.sigma': [0.45, 0.0001, 0.45],
+            'mpc_path_planner.ilqr.u_diff_weight': 25.0,
+            'mpc_path_planner.ilqr.yaw_stop_tol': 0.15,
+            'mpc_path_planner.terrain.inflation_radius': 0.40,
+            'mpc_path_planner.robot_footprint.shape': 'polygon',
+            'mpc_path_planner.robot_footprint.points': ACKERMANN_FOOTPRINT,
+        })
+        global_override.update({
+            'global_path_planner.terrain.inflation_radius': 0.42,
+            'global_path_planner.robot_footprint.shape': 'polygon',
+            'global_path_planner.robot_footprint.points': ACKERMANN_FOOTPRINT,
+        })
+        sub_goal_override.update({
+            'sub_goal_generator.target_distance': 1.8,
+        })
+        control_override.update({
+            'control.min_vel': [-0.40, 0.0, -1.2],
+            'control.max_vel': [0.65, 0.0, 1.2],
+            'control.goal.pos_range': 0.30,
+            'control.goal.angle_range': 15.0,
+        })
+        web_override.update({
+            'web_viewer.terrain.inflation_radius': 0.40,
+            'web_viewer.robot_footprint.shape': 'polygon',
+            'web_viewer.robot_footprint.points': ACKERMANN_FOOTPRINT,
         })
 
     composable_nodes = [
@@ -231,7 +274,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'robot_type',
             default_value='ugv',
-            description='Robot preset: ugv (4WD skid-steer), quadruped (holonomic 4-leg), or drone (3D quadrotor).',
+            description='Robot preset: ugv (4WD skid-steer), ackermann (4-wheel Ackermann car), quadruped (holonomic 4-leg), or drone (3D quadrotor).',
         ),
         DeclareLaunchArgument(
             'planner_type',

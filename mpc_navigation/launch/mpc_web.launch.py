@@ -65,7 +65,7 @@ def generate_launch_description():
             description='Launch 3D (2.5D terrain) navigation if true, otherwise 2D navigation.',
         ),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
-        DeclareLaunchArgument('robot_type', default_value='ugv', description='ugv, quadruped, or drone'),
+        DeclareLaunchArgument('robot_type', default_value='ugv', description='ugv, ackermann, quadruped, or drone'),
         DeclareLaunchArgument(
             'planner_type',
             default_value='',

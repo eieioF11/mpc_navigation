@@ -8,6 +8,7 @@ from launch_ros.descriptions import ComposableNode
 
 
 QUADRUPED_FOOTPRINT = "[[0.44, 0.24], [0.36, 0.30], [-0.36, 0.30], [-0.44, 0.24], [-0.44, -0.24], [-0.36, -0.30], [0.36, -0.30], [0.44, -0.24]]"
+ACKERMANN_FOOTPRINT = "[[0.74, 0.34], [0.74, -0.34], [-0.20, -0.34], [-0.20, 0.34]]"
 
 
 def launch_setup(context, *args, **kwargs):
@@ -49,6 +50,12 @@ def launch_setup(context, *args, **kwargs):
             'web_viewer.robot_footprint.shape': 'circle',
             'web_viewer.robot_footprint.radius': 0.42,
         })
+    elif robot_type == 'ackermann':
+        overrides.update({
+            'web_viewer.terrain.inflation_radius': 0.40,
+            'web_viewer.robot_footprint.shape': 'polygon',
+            'web_viewer.robot_footprint.points': ACKERMANN_FOOTPRINT,
+        })
 
     container = ComposableNodeContainer(
         name='web_viewer_container',
@@ -74,7 +81,7 @@ def launch_setup(context, *args, **kwargs):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
-        DeclareLaunchArgument('robot_type', default_value='ugv', description='ugv, quadruped, or drone'),
+        DeclareLaunchArgument('robot_type', default_value='ugv', description='ugv, ackermann, quadruped, or drone'),
         DeclareLaunchArgument('web_port', default_value='8081'),
         DeclareLaunchArgument('web_host', default_value='0.0.0.0'),
         DeclareLaunchArgument('launch_dir', default_value=''),
