@@ -41,9 +41,12 @@ namespace mpc_navigation {
     DynamicsFn f_;
     const param_t<DIM_U, DIM_X> param_;
     std::vector<size_t> angle_index_;
-    size_t x_idx_   = 3;
-    size_t y_idx_   = 4;
-    size_t yaw_idx_ = 5;
+    size_t x_idx_      = 3;
+    size_t y_idx_      = 4;
+    size_t yaw_idx_    = 5;
+    Scalar wheelbase_  = static_cast<Scalar>(0.54);
+    bool is_ackermann_ = false;
+    bool is_holonomic_ = false;
 
     Scalar gamma_;
     Scalar lambda_;
@@ -218,13 +221,9 @@ namespace mpc_navigation {
       return true;
     }
 
-    inline Scalar map_obstacle_cost(const state_t& x_s, const int8_t* map_data) const {
-      if (!map_data || x_idx_ >= DIM_X || y_idx_ >= DIM_X) return static_cast<Scalar>(0.0);
-      const double px = static_cast<double>(x_s(static_cast<Eigen::Index>(x_idx_)));
-      const double py = static_cast<double>(x_s(static_cast<Eigen::Index>(y_idx_)));
-      Scalar cost     = static_cast<Scalar>(0.0);
-
-      Scalar sd = static_cast<Scalar>(0.0);
+    inline Scalar eval_point_obstacle_cost(double px, double py, const int8_t* map_data) const {
+      Scalar cost = static_cast<Scalar>(0.0);
+      Scalar sd   = static_cast<Scalar>(0.0);
       if (sample_sdf(px, py, sd) && sd < d_safe_) {
         const Scalar inv_ds = static_cast<Scalar>(1.0) / d_safe_;
         const Scalar phi    = (d_safe_ - sd) * inv_ds;
@@ -242,6 +241,20 @@ namespace mpc_navigation {
         if (raw > 0) {
           cost += static_cast<Scalar>(0.25) * obs_cost_lut_[static_cast<size_t>(raw <= 100 ? raw : 100)];
         }
+      }
+      return cost;
+    }
+
+    inline Scalar map_obstacle_cost(const state_t& x_s, const int8_t* map_data) const {
+      if (!map_data || x_idx_ >= DIM_X || y_idx_ >= DIM_X) return static_cast<Scalar>(0.0);
+      const double px = static_cast<double>(x_s(static_cast<Eigen::Index>(x_idx_)));
+      const double py = static_cast<double>(x_s(static_cast<Eigen::Index>(y_idx_)));
+      Scalar cost     = eval_point_obstacle_cost(px, py, map_data);
+      if (is_ackermann_ && yaw_idx_ < DIM_X) {
+        const double yaw = static_cast<double>(x_s(static_cast<Eigen::Index>(yaw_idx_)));
+        const double fx  = px + static_cast<double>(wheelbase_) * std::cos(yaw);
+        const double fy  = py + static_cast<double>(wheelbase_) * std::sin(yaw);
+        cost += eval_point_obstacle_cost(fx, fy, map_data);
       }
       return cost;
     }
@@ -326,6 +339,9 @@ namespace mpc_navigation {
       lambda_        = static_cast<Scalar>(std::max(0.1, param_.mppi.lambda));
       gamma_         = lambda_ * (static_cast<Scalar>(1.0) - static_cast<Scalar>(param_.mppi.alpha));
       obstacle_cost_ = static_cast<Scalar>(param_.obstacle_cost);
+      wheelbase_     = static_cast<Scalar>(std::max(0.05, param_.wheelbase));
+      is_ackermann_  = (param_.motion_model == MotionModelType::Ackermann);
+      is_holonomic_  = param_.holonomic || (param_.motion_model == MotionModelType::Holonomic);
 
       const Scalar inv_wall  = static_cast<Scalar>(1.0) / static_cast<Scalar>(ext::GridMap::WALL_VALUE);
       const Scalar min_v     = static_cast<Scalar>(param_.min_cost_map_value);
@@ -470,14 +486,33 @@ namespace mpc_navigation {
       StateMat qt_mat_eff  = QT_mat_;
       state_t q_diag_eff   = Q_diag_;
       state_t qt_diag_eff  = QT_diag_;
-      if (!param_.holonomic && x_idx_ < DIM_X && y_idx_ < DIM_X && yaw_idx_ < DIM_X) {
+      if (!is_holonomic_ && x_idx_ < DIM_X && y_idx_ < DIM_X && yaw_idx_ < DIM_X) {
         const Eigen::Index ix   = static_cast<Eigen::Index>(x_idx_);
         const Eigen::Index iy   = static_cast<Eigen::Index>(y_idx_);
         const Eigen::Index iyaw = static_cast<Eigen::Index>(yaw_idx_);
         const Scalar dx         = x_tar(ix) - x_t(ix);
         const Scalar dy         = x_tar(iy) - x_t(iy);
         const Scalar dist_g     = std::hypot(dx, dy);
-        if (dist_g >= static_cast<Scalar>(param_.terminal_distance)) {
+        if (is_ackermann_) {
+          const Scalar tan_max    = std::max(static_cast<Scalar>(0.05), std::tan(static_cast<Scalar>(std::clamp(param_.max_steer_angle, 0.05, 1.35))));
+          const Scalar align_dist = std::max(static_cast<Scalar>(1.2), static_cast<Scalar>(1.8) * (wheelbase_ / tan_max));
+          if (dist_g >= align_dist) {
+            x_tar(iyaw) = std::atan2(dy, dx);
+          } else {
+            // ゴール近傍で位置が十分近いのに姿勢ズレが残っている場合は、姿勢重みを強化し切り返しを許容する
+            const Scalar yaw_err = std::abs(common_utils::normalize_angle(x_tar(iyaw) - x_t(iyaw)));
+            if (dist_g < static_cast<Scalar>(0.55) && yaw_err > static_cast<Scalar>(0.15)) {
+              q_mat_eff(ix, ix) *= static_cast<Scalar>(0.35);
+              q_mat_eff(iy, iy) *= static_cast<Scalar>(0.35);
+              q_diag_eff(ix) *= static_cast<Scalar>(0.35);
+              q_diag_eff(iy) *= static_cast<Scalar>(0.35);
+              q_mat_eff(iyaw, iyaw) *= static_cast<Scalar>(3.0);
+              qt_mat_eff(iyaw, iyaw) *= static_cast<Scalar>(4.0);
+              q_diag_eff(iyaw) *= static_cast<Scalar>(3.0);
+              qt_diag_eff(iyaw) *= static_cast<Scalar>(4.0);
+            }
+          }
+        } else if (dist_g >= static_cast<Scalar>(param_.terminal_distance)) {
           x_tar(iyaw) = std::atan2(dy, dx);
         }
         // 障害物接近・遮蔽時は直線方向への yaw コストを緩和
@@ -531,11 +566,15 @@ namespace mpc_navigation {
           state_t x            = x_t;
           control_t* eps_row   = epsilon_flat_.data() + k * T;
           state_t* path_row    = sample_path_[k].data();
-          const bool zero_ctrl = (k == 0);
-          const bool det_left  = (k == 1 && !param_.holonomic);
-          const bool det_right = (k == 2 && !param_.holonomic);
-          const bool pure_eps  = (!zero_ctrl && !det_left && !det_right && k < k_explore);
-          control_t eps_corr   = control_t::Zero();
+          const bool zero_ctrl   = (k == 0);
+          const bool det_left    = (k == 1 && !is_holonomic_);
+          const bool det_right   = (k == 2 && !is_holonomic_);
+          const bool det_rev_l   = (k == 3 && is_ackermann_ && VEL_MIN[0] < static_cast<Scalar>(-1e-3));
+          const bool det_rev_r   = (k == 4 && is_ackermann_ && VEL_MIN[0] < static_cast<Scalar>(-1e-3));
+          const bool det_short_l = (k == 5 && is_ackermann_ && VEL_MIN[0] < static_cast<Scalar>(-1e-3));
+          const bool det_short_r = (k == 6 && is_ackermann_ && VEL_MIN[0] < static_cast<Scalar>(-1e-3));
+          const bool pure_eps    = (!zero_ctrl && !det_left && !det_right && !det_rev_l && !det_rev_r && !det_short_l && !det_short_r && k < k_explore);
+          control_t eps_corr     = control_t::Zero();
 
           for (size_t t = 0; t < T; ++t) {
             const control_t eps_raw = sample_noise(local_rng, local_norm_dist);
@@ -547,8 +586,33 @@ namespace mpc_navigation {
               v.setZero();
               if constexpr (DIM_U >= 3) {
                 v(0) = static_cast<Scalar>(0.65) * VEL_MAX[0];
-                v(2) = (t < T / 2) ? (det_left ? static_cast<Scalar>(0.8) * VEL_MAX[2] : static_cast<Scalar>(0.8) * VEL_MIN[2])
+                v(2) = (t < T / 2) ? (det_left ? static_cast<Scalar>(0.85) * VEL_MAX[2] : static_cast<Scalar>(0.85) * VEL_MIN[2])
                                    : static_cast<Scalar>(0.0);
+              }
+            } else if (det_rev_l || det_rev_r) {
+              // アッカーマン向け切り返し探索サンプル（前半ステア後退 → 後半逆ステア前進）
+              v.setZero();
+              if constexpr (DIM_U >= 3) {
+                if (t < T / 2) {
+                  v(0) = static_cast<Scalar>(0.65) * VEL_MIN[0];
+                  v(2) = det_rev_l ? static_cast<Scalar>(0.85) * VEL_MAX[2] : static_cast<Scalar>(0.85) * VEL_MIN[2];
+                } else {
+                  v(0) = static_cast<Scalar>(0.65) * VEL_MAX[0];
+                  v(2) = det_rev_l ? static_cast<Scalar>(0.85) * VEL_MIN[2] : static_cast<Scalar>(0.85) * VEL_MAX[2];
+                }
+              }
+            } else if (det_short_l || det_short_r) {
+              // ゴール近傍での小角度補正向け短距離切り返しサンプル（T/3 後退 → T/3 逆ステア前進 → 停止）
+              v.setZero();
+              if constexpr (DIM_U >= 3) {
+                const size_t seg = std::max<size_t>(3, T / 3);
+                if (t < seg) {
+                  v(0) = static_cast<Scalar>(0.75) * VEL_MIN[0];
+                  v(2) = det_short_l ? static_cast<Scalar>(0.90) * VEL_MAX[2] : static_cast<Scalar>(0.90) * VEL_MIN[2];
+                } else if (t < 2 * seg) {
+                  v(0) = static_cast<Scalar>(0.60) * VEL_MAX[0];
+                  v(2) = det_short_l ? static_cast<Scalar>(0.90) * VEL_MIN[2] : static_cast<Scalar>(0.90) * VEL_MAX[2];
+                }
               }
             } else if (pure_eps) {
               v = eps_corr;
@@ -599,6 +663,13 @@ namespace mpc_navigation {
                          static_cast<double>(x(static_cast<Eigen::Index>(y_idx_))), sd)) {
             avg_min_sdf = std::min(avg_min_sdf, sd);
           }
+          if (is_ackermann_ && yaw_idx_ < DIM_X) {
+            const double yaw = static_cast<double>(x(static_cast<Eigen::Index>(yaw_idx_)));
+            if (sample_sdf(static_cast<double>(x(static_cast<Eigen::Index>(x_idx_))) + static_cast<double>(wheelbase_) * std::cos(yaw),
+                           static_cast<double>(x(static_cast<Eigen::Index>(y_idx_))) + static_cast<double>(wheelbase_) * std::sin(yaw), sd)) {
+              avg_min_sdf = std::min(avg_min_sdf, sd);
+            }
+          }
         }
       }
       avg_cost += phi(x, x_tar, map_data, qt_diag_eff, qt_mat_eff);
@@ -610,7 +681,8 @@ namespace mpc_navigation {
         if constexpr (DIM_U >= 3) {
           const control_t* best_eps = epsilon_flat_.data() + k_best * T;
           for (size_t t = 0; t < std::min<size_t>(T / 2 + 1, T); ++t) {
-            best_w_sum += (u_[t](2) + best_eps[t](2));
+            const Scalar w_term = is_ackermann_ ? ((u_[t](0) + best_eps[t](0)) * (u_[t](2) + best_eps[t](2))) : (u_[t](2) + best_eps[t](2));
+            best_w_sum += w_term;
           }
         }
         std::fill(w_epsilon_.begin(), w_epsilon_.end(), control_t::Zero());
@@ -622,7 +694,8 @@ namespace mpc_navigation {
           if constexpr (DIM_U >= 3) {
             Scalar k_w_sum = static_cast<Scalar>(0.0);
             for (size_t t = 0; t < std::min<size_t>(T / 2 + 1, T); ++t) {
-              k_w_sum += (u_[t](2) + eps_row[t](2));
+              const Scalar w_term = is_ackermann_ ? ((u_[t](0) + eps_row[t](0)) * (u_[t](2) + eps_row[t](2))) : (u_[t](2) + eps_row[t](2));
+              k_w_sum += w_term;
             }
             if (k != k_best && best_w_sum * k_w_sum < static_cast<Scalar>(0.0)) continue;
           }
@@ -649,8 +722,8 @@ namespace mpc_navigation {
         u_.swap(u_avg);
       }
 
-      // 最終安全ブレーキ：最適経路の直近ステップが障害物へ突入している場合は並進停止＋回避旋回
-      if (has_obstacles_ && !param_.holonomic && x_idx_ < DIM_X && y_idx_ < DIM_X && yaw_idx_ < DIM_X) {
+      // 最終安全ブレーキ：最適経路の直近ステップが障害物へ突入している場合の緊急回避・停止
+      if (has_obstacles_ && !is_holonomic_ && x_idx_ < DIM_X && y_idx_ < DIM_X && yaw_idx_ < DIM_X) {
         if constexpr (DIM_U >= 3) {
           const Eigen::Index ix   = static_cast<Eigen::Index>(x_idx_);
           const Eigen::Index iy   = static_cast<Eigen::Index>(y_idx_);
@@ -662,6 +735,14 @@ namespace mpc_navigation {
             if (sample_sdf(static_cast<double>(opt_path_[t](ix)), static_cast<double>(opt_path_[t](iy)), sd)) {
               min_imm_sdf = std::min(min_imm_sdf, sd);
             }
+            if (is_ackermann_) {
+              const Scalar cy = std::cos(opt_path_[t](iyaw));
+              const Scalar sy = std::sin(opt_path_[t](iyaw));
+              if (sample_sdf(static_cast<double>(opt_path_[t](ix) + wheelbase_ * cy),
+                             static_cast<double>(opt_path_[t](iy) + wheelbase_ * sy), sd)) {
+                min_imm_sdf = std::min(min_imm_sdf, sd);
+              }
+            }
           }
           if (min_imm_sdf < static_cast<Scalar>(0.05)) {
             const Scalar yaw     = x_t(iyaw);
@@ -671,10 +752,29 @@ namespace mpc_navigation {
                                          static_cast<double>(x_t(iy) + r_probe * std::sin(yaw + static_cast<Scalar>(0.8))), sd_l);
             const bool ok_r = sample_sdf(static_cast<double>(x_t(ix) + r_probe * std::cos(yaw - static_cast<Scalar>(0.8))),
                                          static_cast<double>(x_t(iy) + r_probe * std::sin(yaw - static_cast<Scalar>(0.8))), sd_r);
-            const Scalar turn_w = (ok_l && ok_r && sd_r > sd_l) ? (static_cast<Scalar>(0.7) * VEL_MIN[2]) : (static_cast<Scalar>(0.7) * VEL_MAX[2]);
-            for (size_t t = 0; t < std::min<size_t>(5, T); ++t) {
-              if (u_[t](0) > static_cast<Scalar>(0.0)) u_[t](0) = static_cast<Scalar>(0.0);
-              u_[t](2) = std::clamp(turn_w, VEL_MIN[2], VEL_MAX[2]);
+            if (is_ackermann_) {
+              Scalar sd_b         = static_cast<Scalar>(0.0);
+              const bool ok_b     = sample_sdf(static_cast<double>(x_t(ix) - r_probe * std::cos(yaw)),
+                                               static_cast<double>(x_t(iy) - r_probe * std::sin(yaw)), sd_b);
+              const bool can_back = (VEL_MIN[0] < static_cast<Scalar>(-1e-3)) && ok_b && (sd_b > static_cast<Scalar>(0.12));
+              const Scalar escape_steer = (ok_l && ok_r && sd_r > sd_l) ? (static_cast<Scalar>(0.75) * VEL_MAX[2])
+                                                                        : (static_cast<Scalar>(0.75) * VEL_MIN[2]);
+              for (size_t t = 0; t < std::min<size_t>(5, T); ++t) {
+                if (u_[t](0) > static_cast<Scalar>(0.0)) {
+                  if (can_back) {
+                    u_[t](0) = std::clamp(static_cast<Scalar>(0.5) * VEL_MIN[0], VEL_MIN[0], static_cast<Scalar>(0.0));
+                    u_[t](2) = std::clamp(escape_steer, VEL_MIN[2], VEL_MAX[2]);
+                  } else {
+                    u_[t](0) = static_cast<Scalar>(0.0);
+                  }
+                }
+              }
+            } else {
+              const Scalar turn_w = (ok_l && ok_r && sd_r > sd_l) ? (static_cast<Scalar>(0.7) * VEL_MIN[2]) : (static_cast<Scalar>(0.7) * VEL_MAX[2]);
+              for (size_t t = 0; t < std::min<size_t>(5, T); ++t) {
+                if (u_[t](0) > static_cast<Scalar>(0.0)) u_[t](0) = static_cast<Scalar>(0.0);
+                u_[t](2) = std::clamp(turn_w, VEL_MIN[2], VEL_MAX[2]);
+              }
             }
           }
         }

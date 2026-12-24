@@ -16,6 +16,8 @@
 #include <vector>
 // Eigen
 #include <Eigen/Dense>
+// motion model
+#include "motion_model.hpp"
 
 namespace mpc_navigation {
 
@@ -53,6 +55,9 @@ namespace mpc_navigation {
     double obstacle_cost                    = 2000.0;
     bool use_cost_map                       = true;
     bool holonomic                          = false;
+    MotionModelType motion_model            = MotionModelType::DiffDrive;
+    double wheelbase                        = 0.54; // Ackermann wheelbase L [m]
+    double max_steer_angle                  = 0.58; // Ackermann max steering angle [rad]
     double max_cost_map_value               = 0.7;
     double min_cost_map_value               = 0.5;
     double terminal_distance                = 0.1;

@@ -3,7 +3,7 @@
 ![workflow](https://github.com/eieioF11/mpc_navigation/actions/workflows/release.yml/badge.svg)
 
 A **2D / 3D (2.5D terrain-aware) MPC navigation stack** for ROS 2 (Jazzy).  
-It features a dynamically switchable **iLQR / MPPI** local planner, real-time 2.5D terrain & 3D obstacle mapping (`TerrainMap25D`), an offline built-in **Web Viewer**, and ready-to-run **Gazebo Harmonic 3D simulation environments** for **4WD UGV**, **holonomic quadruped**, and **quadrotor drone (UAV)** platforms.
+It features a dynamically switchable **iLQR / MPPI** local planner, real-time 2.5D terrain & 3D obstacle mapping (`TerrainMap25D`), an offline built-in **Web Viewer**, and ready-to-run **Gazebo Harmonic 3D simulation environments** for **4WD UGV**, **Ackermann steering car**, **holonomic quadruped**, and **quadrotor drone (UAV)** platforms.
 
 ---
 
@@ -11,7 +11,7 @@ It features a dynamically switchable **iLQR / MPPI** local planner, real-time 2.
 
 - **Switchable Local MPC Planners (`mpc_path_planner`)**
   - Supports **iLQR** (Box-iLQR + 2-pass Chamfer ESDF barrier + multi-seed detour + 2-stage goal heading convergence) and **MPPI** (correlated AR(1) noise, adaptive temperature tuning, ESDF barrier), switchable via YAML or at runtime.
-  - Supports both non-holonomic differential/skid-steer robots (`holonomic: false`) and holonomic robots such as quadrupeds and drones (`holonomic: true`).
+  - Supports differential/skid-steer (`motion_model: "diff_drive"`), **Ackermann steering bicycle model** (`motion_model: "ackermann"`, with front/rear two-point ESDF obstacle checking, steering-limit box constraints, and 3-point turn reverse maneuvers), and holonomic robots such as quadrupeds and drones (`motion_model: "holonomic"` / `holonomic: true`).
 - **2.5D Terrain & 3D Obstacle Navigation (`mpc_terrain`)**
   - Fuses live 3D LiDAR scans (`/scan_matcher/out_points`) with static/SLAM map point clouds (`/map_builder/global_map`) to evaluate elevation, slope, step height, and 3D overhangs in real time.
   - Supports **drivable ramp climbing** (within `max_slope_deg`), **tunnel / high-arch pass-through** (automatically filtering ceilings above `robot_height`), and **low-overhang avoidance**.
@@ -26,7 +26,7 @@ It features a dynamically switchable **iLQR / MPPI** local planner, real-time 2.
   - **Vertical Target Altitude Slider** for drones (`AGL` / `ABS` / `GND` modes, live altitude indicator dot, one-click `Set Z`).
   - Live MPC horizon velocity chart (`vx` / `vy` / `w`), JSK-style CPU/MEM/temperature monitor, Navigation launch control, Rosbag recording/management, and in-browser YAML parameter editor.
 - **Gazebo Harmonic 3D Simulation**
-  - Switch between **4WD UGV**, **holonomic quadruped (with trot gait animation)**, and **quadrotor UAV** with a single `robot_type` launch argument.
+  - Switch between **4WD UGV**, **Ackermann steering vehicle**, **holonomic quadruped (with trot gait animation)**, and **quadrotor UAV** with a single `robot_type` launch argument.
 
 ---
 
@@ -110,13 +110,19 @@ source install/setup.bash
 ros2 launch mpc_navigation sim_3d.launch.py robot_type:=ugv
 ```
 
-### 2. Quadruped (Holonomic + Trot Gait Animation + Octagonal Footprint)
+### 2. Ackermann Steering Vehicle (AWD Front-Wheel Steer + Rear-Axle Bicycle Model)
+
+```bash
+ros2 launch mpc_navigation sim_3d.launch.py robot_type:=ackermann
+```
+
+### 3. Quadruped (Holonomic + Trot Gait Animation + Octagonal Footprint)
 
 ```bash
 ros2 launch mpc_navigation sim_3d.launch.py robot_type:=quadruped
 ```
 
-### 3. Drone / Quadrotor UAV (3D Altitude Control + Circular Footprint)
+### 4. Drone / Quadrotor UAV (3D Altitude Control + Circular Footprint)
 
 ```bash
 ros2 launch mpc_navigation sim_3d.launch.py robot_type:=drone
@@ -136,7 +142,7 @@ ros2 launch mpc_navigation sim_3d.launch.py publish_gt_tf:=false publish_sim_map
 
 | Argument | Default | Description |
 |---|---|---|
-| `robot_type` | `ugv` | `ugv` (4WD skid-steer), `quadruped` (holonomic 4-leg), or `drone` (quadrotor UAV) |
+| `robot_type` | `ugv` | `ugv` (4WD skid-steer), `ackermann` (4-wheel Ackermann car), `quadruped` (holonomic 4-leg), or `drone` (quadrotor UAV) |
 | `planner_type` | `""` | Override MPC planner (`ilqr` or `mppi`). Empty uses YAML default |
 | `headless` | `false` | Run Gazebo server-only (`-s`) without GUI |
 | `publish_gt_tf` | `true` | Publish 3D ground-truth TF (`map -> base_link`) from Gazebo |
@@ -271,6 +277,20 @@ target_distance: 1.2            # Lookahead distance [m]
 smoothing_time_constant: 0.20   # Exponential low-pass filter time constant [s]
 ```
 
+### Ackermann Motion Model (`mpc_path_planner_param.yaml`)
+
+```yaml
+mpc_path_planner:
+  motion_model: "ackermann"   # "diff_drive", "holonomic", or "ackermann"
+  ackermann:
+    wheelbase: 0.54           # Rear-to-front axle wheelbase L [m]
+    max_steer_angle: 0.58     # Max front-wheel steering angle [rad]
+  min_vel: [-0.40, 0.0, -0.58] # [v_min, 0, -max_steer_angle]
+  max_vel: [0.65, 0.0, 0.58]   # [v_max, 0, +max_steer_angle]
+```
+
+> In Ackermann mode, `base_link` is assumed at the rear axle center; the planner optimizes `[v, 0, delta]` and converts commands to body-frame `Twist` (`linear.x = v`, `angular.z = (v / L) * tan(delta)`) while also publishing the commanded steering angle to `/mpc_nav/steering_angle`.
+
 ### Drone Altitude Control (`control_param.yaml`)
 
 ```yaml
@@ -300,6 +320,7 @@ control:
 | Pub | `/mpc/opti_path` | `nav_msgs/msg/Path` | Optimal MPC predicted trajectory |
 | Pub | `/mpc/sample_path` | `visualization_msgs/msg/MarkerArray` | MPPI sampled trajectories |
 | Pub | `/mpc_nav/control_command` | `mpc_msgs/msg/ControlCommand` | MPC horizon velocity sequence |
+| Pub | `/mpc_nav/steering_angle` | `std_msgs/msg/Float32` | Commanded front-wheel steering angle [rad] (Ackermann mode) |
 | Pub | `/mpc_nav/sub_goal` | `geometry_msgs/msg/PoseStamped` | Lookahead sub-goal pose |
 | Pub | `/mpc_nav/nav_status` | `std_msgs/msg/String` | Navigation status (`standby` / `running` / `end` / `reset`) |
 | Srv | `/planner/end` | `std_srvs/srv/Trigger` | Stop navigation |

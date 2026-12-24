@@ -51,6 +51,7 @@
 #include "mpc_terrain/terrain_map_25d.hpp"
 // planner
 #include "planner/base_path_planner.hpp"
+#include "planner/motion_model.hpp"
 #include "planner/planner_factory.hpp"
 
 #define _ENABLE_ATOMIC_ALIGNMENT_FIX
@@ -131,17 +132,39 @@ namespace mpc_navigation {
       mpc_param_.num_threads         = param<int>("mpc_path_planner.num_threads", std::min(THREAD_NUM, 2));
       mpc_param_.vector_map          = VECTOR_MAP;
       HOLONOMIC                      = param<bool>("mpc_path_planner.holonomic", false);
+      const std::string motion_str   = param<std::string>("mpc_path_planner.motion_model", "");
+      const auto motion_model_type   = parse_motion_model(motion_str, HOLONOMIC);
+      HOLONOMIC                      = (motion_model_type == MotionModelType::Holonomic);
+      const double wheelbase         = std::max(0.05, param<double>("mpc_path_planner.ackermann.wheelbase", 0.54));
+      const double max_steer_angle   = std::clamp(param<double>("mpc_path_planner.ackermann.max_steer_angle", 0.58), 0.05, 1.35);
+      mpc_param_.motion_model        = motion_model_type;
       mpc_param_.holonomic           = HOLONOMIC;
+      mpc_param_.wheelbase           = wheelbase;
+      mpc_param_.max_steer_angle     = max_steer_angle;
       control_params_.holonomic      = HOLONOMIC;
 
       std::vector<double> min_vel    = param<std::vector<double>>("mpc_path_planner.min_vel", std::vector<double>{-0.3, 0.0, -1.0});
       std::vector<double> max_vel    = param<std::vector<double>>("mpc_path_planner.max_vel", std::vector<double>{0.3, 0.0, 1.0});
       min_vel_                       = {min_vel[0], min_vel[1], min_vel[2]};
       max_vel_                       = {max_vel[0], max_vel[1], max_vel[2]};
+      if (motion_model_type == MotionModelType::Ackermann) {
+        min_vel_[1] = 0.0;
+        max_vel_[1] = 0.0;
+        min_vel_[2] = -max_steer_angle;
+        max_vel_[2] = max_steer_angle;
+      }
       double xy_vel_time_constant    = param<double>("mpc_path_planner.xy_vel_time_constant", 0.0);
       double theta_vel_time_constant = param<double>("mpc_path_planner.theta_vel_time_constant", 0.0);
       lpf_xy_gain_                   = mpc_param_.dt / (mpc_param_.dt + xy_vel_time_constant);
       lpf_theta_gain_                = mpc_param_.dt / (mpc_param_.dt + theta_vel_time_constant);
+
+      MotionModelConfig model_cfg;
+      model_cfg.type            = motion_model_type;
+      model_cfg.lpf_xy_gain     = lpf_xy_gain_;
+      model_cfg.lpf_theta_gain  = lpf_theta_gain_;
+      model_cfg.wheelbase       = wheelbase;
+      model_cfg.max_steer_angle = max_steer_angle;
+      kinematic_model_.set_config(model_cfg);
 
       // MPPI 固有パラメータ
       mpc_param_.mppi.K                  = static_cast<size_t>(param<int>("mpc_path_planner.mppi.K", 500));
@@ -170,8 +193,10 @@ namespace mpc_navigation {
       logger_->info("R:\n{}", eigen_to_string(mpc_param_.R));
       logger_->info("Q_T:\n{}", eigen_to_string(mpc_param_.Q_T));
 
-      RCLCPP_INFO(get_logger(), "planner=%s (available: [%s]), use_3d_map=%s, holonomic=%s, use_sub_goal=%s, target_topic=%s, map_topic=%s",
-                  PLANNER_TYPE.c_str(), PlannerFactory<DIM_U, DIM_X>::available_planners_str().c_str(), USE_3D_MAP ? "true" : "false",
+      RCLCPP_INFO(get_logger(),
+                  "planner=%s (available: [%s]), motion_model=%s (wheelbase=%.2f, max_steer=%.2f rad), use_3d_map=%s, holonomic=%s, use_sub_goal=%s, target_topic=%s, map_topic=%s",
+                  PLANNER_TYPE.c_str(), PlannerFactory<DIM_U, DIM_X>::available_planners_str().c_str(),
+                  motion_model_to_string(motion_model_type).c_str(), wheelbase, max_steer_angle, USE_3D_MAP ? "true" : "false",
                   HOLONOMIC ? "true" : "false", USE_SUB_GOAL ? "true" : "false", TARGET_TOPIC.c_str(),
                   USE_3D_MAP ? CLOUD_TOPIC.c_str() : MAP_TOPIC.c_str());
 
@@ -191,6 +216,7 @@ namespace mpc_navigation {
       opti_path_pub_          = create_publisher<nav_msgs::msg::Path>(OPTI_PATH_TOPIC, rclcpp::QoS(10).reliable());
       sample_path_marker_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(SAMPLE_PATH_TOPIC, rclcpp::QoS(10));
       solve_time_pub_         = create_publisher<std_msgs::msg::Float32>("/mpc_nav/solve_time", rclcpp::QoS(10));
+      steering_angle_pub_     = create_publisher<std_msgs::msg::Float32>("/mpc_nav/steering_angle", rclcpp::QoS(10));
       nav_status_pub_         = create_publisher<std_msgs::msg::String>("/mpc_nav/nav_status", rclcpp::QoS(5));
       if (USE_3D_MAP) {
         rclcpp::PublisherOptions pub_opts;
@@ -345,7 +371,8 @@ namespace mpc_navigation {
             res->success = true;
             res->message = req->data ? "planner reset!" : " ";
             if (req->data) {
-              x_tar_ = std::nullopt;
+              x_tar_            = std::nullopt;
+              last_steer_angle_ = 0.0;
               {
                 std::lock_guard<std::mutex> lock(planner_mutex_);
                 if (planner_) planner_->reset();
@@ -358,9 +385,10 @@ namespace mpc_navigation {
       end_srv_ = create_service<std_srvs::srv::Trigger>(
           "/planner/end", [&](const std_srvs::srv::Trigger::Request::SharedPtr req, const std_srvs::srv::Trigger::Response::SharedPtr res) {
             (void)req;
-            res->success = true;
-            res->message = "planner stop!";
-            x_tar_       = std::nullopt;
+            res->success      = true;
+            res->message      = "planner stop!";
+            x_tar_            = std::nullopt;
+            last_steer_angle_ = 0.0;
             {
               std::lock_guard<std::mutex> lock(planner_mutex_);
               if (planner_) planner_->reset();
@@ -381,11 +409,16 @@ namespace mpc_navigation {
         if (map_to_base_link) {
           auto transform = map_to_base_link.value().transform;
           x_t_(0)        = odom_vel_.linear.x;
-          x_t_(1)        = odom_vel_.linear.y;
-          x_t_(2)        = odom_vel_.angular.z;
-          x_t_(3)        = transform.translation.x;
-          x_t_(4)        = transform.translation.y;
-          robot_z_       = transform.translation.z;
+          if (kinematic_model_.is_ackermann()) {
+            x_t_(1) = 0.0;
+            x_t_(2) = kinematic_model_.estimate_steer_angle(odom_vel_.linear.x, odom_vel_.angular.z, last_steer_angle_);
+          } else {
+            x_t_(1) = odom_vel_.linear.y;
+            x_t_(2) = odom_vel_.angular.z;
+          }
+          x_t_(3)  = transform.translation.x;
+          x_t_(4)  = transform.translation.y;
+          robot_z_ = transform.translation.z;
           tf2::Quaternion q(transform.rotation.x, transform.rotation.y, transform.rotation.z, transform.rotation.w);
           double roll = 0.0, pitch = 0.0, yaw = 0.0;
           tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
@@ -441,9 +474,16 @@ namespace mpc_navigation {
         cmd.optimal_twists              = make_twist_multi_array(cmd.header, u);
         command_pub_->publish(cmd);
 
-        log_.set("u_vx", u[0](0));
-        log_.set("u_vy", u[0](1));
-        log_.set("u_w", u[0](2));
+        if (kinematic_model_.is_ackermann()) {
+          last_steer_angle_ = u[0](2);
+          if (steering_angle_pub_) {
+            steering_angle_pub_->publish(ros2_utils::make_float32(last_steer_angle_));
+          }
+        }
+        const auto tw0 = kinematic_model_.control_to_twist(u[0]);
+        log_.set("u_vx", tw0(0));
+        log_.set("u_vy", tw0(1));
+        log_.set("u_w", tw0(2));
         solve_time_pub_->publish(ros2_utils::make_float32(solve_time));
         opti_path_pub_->publish(opti_path_msg);
         if (samples_marker) {
@@ -471,8 +511,10 @@ namespace mpc_navigation {
     double lpf_theta_gain_;
     bool USE_SUB_GOAL;
     bool USE_3D_MAP  = false;
-    double robot_z_  = 0.0;
-    double cos_pitch_ = 1.0;
+    double robot_z_          = 0.0;
+    double cos_pitch_        = 1.0;
+    double last_steer_angle_ = 0.0;
+    KinematicModel<double> kinematic_model_;
     mpc_terrain::TerrainMapConfig terrain_config_;
     mpc_navigation::param_t<DIM_U, DIM_X> mpc_param_;
     std::array<double, DIM_U> min_vel_;
@@ -499,6 +541,7 @@ namespace mpc_navigation {
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr opti_path_pub_;
     rclcpp::Publisher<mpc_msgs::msg::ControlCommand>::SharedPtr command_pub_;
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr solve_time_pub_;
+    rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr steering_angle_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr sample_path_marker_pub_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr nav_status_pub_;
     rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr terrain_cost_map_pub_;
@@ -590,57 +633,13 @@ namespace mpc_navigation {
       sample_path_marker_pub_->publish(markers);
     }
 
-    // kinematic model (行列生成・三角関数の重複計算を省いたスカラー展開 + 3D 傾斜投影 cos_pitch_)
-    state_t f(const state_t& x_s, const control_t& u_s, double dt) const {
-      const double c  = std::cos(x_s(5));
-      const double s  = std::sin(x_s(5));
-      const double dt_h = dt * cos_pitch_;
-      state_t x_next;
-      x_next(0) = (1.0 - lpf_xy_gain_) * x_s(0) + lpf_xy_gain_ * u_s(0);
-      x_next(1) = (1.0 - lpf_xy_gain_) * x_s(1) + lpf_xy_gain_ * u_s(1);
-      x_next(2) = (1.0 - lpf_theta_gain_) * x_s(2) + lpf_theta_gain_ * u_s(2);
-      if (HOLONOMIC) {
-        x_next(3) = x_s(3) + dt_h * (c * u_s(0) - s * u_s(1));
-        x_next(4) = x_s(4) + dt_h * (s * u_s(0) + c * u_s(1));
-      } else {
-        x_next(3) = x_s(3) + dt_h * c * u_s(0);
-        x_next(4) = x_s(4) + dt_h * s * u_s(0);
-      }
-      x_next(5) = x_s(5) + dt * u_s(2);
-      return x_next;
-    }
+    // kinematic model (DiffDrive / Holonomic / Ackermann)
+    state_t f(const state_t& x_s, const control_t& u_s, double dt) const { return kinematic_model_.step(x_s, u_s, dt, cos_pitch_); }
 
     // kinematic model の解析ヤコビアン (iLQR での数値微分を不要化)
     void f_jacobian(const state_t& x_s, const control_t& u_s, double dt, BasePathPlanner<DIM_U, DIM_X>::FxMat& fx,
                     BasePathPlanner<DIM_U, DIM_X>::FuMat& fu) const {
-      const double c    = std::cos(x_s(5));
-      const double s    = std::sin(x_s(5));
-      const double dt_h = dt * cos_pitch_;
-      fx.setZero();
-      fx(0, 0) = 1.0 - lpf_xy_gain_;
-      fx(1, 1) = 1.0 - lpf_xy_gain_;
-      fx(2, 2) = 1.0 - lpf_theta_gain_;
-      fx(3, 3) = 1.0;
-      fx(4, 4) = 1.0;
-      fx(5, 5) = 1.0;
-
-      fu.setZero();
-      fu(0, 0) = lpf_xy_gain_;
-      fu(1, 1) = lpf_xy_gain_;
-      fu(2, 2) = lpf_theta_gain_;
-      fu(3, 0) = dt_h * c;
-      fu(4, 0) = dt_h * s;
-      fu(5, 2) = dt;
-
-      if (HOLONOMIC) {
-        fx(3, 5) = dt_h * (-s * u_s(0) - c * u_s(1));
-        fx(4, 5) = dt_h * (c * u_s(0) - s * u_s(1));
-        fu(3, 1) = -dt_h * s;
-        fu(4, 1) = dt_h * c;
-      } else {
-        fx(3, 5) = -dt_h * s * u_s(0);
-        fx(4, 5) = dt_h * c * u_s(0);
-      }
+      kinematic_model_.jacobian(x_s, u_s, dt, fx, fu, cos_pitch_);
     }
 
     // utility
@@ -688,10 +687,11 @@ namespace mpc_navigation {
       twist_multi_array.header = header;
       std::vector<geometry_msgs::msg::TwistStamped> twists(u.size());
       for (int i = 0; i < (int)u.size(); i++) {
+        const auto tw                = kinematic_model_.control_to_twist(u[i]);
         twists.at(i).header          = header;
-        twists.at(i).twist.linear.x  = u[i](0);
-        twists.at(i).twist.linear.y  = u[i](1);
-        twists.at(i).twist.angular.z = u[i](2);
+        twists.at(i).twist.linear.x  = tw(0);
+        twists.at(i).twist.linear.y  = tw(1);
+        twists.at(i).twist.angular.z = tw(2);
       }
       twist_multi_array.twists = twists;
       return twist_multi_array;

@@ -8,7 +8,11 @@ mpc_path_planner_node:
       planning_period: 0.1
       log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
       use_sub_goal: true
-      holonomic: false # 対向二輪のため false に変更
+      holonomic: false # 対向二輪のため false（motion_model が空のときのフォールバック）
+      motion_model: "" # "", "diff_drive", "holonomic", "ackermann"（空文字時は holonomic に従う）
+      ackermann:
+        wheelbase: 0.54        # ホイールベース L [m]（後輪軸〜前輪軸）
+        max_steer_angle: 0.58  # 最大前輪操舵角 [rad]（約 33 deg）
       num_threads: 4 # ラズパイ等の低スペック環境向けスレッド数上限
 
       # 速度ローパスフィルタの時定数 [s] (0.0 で無効)
