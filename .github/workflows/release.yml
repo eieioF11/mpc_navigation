@@ -4,11 +4,17 @@ on: push
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: Build .deb (${{ matrix.distro }} / ${{ matrix.target.arch }})
+    runs-on: ${{ matrix.target.runner }}
     strategy:
       fail-fast: false
       matrix:
         distro: [humble, jazzy]
+        target:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
 
     steps:
       - uses: actions/checkout@v4
@@ -23,7 +29,7 @@ jobs:
           path: ws/ros2_common_tools
 
       - id: build
-        uses: eieioF11/deb-build@amd64
+        uses: eieioF11/deb-build@github-actions
         with:
           distro: ${{ matrix.distro }}
           source_dir: ws
@@ -32,7 +38,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: deb-${{ matrix.distro }}
+          name: deb-${{ matrix.distro }}-${{ matrix.target.arch }}
           path: ${{ steps.build.outputs.archives }}/*.deb
 
   release:
