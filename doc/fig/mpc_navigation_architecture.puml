@@ -4,29 +4,110 @@ skinparam componentStyle rectangle
 skinparam shadowing false
 left to right direction
 
-package "Inputs" {
-  queue "in_points\n(PointCloud2)" as in_pc
-  queue "Target Pose\n(PoseStamped)" as in_target
+package "Inputs (Sensors / SLAM / External)" {
+  queue "/scan_matcher/out_points\n(PointCloud2, Live 3D)" as in_pc
+  queue "/map_builder/global_map\n(PointCloud2, Static/SLAM)" as in_map_pc
+  queue "/scan\n(LaserScan, 2D)" as in_scan
+  queue "/map\n(OccupancyGrid, 2D)" as in_map2d
+  queue "/odom\n(Odometry)" as in_odom
+  queue "/tf\n(map -> base_link)" as in_tf
+  queue "/goal_pose\n(PoseStamped)" as in_goal
+  queue "/manual/cmd_vel\n(Twist, External Teleop)" as in_manual
 }
 
-package "map_tools" {
-  component "cost_map" as cost_map
+package "mpc_navigation_container (component_container_mt / Intra-Process)" {
+  rectangle "map_tools (2D Mode: mpc.launch.py)" {
+    component "ScanToPointCloud\n(scan_to_pointcloud_node)" as s2p
+    component "PointCloudToGrid\n(pointcloud_to_grid_node)" as p2g
+    component "CostMap\n(cost_map_node)" as cmap
+  }
+
+  rectangle "Navigation Pipeline (mpc_navigation)" {
+    component "GlobalPathPlanning\n(global_path_planner_node)\n2D A*/Ext-A* or 2.5D TerrainAStar\n+ Path Smoothing & Hysteresis" as gpp
+    component "SubGoalGenerator\n(sub_goal_generator_node)\nAdaptive Lookahead\n+ Exponential Smoothing" as sgg
+    component "MPCPathPlanning\n(mpc_path_planner_node)\niLQR / MPPI (Runtime Switch)\nTerrainMap25D + Diff/Holo/Ackermann" as mpc
+    component "Control\n(control_node)\nHorizon Interpolation + Goal Check\n+ Drone Z-Altitude PD" as ctrl
+  }
+
+  rectangle "Safety & Twist Multiplexing (twist_switcher)" {
+    component "TwistSwitcher\n(twist_bridge_node)\nAuto/Manual Switch\n+ E-STOP Gate" as sw
+  }
+
+  rectangle "Viewer (Optional / Standalone)" {
+    component "WebViewer\n(web_viewer)\nHTTP/WS + 3D WebGL / 2D Grid\nGoal / E-STOP / Switch / Joystick\nLaunch / Rosbag / YAML / SysMon" as wview
+  }
 }
 
-package "mpc_navigation" {
-  component "mpc_path_planner" as mpc_path_planner
-  component "global_path_planner" as global_path_planner
-  component "controller" as controller
+package "Support / Outputs" {
+  component "data_logger\n(ros2_common_tools)" as dlog
+  database "data_log/\n(CSV Logs)" as disk_log
+  database "~/rosbag/\n& config/*.yaml" as disk_web
+  actor "Robot / Gazebo Sim" as robot
+  actor "Browser\n(PC / Smartphone)" as browser
+  queue "/web_viewer/registry\n(Sibling Viewer Discovery)" as wreg
 }
 
-component "twist switcher" as twist_switcher
+' --- 2D map_tools pipeline (dashed = 2D mode only) ---
+in_scan ..> s2p
+s2p ..> p2g : /points
+in_map2d ..> cmap
+cmap ..> gpp : /mpc_nav/cost_map\n(OccupancyGrid)
+cmap ..> sgg : /mpc_nav/cost_map
+cmap ..> mpc : /mpc_nav/cost_map
+cmap ..> wview : /mpc_nav/cost_map
 
-global_path_planner --> mpc_path_planner : "Path\nnav_msgs/Path"
-in_target --> global_path_planner : "PoseStamped\ngeometry_msgs"
-in_target --> mpc_path_planner : "PoseStamped\ngeometry_msgs"
-in_pc --> mpc_path_planner : "PointCloud2\nsensor_msgs"
-cost_map --> mpc_path_planner : "CostMap\nnav_msgs/OccupancyGrid"
-mpc_path_planner --> controller : "TwistMultiArray\nmpc_msgs"
-controller --> twist_switcher : "TwistStamped\ngeometry_msgs"
+' --- 3D / Core sensor & TF inputs ---
+in_pc --> gpp
+in_map_pc --> gpp
+in_pc --> mpc
+in_map_pc --> mpc
+in_pc --> wview
+in_map_pc --> wview
+in_odom --> mpc
+in_odom --> ctrl
+in_odom --> wview
+in_tf ..> gpp
+in_tf ..> sgg
+in_tf ..> mpc
+in_tf ..> ctrl
+in_tf ..> wview
+
+' --- Navigation data flow ---
+in_goal --> gpp
+in_goal --> sgg
+in_goal --> wview
+
+gpp --> sgg : /global_path_planning/path\n(nav_msgs/Path)
+gpp --> wview : /global_path_planning/path
+sgg --> mpc : /mpc_nav/sub_goal\n(PoseStamped)
+sgg --> wview : /mpc_nav/sub_goal
+
+mpc --> ctrl : /mpc_nav/control_command\n(mpc_msgs/ControlCommand)
+mpc --> wview : /mpc/opti_path, /mpc/sample_path\n/mpc_nav/nav_status, /mpc_nav/solve_time\n/mpc_nav/control_command
+mpc --> robot : /mpc_nav/steering_angle\n(Float32, Ackermann)
+
+' --- Navigation lifecycle services ---
+ctrl ..> mpc : /planner/end (Trigger)
+mpc ..> gpp : /mpc_nav/global_path_planning/end
+mpc ..> sgg : /mpc_nav/sub_goal_generator/end
+
+' --- Twist switching & E-STOP ---
+ctrl --> sw : /auto/cmd_vel\n(geometry_msgs/Twist)
+in_manual --> sw
+wview --> sw : /manual/cmd_vel (Joystick)\n/twist_bridge/switch (String)\n/twist_bridge/ems (SetBool)
+sw --> wview : /twist_bridge/ems_state (Bool)\n/twist_bridge/current_topic (String)
+sw --> robot : /cmd_vel\n(geometry_msgs/Twist)
+
+' --- WebViewer control & external I/O ---
+wview --> in_goal : /goal_pose (Set Goal)
+wview ..> mpc : /planner/end, /planner/reset\nset_parameters (iLQR / MPPI)
+wview <--> browser : HTTP + WebSocket (0.0.0.0:8081)
+wview <--> wreg : simple_slam <-> mpc_navigation
+wview --> disk_web : ros2 bag / YAML edit
+
+' --- Logging ---
+mpc ..> dlog : data_logger topics
+ctrl ..> dlog : data_logger topics
+dlog --> disk_log
 
 @enduml
