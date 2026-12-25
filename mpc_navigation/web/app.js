@@ -139,6 +139,34 @@
       goal: null,
       sub_goal: null,
     },
+    twist: {
+      source: "/auto/cmd_vel",
+      mode: "auto",
+      auto_topic: "/auto/cmd_vel",
+      manual_topic: "/manual/cmd_vel",
+      ems: false,
+      ems_available: false,
+      holonomic: false,
+      max_vx: 0.6,
+      max_vy: 0.4,
+      max_vz: 0.6,
+      max_w: 1.2,
+    },
+    joystick: {
+      open: false,
+      driveMode: "turn", // "turn" (vx/w) | "strafe" (vx/vy)
+      linScale: 1.0,
+      angScale: 1.0,
+      stickX: 0,
+      stickY: 0,
+      btnYaw: 0,
+      btnVz: 0,
+      keys: new Set(),
+      pointerId: null,
+      timer: null,
+      active: false,
+      customPos: null, // { left, top } once dragged by user
+    },
     counts: { cloud: 0, global_path: 0, opti_path: 0, samples: 0 },
     clients: 1,
     globalPathData: null,
@@ -1985,6 +2013,470 @@
     document.getElementById("btn-planner-mppi").classList.toggle("active", p === "mppi");
   }
 
+  // =========================================================================
+  // 7.5 Emergency Stop, Twist Switcher & Modern Draggable Virtual Joystick
+  // =========================================================================
+  function updateJoySliderTrack(el, color) {
+    if (!el) return;
+    const min = parseFloat(el.min) || 0;
+    const max = parseFloat(el.max) || 100;
+    const val = parseFloat(el.value) || 0;
+    const pct = Math.max(0, Math.min(100, ((val - min) / Math.max(1e-6, max - min)) * 100));
+    el.style.background = `linear-gradient(90deg, ${color} 0%, ${color} ${pct}%, rgba(148, 163, 184, 0.2) ${pct}%, rgba(148, 163, 184, 0.2) 100%)`;
+  }
+
+  function updateJoyBarLabels(cmd = null) {
+    const tw = state.twist;
+    const j = state.joystick;
+    const limLin = tw.max_vx * j.linScale;
+    const limAng = tw.max_w * j.angScale;
+    const fmt = (v) => (v >= 0 ? "+" : "") + v.toFixed(2);
+
+    const linEl = document.getElementById("val-joy-lin");
+    const angEl = document.getElementById("val-joy-ang");
+    if (linEl) {
+      linEl.textContent = (cmd && cmd.active)
+        ? `${fmt(cmd.vx)} / ${limLin.toFixed(2)} m/s`
+        : `${limLin.toFixed(2)} m/s`;
+    }
+    if (angEl) {
+      angEl.textContent = (cmd && cmd.active)
+        ? `${fmt(cmd.w)} / ${limAng.toFixed(2)} rad/s`
+        : `${limAng.toFixed(2)} rad/s`;
+    }
+    updateJoySliderTrack(document.getElementById("joy-lin-scale"), "#38bdf8");
+    updateJoySliderTrack(document.getElementById("joy-ang-scale"), "#f59e0b");
+  }
+
+  function updateTwistControlUi() {
+    const tw = state.twist;
+    const estopBtn = document.getElementById("btn-estop");
+    const estopLbl = document.getElementById("label-estop");
+    const estopSub = document.getElementById("label-estop-sub");
+    const estopBanner = document.getElementById("estop-banner");
+
+    estopBtn.classList.toggle("engaged", tw.ems);
+    estopBtn.setAttribute("aria-pressed", tw.ems ? "true" : "false");
+    estopLbl.textContent = tw.ems ? "解除" : "E-STOP";
+    if (estopSub) estopSub.textContent = tw.ems ? "E-STOP ON" : "非常停止";
+    estopBtn.title = tw.ems
+      ? "クリックして非常停止を解除 (/twist_bridge/ems -> false)"
+      : "非常停止を作動 (/twist_bridge/ems -> true)";
+    estopBanner.classList.toggle("hidden", !tw.ems);
+
+    document.getElementById("btn-twist-auto").classList.toggle("active", tw.mode !== "manual");
+    document.getElementById("btn-twist-manual").classList.toggle("active", tw.mode === "manual");
+
+    const joyPad = document.getElementById("joy-pad");
+    joyPad.classList.toggle("disabled", tw.ems);
+
+    // Holonomic & aerial sub-controls
+    const drivePill = document.getElementById("joy-drive-pill");
+    drivePill.classList.toggle("hidden", !tw.holonomic);
+    if (!tw.holonomic && state.joystick.driveMode !== "turn") {
+      state.joystick.driveMode = "turn";
+    }
+    const strafeMode = tw.holonomic && state.joystick.driveMode === "strafe";
+    document.querySelectorAll("#joy-drive-pill button").forEach((b) => {
+      b.classList.toggle("active", b.dataset.joyDrive === state.joystick.driveMode);
+    });
+    document.getElementById("joy-lbl-left").textContent = strafeMode ? "+Y" : "+W";
+    document.getElementById("joy-lbl-right").textContent = strafeMode ? "-Y" : "-W";
+    document.getElementById("joy-yaw-controls").classList.toggle("hidden", !strafeMode);
+    document.getElementById("joy-vz-controls").classList.toggle("hidden", !state.aerialMode);
+    updateJoyBarLabels(state.joystick.active ? computeJoystickTwist() : null);
+  }
+
+  function computeJoystickTwist() {
+    const j = state.joystick;
+    const tw = state.twist;
+    if (tw.ems) return { vx: 0, vy: 0, vz: 0, w: 0, active: false };
+
+    let nx = j.stickX; // right = +1, left = -1
+    let ny = j.stickY; // up = +1, down = -1
+    let yawIn = j.btnYaw;
+    let vzIn = j.btnVz;
+
+    // Keyboard overlay (when joystick panel is open)
+    if (j.open && j.keys.size > 0) {
+      let kx = 0, ky = 0;
+      if (j.keys.has("w") || j.keys.has("arrowup"))    ky += 1;
+      if (j.keys.has("s") || j.keys.has("arrowdown"))  ky -= 1;
+      if (j.keys.has("d") || j.keys.has("arrowright")) kx += 1;
+      if (j.keys.has("a") || j.keys.has("arrowleft"))  kx -= 1;
+      if (j.keys.has("q")) yawIn += 1;
+      if (j.keys.has("e")) yawIn -= 1;
+      if (j.keys.has("r")) vzIn += 1;
+      if (j.keys.has("f")) vzIn -= 1;
+      if (kx !== 0 || ky !== 0) {
+        const mag = Math.hypot(kx, ky);
+        nx = mag > 1 ? kx / mag : kx;
+        ny = mag > 1 ? ky / mag : ky;
+      }
+    }
+
+    const mag = Math.hypot(nx, ny);
+    const deadzone = 0.06;
+    if (mag < deadzone) {
+      nx = 0;
+      ny = 0;
+    } else {
+      const scaled = Math.min(1, (mag - deadzone) / (1 - deadzone));
+      nx = (nx / mag) * scaled;
+      ny = (ny / mag) * scaled;
+    }
+
+    yawIn = Math.max(-1, Math.min(1, yawIn));
+    vzIn = Math.max(-1, Math.min(1, vzIn));
+
+    const strafeMode = tw.holonomic && j.driveMode === "strafe";
+    const vx = ny * tw.max_vx * j.linScale;
+    const vy = strafeMode ? (-nx * tw.max_vy * j.linScale) : 0;
+    const w = strafeMode ? (yawIn * tw.max_w * j.angScale) : (Math.max(-1, Math.min(1, -nx + yawIn)) * tw.max_w * j.angScale);
+    const vz = state.aerialMode ? (vzIn * tw.max_vz * j.linScale) : 0;
+    const active = Math.abs(vx) > 1e-3 || Math.abs(vy) > 1e-3 || Math.abs(vz) > 1e-3 || Math.abs(w) > 1e-3;
+    return { vx, vy, vz, w, active };
+  }
+
+  function renderJoystickVisual(cmd) {
+    const j = state.joystick;
+    const pad = document.getElementById("joy-pad");
+    const knob = document.getElementById("joy-knob");
+    const vec = document.getElementById("joy-vec");
+    const maxR = (pad.clientWidth || 156) * 0.5 - 25;
+
+    // Combine stick + keyboard for visual deflection
+    let vxVis = j.stickX;
+    let vyVis = j.stickY;
+    if (vxVis === 0 && vyVis === 0 && j.open && j.keys.size > 0) {
+      if (j.keys.has("w") || j.keys.has("arrowup"))    vyVis += 1;
+      if (j.keys.has("s") || j.keys.has("arrowdown"))  vyVis -= 1;
+      if (j.keys.has("d") || j.keys.has("arrowright")) vxVis += 1;
+      if (j.keys.has("a") || j.keys.has("arrowleft"))  vxVis -= 1;
+      const m = Math.hypot(vxVis, vyVis);
+      if (m > 1) { vxVis /= m; vyVis /= m; }
+    }
+
+    const dx = vxVis * maxR;
+    const dy = -vyVis * maxR;
+    knob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+
+    const len = Math.hypot(dx, dy);
+    const ang = Math.atan2(dy, dx);
+    vec.style.width = `${len.toFixed(1)}px`;
+    vec.style.transform = `translateY(-50%) rotate(${ang.toFixed(3)}rad)`;
+    pad.classList.toggle("active", Boolean(cmd && cmd.active) || j.pointerId !== null);
+    updateJoyBarLabels(cmd);
+  }
+
+  function applyJoystickPosition(left, top) {
+    const overlay = document.getElementById("joystick-overlay");
+    const wsEl = document.querySelector(".workspace");
+    if (!overlay || !wsEl) return;
+    const wsRect = wsEl.getBoundingClientRect();
+    const w = overlay.offsetWidth || 222;
+    const h = overlay.offsetHeight || 280;
+    const clampedLeft = Math.max(8, Math.min(left, Math.max(8, wsRect.width - w - 8)));
+    const clampedTop = Math.max(8, Math.min(top, Math.max(8, wsRect.height - h - 8)));
+    overlay.style.left = `${Math.round(clampedLeft)}px`;
+    overlay.style.top = `${Math.round(clampedTop)}px`;
+    overlay.style.right = "auto";
+    overlay.style.bottom = "auto";
+    state.joystick.customPos = { left: Math.round(clampedLeft), top: Math.round(clampedTop) };
+  }
+
+  function restoreJoystickPosition() {
+    if (state.joystick.customPos) {
+      applyJoystickPosition(state.joystick.customPos.left, state.joystick.customPos.top);
+      return;
+    }
+    try {
+      const saved = JSON.parse(localStorage.getItem("mpc_nav_joystick_pos") || "null");
+      if (saved && typeof saved.left === "number" && typeof saved.top === "number") {
+        applyJoystickPosition(saved.left, saved.top);
+      }
+    } catch (_) {}
+  }
+
+  function sendJoystickTwist(forceStop = false) {
+    const cmd = forceStop ? { vx: 0, vy: 0, vz: 0, w: 0, active: false } : computeJoystickTwist();
+    renderJoystickVisual(cmd);
+    sendServerAction("manual_twist", {
+      vx: Number(cmd.vx.toFixed(4)),
+      vy: Number(cmd.vy.toFixed(4)),
+      vz: Number(cmd.vz.toFixed(4)),
+      w: Number(cmd.w.toFixed(4)),
+      stop: forceStop || !cmd.active,
+    });
+    state.joystick.active = cmd.active && !forceStop;
+    return cmd.active && !forceStop;
+  }
+
+  function syncJoystickLoop() {
+    const j = state.joystick;
+    const cmd = computeJoystickTwist();
+    renderJoystickVisual(cmd);
+
+    if (cmd.active && !state.twist.ems) {
+      sendJoystickTwist(false);
+      if (!j.timer) {
+        j.timer = setInterval(() => {
+          if (!state.joystick.open || state.twist.ems) {
+            stopJoystickNow();
+            return;
+          }
+          const stillActive = sendJoystickTwist(false);
+          if (!stillActive) {
+            clearInterval(j.timer);
+            j.timer = null;
+          }
+        }, 66); // ~15 Hz heartbeat while active
+      }
+    } else {
+      if (j.timer) {
+        clearInterval(j.timer);
+        j.timer = null;
+      }
+      if (j.active) {
+        sendJoystickTwist(true);
+      }
+    }
+  }
+
+  function stopJoystickNow(sendStopCmd = true) {
+    const j = state.joystick;
+    j.stickX = 0;
+    j.stickY = 0;
+    j.btnYaw = 0;
+    j.btnVz = 0;
+    j.keys.clear();
+    j.pointerId = null;
+    if (j.timer) {
+      clearInterval(j.timer);
+      j.timer = null;
+    }
+    document.querySelectorAll(".joy-hold-btn.active").forEach((b) => b.classList.remove("active"));
+    renderJoystickVisual({ vx: 0, vy: 0, vz: 0, w: 0, active: false });
+    if (sendStopCmd && (j.active || state.twist.mode === "manual")) {
+      sendServerAction("manual_twist", { vx: 0, vy: 0, vz: 0, w: 0, stop: true });
+    }
+    j.active = false;
+  }
+
+  function setJoystickOpen(open) {
+    state.joystick.open = Boolean(open);
+    document.getElementById("joystick-overlay").classList.toggle("hidden", !state.joystick.open);
+    document.getElementById("btn-joystick-toggle").classList.toggle("active", state.joystick.open);
+    if (state.joystick.open) {
+      updateTwistControlUi();
+      restoreJoystickPosition();
+      renderJoystickVisual({ vx: 0, vy: 0, vz: 0, w: 0, active: false });
+    } else {
+      stopJoystickNow(true);
+    }
+  }
+
+  function engageEmergencyStop(enable) {
+    if (enable) {
+      stopJoystickNow(true);
+    }
+    sendServerAction("emergency_stop", { enable: Boolean(enable) });
+  }
+
+  function switchTwistMode(mode) {
+    if (mode !== "manual") {
+      stopJoystickNow(false);
+    }
+    sendServerAction("twist_switch", { source: mode });
+  }
+
+  // Bind E-STOP, Twist Switcher & Joystick UI events
+  document.getElementById("btn-estop").addEventListener("click", () => {
+    engageEmergencyStop(!state.twist.ems);
+  });
+  document.getElementById("btn-estop-release").addEventListener("click", () => {
+    engageEmergencyStop(false);
+  });
+
+  document.getElementById("btn-twist-auto").addEventListener("click", () => switchTwistMode("auto"));
+  document.getElementById("btn-twist-manual").addEventListener("click", () => switchTwistMode("manual"));
+
+  document.getElementById("btn-joystick-toggle").addEventListener("click", () => {
+    setJoystickOpen(!state.joystick.open);
+  });
+  document.getElementById("btn-joystick-close").addEventListener("click", () => {
+    setJoystickOpen(false);
+  });
+
+  document.querySelectorAll("#joy-drive-pill button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.joystick.driveMode = btn.dataset.joyDrive === "strafe" ? "strafe" : "turn";
+      updateTwistControlUi();
+      syncJoystickLoop();
+    });
+  });
+
+  document.getElementById("joy-lin-scale").addEventListener("input", (e) => {
+    const pct = Math.max(10, Math.min(100, parseInt(e.target.value, 10) || 100));
+    state.joystick.linScale = pct / 100.0;
+    syncJoystickLoop();
+  });
+
+  document.getElementById("joy-ang-scale").addEventListener("input", (e) => {
+    const pct = Math.max(10, Math.min(100, parseInt(e.target.value, 10) || 100));
+    state.joystick.angScale = pct / 100.0;
+    syncJoystickLoop();
+  });
+
+  // Free-drag positioning of the Joystick card (mouse + touch)
+  {
+    const overlay = document.getElementById("joystick-overlay");
+    let dragPtrId = null;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    overlay.addEventListener("pointerdown", (ev) => {
+      // Allow dragging from drag bar or any empty card surface (ignore stick, sliders, buttons)
+      if (ev.target.closest("#joy-pad, input, button")) return;
+      ev.preventDefault();
+      const wsRect = document.querySelector(".workspace").getBoundingClientRect();
+      const rect = overlay.getBoundingClientRect();
+      dragPtrId = ev.pointerId;
+      offsetX = ev.clientX - rect.left;
+      offsetY = ev.clientY - rect.top;
+      applyJoystickPosition(rect.left - wsRect.left, rect.top - wsRect.top);
+      overlay.classList.add("dragging");
+      try { overlay.setPointerCapture(ev.pointerId); } catch (_) {}
+    });
+
+    overlay.addEventListener("pointermove", (ev) => {
+      if (dragPtrId !== ev.pointerId) return;
+      ev.preventDefault();
+      const wsRect = document.querySelector(".workspace").getBoundingClientRect();
+      applyJoystickPosition(ev.clientX - wsRect.left - offsetX, ev.clientY - wsRect.top - offsetY);
+    });
+
+    const endDrag = (ev) => {
+      if (dragPtrId !== ev.pointerId) return;
+      dragPtrId = null;
+      overlay.classList.remove("dragging");
+      try { overlay.releasePointerCapture(ev.pointerId); } catch (_) {}
+      if (state.joystick.customPos) {
+        try { localStorage.setItem("mpc_nav_joystick_pos", JSON.stringify(state.joystick.customPos)); } catch (_) {}
+      }
+    };
+    overlay.addEventListener("pointerup", endDrag);
+    overlay.addEventListener("pointercancel", endDrag);
+
+    window.addEventListener("resize", () => {
+      if (state.joystick.open && state.joystick.customPos) {
+        applyJoystickPosition(state.joystick.customPos.left, state.joystick.customPos.top);
+      }
+    });
+  }
+
+  // Analog stick pointer tracking (Mouse + Touch)
+  {
+    const pad = document.getElementById("joy-pad");
+    const updateStickFromEvent = (ev) => {
+      const rect = pad.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const maxR = Math.max(20, rect.width * 0.5 - 24);
+      let dx = (ev.clientX - cx) / maxR;
+      let dy = -(ev.clientY - cy) / maxR; // up is positive
+      const mag = Math.hypot(dx, dy);
+      if (mag > 1) {
+        dx /= mag;
+        dy /= mag;
+      }
+      state.joystick.stickX = dx;
+      state.joystick.stickY = dy;
+      syncJoystickLoop();
+    };
+
+    pad.addEventListener("pointerdown", (ev) => {
+      if (state.twist.ems) {
+        showToast("E-STOP 作動中のため手動操作できません。", "error");
+        return;
+      }
+      ev.preventDefault();
+      state.joystick.pointerId = ev.pointerId;
+      try { pad.setPointerCapture(ev.pointerId); } catch (_) {}
+      updateStickFromEvent(ev);
+    });
+
+    pad.addEventListener("pointermove", (ev) => {
+      if (state.joystick.pointerId !== ev.pointerId) return;
+      ev.preventDefault();
+      updateStickFromEvent(ev);
+    });
+
+    const releaseStick = (ev) => {
+      if (state.joystick.pointerId !== ev.pointerId) return;
+      state.joystick.pointerId = null;
+      state.joystick.stickX = 0;
+      state.joystick.stickY = 0;
+      try { pad.releasePointerCapture(ev.pointerId); } catch (_) {}
+      syncJoystickLoop();
+    };
+    pad.addEventListener("pointerup", releaseStick);
+    pad.addEventListener("pointercancel", releaseStick);
+    pad.addEventListener("lostpointercapture", () => {
+      if (state.joystick.pointerId !== null) {
+        state.joystick.pointerId = null;
+        state.joystick.stickX = 0;
+        state.joystick.stickY = 0;
+        syncJoystickLoop();
+      }
+    });
+  }
+
+  // Hold buttons for yaw (+W / -W) and drone altitude (+Z / -Z)
+  function bindJoyHoldButton(btnId, field, value) {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    let activePtr = null;
+    const press = (ev) => {
+      if (state.twist.ems) return;
+      ev.preventDefault();
+      activePtr = ev.pointerId;
+      try { btn.setPointerCapture(ev.pointerId); } catch (_) {}
+      btn.classList.add("active");
+      state.joystick[field] = value;
+      syncJoystickLoop();
+    };
+    const release = (ev) => {
+      if (activePtr !== null && ev && ev.pointerId !== undefined && ev.pointerId !== activePtr) return;
+      activePtr = null;
+      btn.classList.remove("active");
+      if (state.joystick[field] === value) {
+        state.joystick[field] = 0;
+        syncJoystickLoop();
+      }
+    };
+    btn.addEventListener("pointerdown", press);
+    btn.addEventListener("pointerup", release);
+    btn.addEventListener("pointercancel", release);
+    btn.addEventListener("lostpointercapture", () => release(null));
+  }
+  bindJoyHoldButton("btn-joy-yaw-left", "btnYaw", 1);
+  bindJoyHoldButton("btn-joy-yaw-right", "btnYaw", -1);
+  bindJoyHoldButton("btn-joy-vz-up", "btnVz", 1);
+  bindJoyHoldButton("btn-joy-vz-down", "btnVz", -1);
+
+  // Safety stop when window loses focus or tab becomes hidden
+  window.addEventListener("blur", () => {
+    if (state.joystick.active || state.joystick.keys.size > 0 || state.joystick.pointerId !== null) {
+      stopJoystickNow(true);
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && (state.joystick.active || state.joystick.keys.size > 0)) {
+      stopJoystickNow(true);
+    }
+  });
+
   document.getElementById("btn-set-goal-mode").addEventListener("click", () => {
     closeAllPopovers();
     setGoalMode(!state.goalMode);
@@ -2221,8 +2713,15 @@
     const visible = state.showHorizon && onMapTab;
     const el = document.getElementById("horizon-overlay");
     const jskHidden = document.getElementById("jsk-overlay").classList.contains("hidden");
-    el.classList.toggle("compact-top", state.activeTab === "grid" || jskHidden);
+    el.classList.toggle("compact-top", state.activeTab === "nav3d" && jskHidden);
+    el.classList.toggle("grid-top", state.activeTab === "grid");
     el.classList.toggle("hidden", !visible);
+
+    const twistOverlay = document.getElementById("twist-mode-overlay");
+    if (twistOverlay) {
+      twistOverlay.classList.toggle("hidden", !onMapTab);
+      twistOverlay.classList.toggle("grid-offset", state.activeTab === "grid");
+    }
     if (visible) requestAnimationFrame(renderHorizonChart);
   }
 
@@ -2763,6 +3262,26 @@
           state.horizon = msg.horizon;
           renderHorizonChart();
         }
+        if (msg.twist) {
+          const prevEms = state.twist.ems;
+          state.twist = {
+            source: msg.twist.source || "/auto/cmd_vel",
+            mode: msg.twist.mode === "manual" ? "manual" : "auto",
+            auto_topic: msg.twist.auto_topic || "/auto/cmd_vel",
+            manual_topic: msg.twist.manual_topic || "/manual/cmd_vel",
+            ems: Boolean(msg.twist.ems),
+            ems_available: Boolean(msg.twist.ems_available),
+            holonomic: Boolean(msg.twist.holonomic),
+            max_vx: Number(msg.twist.max_vx) || 0.6,
+            max_vy: Number(msg.twist.max_vy) || 0.4,
+            max_vz: Number(msg.twist.max_vz) || 0.6,
+            max_w: Number(msg.twist.max_w) || 1.2,
+          };
+          if (state.twist.ems && !prevEms) {
+            stopJoystickNow(false);
+          }
+          updateTwistControlUi();
+        }
         if (msg.counts) {
           state.counts = msg.counts;
         }
@@ -2796,8 +3315,15 @@
           closeDeleteBagsModal();
         } else if (msg.id === "config_save_params" || msg.id === "config_save_raw") {
           updateCfgSaveButtons();
+        } else if (msg.id === "emergency_stop" && msg.success) {
+          if (typeof msg.message === "string") {
+            if (msg.message.includes("OFF")) state.twist.ems = false;
+            else if (msg.message.includes("ON")) state.twist.ems = true;
+            updateTwistControlUi();
+            updateTelemetryHud();
+          }
         }
-        if ((msg.id === "refresh_topics" || msg.id === "rosbag_list" || msg.id === "config_read") && msg.success) {
+        if ((msg.id === "refresh_topics" || msg.id === "rosbag_list" || msg.id === "config_read" || msg.id === "manual_twist") && msg.success) {
           break;
         }
         if (msg.id === "config_list" && msg.success && !state.system.cfgMgr.showListToast) {
@@ -3577,18 +4103,47 @@
   });
 
   document.addEventListener("keydown", (e) => {
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     if (e.key === "Escape") {
       setGoalMode(false);
       closeAllPopovers();
       closeShutdownModal();
       closeDeleteBagsModal();
-    } else if ((e.key === "g" || e.key === "G") && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const tag = (document.activeElement && document.activeElement.tagName) || "";
-      if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
-        if (state.activeTab === "nav3d" || state.activeTab === "grid") {
-          setGoalMode(!state.goalMode);
-        }
+      if (state.joystick.open) stopJoystickNow(true);
+      return;
+    }
+    if (inInput || e.ctrlKey || e.metaKey || e.altKey) return;
+
+    if (state.joystick.open) {
+      const k = e.key.toLowerCase();
+      if (k === " ") {
+        e.preventDefault();
+        stopJoystickNow(true);
+        return;
       }
+      if (["w", "a", "s", "d", "q", "e", "r", "f", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
+        e.preventDefault();
+        if (!state.joystick.keys.has(k)) {
+          state.joystick.keys.add(k);
+          syncJoystickLoop();
+        }
+        return;
+      }
+    }
+
+    if (e.key === "g" || e.key === "G") {
+      if (state.activeTab === "nav3d" || state.activeTab === "grid") {
+        setGoalMode(!state.goalMode);
+      }
+    }
+  });
+
+  document.addEventListener("keyup", (e) => {
+    if (!state.joystick.open || state.joystick.keys.size === 0) return;
+    const k = e.key.toLowerCase();
+    if (state.joystick.keys.delete(k)) {
+      syncJoystickLoop();
     }
   });
 
@@ -4236,6 +4791,12 @@
     document.getElementById("stat-nav").innerHTML =
       `<span class="nav-status-pill ${knownClass}">${state.nav.status || "standby"}</span> (${(state.nav.planner || "ilqr").toUpperCase()})`;
 
+    const tw = state.twist;
+    const twistClass = tw.ems ? "estop" : (tw.mode === "manual" ? "manual" : "auto");
+    const twistLabel = tw.ems ? "E-STOP" : (tw.mode === "manual" ? "MANUAL" : "AUTO");
+    document.getElementById("stat-twist").innerHTML =
+      `<span class="twist-status-pill ${twistClass}">${twistLabel}</span>`;
+
     const ms = Number(state.nav.solve_time_ms) || 0;
     document.getElementById("stat-solve").textContent = `${ms.toFixed(2)} ms`;
     document.getElementById("stat-vel").textContent =
@@ -4277,6 +4838,7 @@
     ws.onerror = () => ws.close();
     ws.onclose = () => {
       setConnStatus("disconnected");
+      stopJoystickNow(false);
       reconnectTimer = setTimeout(connectWebSocket, 1500);
     };
   }
@@ -4318,6 +4880,7 @@
     refreshClientButtons();
   }
   syncHorizonOverlayVisibility();
+  updateTwistControlUi();
   connectWebSocket();
   requestAnimationFrame(tick);
 })();

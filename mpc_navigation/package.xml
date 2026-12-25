@@ -33,6 +33,7 @@
   <exec_depend>global_path_planner</exec_depend>
   <exec_depend>sub_goal_generator</exec_depend>
   <exec_depend>control</exec_depend>
+  <exec_depend>twist_switcher</exec_depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>

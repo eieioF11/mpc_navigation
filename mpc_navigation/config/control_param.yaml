@@ -6,7 +6,7 @@ control_node:
         robot_frame: "base_link"
       topic_name:
         odom: "/odom"
-        cmd_vel: "/cmd_vel"
+        cmd_vel: "/auto/cmd_vel"
       control_period: 0.01
       use_3d: false # true で 3D ユークリッド距離 (x, y, z) によるゴール到達判定を有効化
       # ドローン向け Z 高度制御 (enable_altitude_control: true で linear.z を出力しホバリング・3D飛行に対応)

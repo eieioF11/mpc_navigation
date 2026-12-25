@@ -21,6 +21,7 @@
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
+#include <geometry_msgs/msg/twist.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
@@ -29,6 +30,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/set_bool.hpp>
@@ -103,6 +105,11 @@ namespace mpc_navigation {
       std::string nav_status_topic  = param<std::string>("web_viewer.topic_name.nav_status", "/mpc_nav/nav_status");
       std::string solve_time_topic  = param<std::string>("web_viewer.topic_name.solve_time", "/mpc_nav/solve_time");
       std::string control_cmd_topic = param<std::string>("web_viewer.topic_name.control_command", "/mpc_nav/control_command");
+      auto_cmd_vel_topic_           = param<std::string>("web_viewer.topic_name.auto_cmd_vel", "/auto/cmd_vel");
+      manual_cmd_vel_topic_         = param<std::string>("web_viewer.topic_name.manual_cmd_vel", "/manual/cmd_vel");
+      twist_switch_topic_           = param<std::string>("web_viewer.topic_name.twist_switch", "/twist_bridge/switch");
+      twist_ems_service_            = param<std::string>("web_viewer.topic_name.twist_ems", "/twist_bridge/ems");
+      active_twist_source_          = auto_cmd_vel_topic_;
 
       // 3D TerrainMap25D 設定
       enable_terrain_map_               = param<bool>("web_viewer.terrain.enable", true);
@@ -125,6 +132,14 @@ namespace mpc_navigation {
       // ロボットフットプリント設定 (Polygon / Circle, base_link 基準 [m])
       terrain_config_.footprint = mpc_terrain::load_footprint_from_node(*this, "web_viewer.robot_footprint");
 
+      // 手動操作ジョイスティック設定 (/manual/cmd_vel)
+      manual_max_vx_      = std::max(0.05, param<double>("web_viewer.manual_control.max_vx", 0.6));
+      manual_max_vy_      = std::max(0.05, param<double>("web_viewer.manual_control.max_vy", 0.4));
+      manual_max_vz_      = std::max(0.05, param<double>("web_viewer.manual_control.max_vz", 0.6));
+      manual_max_w_       = std::max(0.05, param<double>("web_viewer.manual_control.max_w", 1.2));
+      manual_holonomic_   = param<bool>("web_viewer.manual_control.holonomic", false) || terrain_config_.aerial_mode;
+      manual_timeout_sec_ = std::max(0.1, param<double>("web_viewer.manual_control.timeout_sec", 0.5));
+
       max_cloud_points_ = static_cast<size_t>(param<int>("web_viewer.max_cloud_points", 100000));
       max_sample_paths_ = static_cast<size_t>(param<int>("web_viewer.max_sample_paths", 250));
 
@@ -143,8 +158,12 @@ namespace mpc_navigation {
       server_->setInfoLogger([this](const std::string& msg) { RCLCPP_INFO(this->get_logger(), "%s", msg.c_str()); });
       server_->setWarnLogger([this](const std::string& msg) { RCLCPP_WARN(this->get_logger(), "%s", msg.c_str()); });
 
-      // Goal publisher & navigation service clients
+      // Goal publisher & navigation service clients (twist_ems_cli_ in dedicated reentrant group for instant E-STOP response)
+      twist_cb_group_   = this->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
       goal_pub_         = this->create_publisher<geometry_msgs::msg::PoseStamped>(goal_topic_, rclcpp::QoS(10));
+      manual_cmd_pub_   = this->create_publisher<geometry_msgs::msg::Twist>(manual_cmd_vel_topic_, rclcpp::QoS(10));
+      twist_switch_pub_ = this->create_publisher<std_msgs::msg::String>(twist_switch_topic_, rclcpp::QoS(10));
+      twist_ems_cli_    = this->create_client<std_srvs::srv::SetBool>(twist_ems_service_, rclcpp::ServicesQoS(), twist_cb_group_);
       planner_end_cli_  = this->create_client<std_srvs::srv::Trigger>("/planner/end");
       planner_rst_cli_  = this->create_client<std_srvs::srv::SetBool>("/planner/reset");
       set_param_cli_    = this->create_client<rcl_interfaces::srv::SetParameters>("/mpc_path_planner_node/set_parameters");
@@ -263,6 +282,39 @@ namespace mpc_navigation {
       rosout_sub_ = this->create_subscription<rcl_interfaces::msg::Log>(
           "/rosout", rclcpp::QoS(50), std::bind(&WebViewer::rosoutCallback, this, std::placeholders::_1));
 
+      {
+        rclcpp::SubscriptionOptions twist_sub_opts;
+        twist_sub_opts.callback_group         = twist_cb_group_;
+        twist_sub_opts.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
+
+        twist_switch_sub_ = this->create_subscription<std_msgs::msg::String>(
+            twist_switch_topic_, rclcpp::QoS(10),
+            [this](const std_msgs::msg::String::SharedPtr msg) {
+              if (msg->data.empty()) return;
+              std::lock_guard<std::mutex> lock(nav_mtx_);
+              active_twist_source_ = msg->data;
+            },
+            twist_sub_opts);
+
+        twist_ems_state_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+            "/twist_bridge/ems_state", rclcpp::QoS(1).transient_local().reliable(),
+            [this](const std_msgs::msg::Bool::SharedPtr msg) {
+              std::lock_guard<std::mutex> lock(nav_mtx_);
+              ems_active_ = msg->data;
+              if (ems_active_) manual_cmd_active_ = false;
+            },
+            twist_sub_opts);
+
+        twist_current_topic_sub_ = this->create_subscription<std_msgs::msg::String>(
+            "/twist_bridge/current_topic", rclcpp::QoS(1).transient_local().reliable(),
+            [this](const std_msgs::msg::String::SharedPtr msg) {
+              if (msg->data.empty()) return;
+              std::lock_guard<std::mutex> lock(nav_mtx_);
+              active_twist_source_ = msg->data;
+            },
+            twist_sub_opts);
+      }
+
       viewer_registry_pub_ = this->create_publisher<std_msgs::msg::String>("/web_viewer/registry", rclcpp::QoS(10));
       viewer_registry_sub_ = this->create_subscription<std_msgs::msg::String>(
           "/web_viewer/registry", rclcpp::QoS(10), [this](const std_msgs::msg::String::SharedPtr msg) {
@@ -297,6 +349,9 @@ namespace mpc_navigation {
     ~WebViewer() {
       RCLCPP_INFO(this->get_logger(), "Shutting down mpc_navigation Web Viewer...");
       shutting_down_ = true;
+      if (manual_cmd_pub_) {
+        manual_cmd_pub_->publish(geometry_msgs::msg::Twist{});
+      }
       if (server_) {
         server_->stop();
       }
@@ -309,7 +364,18 @@ namespace mpc_navigation {
     std::string odom_frame_id_;
     std::string base_frame_id_;
     std::string goal_topic_;
+    std::string auto_cmd_vel_topic_;
+    std::string manual_cmd_vel_topic_;
+    std::string twist_switch_topic_;
+    std::string twist_ems_service_;
     uint16_t server_port_ = 8081;
+
+    double manual_max_vx_      = 0.6;
+    double manual_max_vy_      = 0.4;
+    double manual_max_vz_      = 0.6;
+    double manual_max_w_       = 1.2;
+    bool manual_holonomic_     = false;
+    double manual_timeout_sec_ = 0.5;
 
     struct peer_viewer_info_t {
       std::string id;
@@ -371,6 +437,10 @@ namespace mpc_navigation {
     double odom_w_           = 0.0;
     std::string nav_status_  = "standby";
     std::string active_planner_ = "ilqr";
+    std::string active_twist_source_ = "/auto/cmd_vel";
+    bool ems_active_                 = false;
+    bool manual_cmd_active_          = false;
+    std::chrono::steady_clock::time_point last_manual_cmd_time_{};
     Eigen::Vector3d last_robot_pos_ = Eigen::Vector3d::Zero();
     double last_robot_yaw_          = 0.0;
     bool horizon_enabled_   = false;
@@ -384,10 +454,18 @@ namespace mpc_navigation {
     std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
     std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
 
+    rclcpp::CallbackGroup::SharedPtr twist_cb_group_;
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr goal_pub_;
+    rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr manual_cmd_pub_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr twist_switch_pub_;
+    rclcpp::Client<std_srvs::srv::SetBool>::SharedPtr twist_ems_cli_;
     rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr planner_end_cli_;
     rclcpp::Client<std_srvs::srv::SetBool>::SharedPtr planner_rst_cli_;
     rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedPtr set_param_cli_;
+
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr twist_switch_sub_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr twist_ems_state_sub_;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr twist_current_topic_sub_;
 
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr map_cloud_sub_;
@@ -658,10 +736,129 @@ namespace mpc_navigation {
                                           std::string reason = res->results.empty() ? "Unknown error" : res->results[0].reason;
                                           respond(false, "Failed to switch planner: " + reason);
                                         }
+                                        } catch (const std::exception& e) {
+                                          respond(false, std::string("Switch planner error: ") + e.what());
+                                        }
+                                      });
+                              });
+
+      // 5. Twist ソース切り替え (/twist_bridge/switch: /auto/cmd_vel <-> /manual/cmd_vel)
+      server_->registerAction({"twist_switch", "Switch Twist", "default", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                std::string req_src = extractJsonStringField(raw_json, "source");
+                                std::string target_topic;
+                                if (req_src == "auto" || req_src == auto_cmd_vel_topic_) {
+                                  target_topic = auto_cmd_vel_topic_;
+                                } else if (req_src == "manual" || req_src == manual_cmd_vel_topic_) {
+                                  target_topic = manual_cmd_vel_topic_;
+                                } else if (!req_src.empty() && req_src[0] == '/') {
+                                  target_topic = req_src;
+                                } else {
+                                  respond(false, "Unsupported twist source: " + req_src);
+                                  return;
+                                }
+
+                                std_msgs::msg::String msg;
+                                msg.data = target_topic;
+                                twist_switch_pub_->publish(msg);
+
+                                {
+                                  std::lock_guard<std::mutex> lock(nav_mtx_);
+                                  active_twist_source_ = target_topic;
+                                  manual_cmd_active_   = false;
+                                }
+                                if (target_topic == manual_cmd_vel_topic_ && manual_cmd_pub_) {
+                                  manual_cmd_pub_->publish(geometry_msgs::msg::Twist{});
+                                }
+
+                                RCLCPP_INFO(this->get_logger(), "Switched twist source to: %s", target_topic.c_str());
+                                respond(true, "Twist switched to: " + target_topic);
+                              });
+
+      // 6. 非常停止 (/twist_bridge/ems)
+      server_->registerAction({"emergency_stop", "Emergency Stop", "danger", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                bool enable = extractJsonBoolField(raw_json, "enable", true);
+                                if (enable) {
+                                  {
+                                    std::lock_guard<std::mutex> lock(nav_mtx_);
+                                    manual_cmd_active_ = false;
+                                  }
+                                  if (manual_cmd_pub_) {
+                                    manual_cmd_pub_->publish(geometry_msgs::msg::Twist{});
+                                  }
+                                }
+                                if (!twist_ems_cli_->service_is_ready()) {
+                                  if (!enable) {
+                                    std::lock_guard<std::mutex> lock(nav_mtx_);
+                                    ems_active_ = false;
+                                  }
+                                  respond(false, "Service '" + twist_ems_service_ + "' is not available (twist_bridge_node not running?).");
+                                  return;
+                                }
+                                auto req  = std::make_shared<std_srvs::srv::SetBool::Request>();
+                                req->data = enable;
+                                twist_ems_cli_->async_send_request(
+                                    req, [this, enable, respond](rclcpp::Client<std_srvs::srv::SetBool>::SharedFuture future) {
+                                      try {
+                                        auto res = future.get();
+                                        if (res->success) {
+                                          {
+                                            std::lock_guard<std::mutex> lock(nav_mtx_);
+                                            ems_active_ = enable;
+                                          }
+                                          RCLCPP_WARN(this->get_logger(), "Emergency stop %s (%s)", enable ? "ENGAGED" : "RELEASED",
+                                                      res->message.c_str());
+                                        }
+                                        respond(res->success, res->message.empty()
+                                                                  ? (enable ? "Emergency stop ON" : "Emergency stop OFF")
+                                                                  : res->message);
                                       } catch (const std::exception& e) {
-                                        respond(false, std::string("Switch planner error: ") + e.what());
+                                        respond(false, std::string("Emergency stop error: ") + e.what());
                                       }
                                     });
+                              });
+
+      // 7. 手動ジョイスティック速度指令 (/manual/cmd_vel)
+      server_->registerAction({"manual_twist", "Manual Twist", "default", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                bool stop_req = extractJsonBoolField(raw_json, "stop", false);
+                                double vx     = extractJsonDoubleField(raw_json, "vx", 0.0);
+                                double vy     = extractJsonDoubleField(raw_json, "vy", 0.0);
+                                double vz     = extractJsonDoubleField(raw_json, "vz", 0.0);
+                                double w      = extractJsonDoubleField(raw_json, "w", 0.0);
+
+                                if (!std::isfinite(vx)) vx = 0.0;
+                                if (!std::isfinite(vy)) vy = 0.0;
+                                if (!std::isfinite(vz)) vz = 0.0;
+                                if (!std::isfinite(w)) w = 0.0;
+
+                                bool ems_now = false;
+                                {
+                                  std::lock_guard<std::mutex> lock(nav_mtx_);
+                                  ems_now = ems_active_;
+                                }
+
+                                geometry_msgs::msg::Twist tw;
+                                if (!stop_req && !ems_now) {
+                                  tw.linear.x  = std::clamp(vx, -manual_max_vx_, manual_max_vx_);
+                                  tw.linear.y  = manual_holonomic_ ? std::clamp(vy, -manual_max_vy_, manual_max_vy_) : 0.0;
+                                  tw.linear.z  = terrain_config_.aerial_mode ? std::clamp(vz, -manual_max_vz_, manual_max_vz_) : 0.0;
+                                  tw.angular.z = std::clamp(w, -manual_max_w_, manual_max_w_);
+                                }
+
+                                const bool nonzero = (std::abs(tw.linear.x) > 1e-4 || std::abs(tw.linear.y) > 1e-4 ||
+                                                      std::abs(tw.linear.z) > 1e-4 || std::abs(tw.angular.z) > 1e-4);
+                                {
+                                  std::lock_guard<std::mutex> lock(nav_mtx_);
+                                  manual_cmd_active_    = nonzero;
+                                  last_manual_cmd_time_ = std::chrono::steady_clock::now();
+                                }
+
+                                if (manual_cmd_pub_) {
+                                  manual_cmd_pub_->publish(tw);
+                                }
+                                respond(true, "");
                               });
     }
 
@@ -1422,28 +1619,51 @@ namespace mpc_navigation {
         pose_source = "waiting TF (" + map_frame_id_ + "->" + base_frame_id_ + ")";
       }
 
+      // 手動操作デッドマン監視: 入力途絶やクライアント全切断時に /manual/cmd_vel を安全停止
+      {
+        bool need_watchdog_stop = false;
+        {
+          std::lock_guard<std::mutex> lock(nav_mtx_);
+          if (manual_cmd_active_) {
+            double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - last_manual_cmd_time_).count();
+            if (server_->clientCount() == 0 || elapsed > manual_timeout_sec_) {
+              manual_cmd_active_ = false;
+              need_watchdog_stop = true;
+            }
+          }
+        }
+        if (need_watchdog_stop && manual_cmd_pub_) {
+          manual_cmd_pub_->publish(geometry_msgs::msg::Twist{});
+        }
+      }
+
       std::optional<Eigen::Vector4d> goal_copy, sub_goal_copy;
       double vx = 0.0, vy = 0.0, w = 0.0;
-      std::string status_copy, planner_copy;
+      std::string status_copy, planner_copy, twist_src_copy;
+      bool ems_copy = false;
       bool h_enabled = false, h_holonomic = false;
       double h_dt = 0.1;
       std::vector<float> h_vx, h_vy, h_w;
       {
         std::lock_guard<std::mutex> lock(nav_mtx_);
-        goal_copy     = goal_pose_;
-        sub_goal_copy = sub_goal_pose_;
-        vx            = odom_vx_;
-        vy            = odom_vy_;
-        w             = odom_w_;
-        status_copy   = nav_status_;
-        planner_copy  = active_planner_;
-        h_enabled     = horizon_enabled_;
-        h_holonomic   = horizon_holonomic_;
-        h_dt          = horizon_dt_;
-        h_vx          = horizon_vx_;
-        h_vy          = horizon_vy_;
-        h_w           = horizon_w_;
+        goal_copy      = goal_pose_;
+        sub_goal_copy  = sub_goal_pose_;
+        vx             = odom_vx_;
+        vy             = odom_vy_;
+        w              = odom_w_;
+        status_copy    = nav_status_;
+        planner_copy   = active_planner_;
+        twist_src_copy = active_twist_source_;
+        ems_copy       = ems_active_;
+        h_enabled      = horizon_enabled_;
+        h_holonomic    = horizon_holonomic_;
+        h_dt           = horizon_dt_;
+        h_vx           = horizon_vx_;
+        h_vy           = horizon_vy_;
+        h_w            = horizon_w_;
       }
+      const bool ems_available = twist_ems_cli_ && twist_ems_cli_->service_is_ready();
+      const std::string twist_mode = (twist_src_copy == manual_cmd_vel_topic_) ? "manual" : "auto";
 
       auto appendFloatArray = [](std::ostringstream& out, const std::vector<float>& arr) {
         out << "[";
@@ -1490,7 +1710,14 @@ namespace mpc_navigation {
       appendFloatArray(ss, h_vy);
       ss << ",\"w\":";
       appendFloatArray(ss, h_w);
-      ss << "},\"counts\":{\"cloud\":" << cloud_pt_count_.load() << ",\"global_path\":" << global_path_count_.load()
+      ss << "},\"twist\":{\"source\":\"" << escapeJsonString(twist_src_copy) << "\",\"mode\":\"" << twist_mode
+         << "\",\"auto_topic\":\"" << escapeJsonString(auto_cmd_vel_topic_) << "\",\"manual_topic\":\""
+         << escapeJsonString(manual_cmd_vel_topic_) << "\",\"ems\":" << (ems_copy ? "true" : "false")
+         << ",\"ems_available\":" << (ems_available ? "true" : "false")
+         << ",\"holonomic\":" << (manual_holonomic_ ? "true" : "false")
+         << ",\"max_vx\":" << manual_max_vx_ << ",\"max_vy\":" << manual_max_vy_
+         << ",\"max_vz\":" << manual_max_vz_ << ",\"max_w\":" << manual_max_w_
+         << "},\"counts\":{\"cloud\":" << cloud_pt_count_.load() << ",\"global_path\":" << global_path_count_.load()
          << ",\"opti_path\":" << opti_path_count_.load() << ",\"samples\":" << sample_count_.load() << "},\"clients\":" << server_->clientCount()
          << "}";
 

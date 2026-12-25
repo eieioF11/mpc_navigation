@@ -29,6 +29,9 @@
       <!-- Top Action Controls -->
       <div class="action-strip" id="action-tabs" aria-label="Actions">
         <div class="tab-group" id="nav-quick-actions">
+          <button type="button" class="tab-action-btn" id="btn-joystick-toggle" title="Toggle Manual Joystick (/manual/cmd_vel)">
+            &#x2725; Joy
+          </button>
           <button class="tab-action-btn" id="btn-set-goal-mode" title="Click & drag on map to set goal pose (shortcut: G)">
             &#x2316; Set Goal
           </button>
@@ -238,6 +241,31 @@
 
     <!-- Main Workspace -->
     <main class="workspace">
+      <!-- Top-Left Twist Source Switcher + Round E-STOP (above PC Status JSK gauges) -->
+      <div class="twist-mode-overlay" id="twist-mode-overlay" role="group" aria-label="Twist Mode & Emergency Stop">
+        <div class="twist-switch-seg" id="twist-mode-pill" title="Switch Twist source (/twist_bridge/switch)">
+          <button type="button" id="btn-twist-auto" class="active" data-twist-mode="auto">
+            <span class="twist-seg-dot"></span>
+            <span>AUTO</span>
+          </button>
+          <button type="button" id="btn-twist-manual" data-twist-mode="manual">
+            <span class="twist-seg-dot"></span>
+            <span>MANUAL</span>
+          </button>
+        </div>
+        <button type="button" class="estop-fab" id="btn-estop" aria-pressed="false" title="非常停止を作動 (/twist_bridge/ems -> true)">
+          <span class="estop-fab-ring" aria-hidden="true"></span>
+          <span class="estop-fab-main" id="label-estop">E-STOP</span>
+          <span class="estop-fab-sub" id="label-estop-sub">非常停止</span>
+        </button>
+      </div>
+
+      <!-- Emergency Stop Active Banner -->
+      <div class="estop-banner hidden" id="estop-banner" role="alert">
+        <span class="estop-banner-text">&#x26A0; EMERGENCY STOP ACTIVE &mdash; 非常停止中 (/twist_bridge/ems)</span>
+        <button type="button" class="mini-btn estop-release-btn" id="btn-estop-release">解除 (Release)</button>
+      </div>
+
       <!-- Goal Mode Banner -->
       <div class="goal-mode-banner hidden" id="goal-mode-banner">
         <div class="goal-banner-title">
@@ -295,6 +323,7 @@
           <div class="hud-summary" id="hud-summary">standby &bull; -- ms &bull; -- fps</div>
           <div class="hud-details">
             <div class="hud-row"><span class="hud-key">Nav</span><span class="hud-val" id="stat-nav"><span class="nav-status-pill standby">standby</span></span></div>
+            <div class="hud-row"><span class="hud-key">Twist</span><span class="hud-val" id="stat-twist"><span class="twist-status-pill auto">AUTO</span></span></div>
             <div class="hud-row"><span class="hud-key">Solve</span><span class="hud-val" id="stat-solve">-- ms</span></div>
             <div class="hud-row"><span class="hud-key">Vel</span><span class="hud-val" id="stat-vel">v:0.00 w:0.00</span></div>
             <div class="hud-row"><span class="hud-key">Pos</span><span class="hud-val" id="stat-pos">0.00, 0.00, 0.00</span></div>
@@ -497,6 +526,64 @@
           </div>
         </div>
         <canvas id="canvas-horizon" width="340" height="170"></canvas>
+      </div>
+
+      <!-- Floating Draggable Modern Virtual Joystick -->
+      <div class="joystick-overlay hidden" id="joystick-overlay" role="region" aria-label="Manual Virtual Joystick">
+        <div class="joystick-drag-bar" id="joystick-drag-bar" title="Drag to move">
+          <div class="joy-grip" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div class="joystick-header-actions">
+            <div class="joy-drive-pill hidden" id="joy-drive-pill" title="Switch stick axes">
+              <button type="button" class="active" data-joy-drive="turn">vx/w</button>
+              <button type="button" data-joy-drive="strafe">vx/vy</button>
+            </div>
+            <button type="button" class="joy-close-btn" id="btn-joystick-close" title="Close joystick">&times;</button>
+          </div>
+        </div>
+
+        <div class="joystick-body">
+          <div class="joy-pad-wrap">
+            <div class="joy-pad" id="joy-pad">
+              <div class="joy-ring outer"></div>
+              <div class="joy-ring inner"></div>
+              <div class="joy-cross-h"></div>
+              <div class="joy-cross-v"></div>
+              <span class="joy-axis-lbl top" id="joy-lbl-top">+X</span>
+              <span class="joy-axis-lbl bottom" id="joy-lbl-bottom">-X</span>
+              <span class="joy-axis-lbl left" id="joy-lbl-left">+W</span>
+              <span class="joy-axis-lbl right" id="joy-lbl-right">-W</span>
+              <div class="joy-vec" id="joy-vec"></div>
+              <div class="joy-knob" id="joy-knob"></div>
+            </div>
+
+            <div class="joy-side-btns hidden" id="joy-vz-controls" aria-label="Vertical velocity">
+              <button type="button" class="joy-hold-btn" id="btn-joy-vz-up" data-vz="1">&#x25B2; Z</button>
+              <button type="button" class="joy-hold-btn" id="btn-joy-vz-down" data-vz="-1">&#x25BC; Z</button>
+            </div>
+          </div>
+
+          <div class="joy-yaw-row hidden" id="joy-yaw-controls" aria-label="Yaw velocity">
+            <button type="button" class="joy-hold-btn" id="btn-joy-yaw-left" data-yaw="1">&#x21BA; +W</button>
+            <button type="button" class="joy-hold-btn" id="btn-joy-yaw-right" data-yaw="-1">&#x21BB; -W</button>
+          </div>
+
+          <div class="joy-bars">
+            <div class="joy-bar-group">
+              <div class="joy-bar-head">
+                <span class="joy-bar-name">VEL</span>
+                <span class="joy-bar-val" id="val-joy-lin">0.60 m/s</span>
+              </div>
+              <input type="range" class="joy-slider lin" id="joy-lin-scale" min="10" max="100" step="5" value="100" aria-label="Linear velocity scale" />
+            </div>
+            <div class="joy-bar-group">
+              <div class="joy-bar-head">
+                <span class="joy-bar-name">ANG</span>
+                <span class="joy-bar-val" id="val-joy-ang">1.20 rad/s</span>
+              </div>
+              <input type="range" class="joy-slider ang" id="joy-ang-scale" min="10" max="100" step="5" value="100" aria-label="Angular velocity scale" />
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Collapsible Bottom Log Drawer -->

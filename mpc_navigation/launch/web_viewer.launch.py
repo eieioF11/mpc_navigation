@@ -40,6 +40,10 @@ def launch_setup(context, *args, **kwargs):
             'web_viewer.terrain.max_step_height': 0.20,
             'web_viewer.robot_footprint.shape': 'polygon',
             'web_viewer.robot_footprint.points': QUADRUPED_FOOTPRINT,
+            'web_viewer.manual_control.holonomic': True,
+            'web_viewer.manual_control.max_vx': 0.55,
+            'web_viewer.manual_control.max_vy': 0.35,
+            'web_viewer.manual_control.max_w': 1.2,
         })
     elif robot_type == 'drone':
         overrides.update({
@@ -49,6 +53,11 @@ def launch_setup(context, *args, **kwargs):
             'web_viewer.terrain.inflation_radius': 0.45,
             'web_viewer.robot_footprint.shape': 'circle',
             'web_viewer.robot_footprint.radius': 0.42,
+            'web_viewer.manual_control.holonomic': True,
+            'web_viewer.manual_control.max_vx': 0.6,
+            'web_viewer.manual_control.max_vy': 0.6,
+            'web_viewer.manual_control.max_vz': 0.6,
+            'web_viewer.manual_control.max_w': 1.2,
         })
     elif robot_type == 'ackermann':
         overrides.update({

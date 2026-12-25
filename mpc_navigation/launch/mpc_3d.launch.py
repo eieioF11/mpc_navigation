@@ -99,6 +99,10 @@ def launch_setup(context, *args, **kwargs):
             'web_viewer.terrain.max_step_height': 0.20,
             'web_viewer.robot_footprint.shape': 'polygon',
             'web_viewer.robot_footprint.points': QUADRUPED_FOOTPRINT,
+            'web_viewer.manual_control.holonomic': True,
+            'web_viewer.manual_control.max_vx': 0.55,
+            'web_viewer.manual_control.max_vy': 0.35,
+            'web_viewer.manual_control.max_w': 1.2,
         })
     elif robot_type == 'drone':
         mpc_override.update({
@@ -144,6 +148,11 @@ def launch_setup(context, *args, **kwargs):
             'web_viewer.terrain.inflation_radius': 0.45,
             'web_viewer.robot_footprint.shape': 'circle',
             'web_viewer.robot_footprint.radius': 0.42,
+            'web_viewer.manual_control.holonomic': True,
+            'web_viewer.manual_control.max_vx': 0.6,
+            'web_viewer.manual_control.max_vy': 0.6,
+            'web_viewer.manual_control.max_vz': 0.6,
+            'web_viewer.manual_control.max_w': 1.2,
         })
     elif robot_type == 'ackermann':
         mpc_override.update({
@@ -226,6 +235,16 @@ def launch_setup(context, *args, **kwargs):
             parameters=[
                 os.path.join(config_dir, 'control_param.yaml'),
                 control_override,
+            ],
+            extra_arguments=[{'use_intra_process_comms': True}],
+        ),
+        ComposableNode(
+            package='twist_switcher',
+            plugin='TwistSwitcher',
+            name='twist_bridge_node',
+            parameters=[
+                os.path.join(config_dir, 'twist_switcher_param.yaml'),
+                {'use_sim_time': use_sim_time},
             ],
             extra_arguments=[{'use_intra_process_comms': True}],
         ),

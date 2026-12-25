@@ -59,6 +59,13 @@ def launch_setup(context, *args, **kwargs):
                 parameters=[os.path.join(config_dir, 'control_param.yaml')],
                 extra_arguments=[{'use_intra_process_comms': True}],
             ),
+            ComposableNode(
+                package='twist_switcher',
+                plugin='TwistSwitcher',
+                name='twist_bridge_node',
+                parameters=[os.path.join(config_dir, 'twist_switcher_param.yaml')],
+                extra_arguments=[{'use_intra_process_comms': True}],
+            ),
         ],
         output='screen',
     )
