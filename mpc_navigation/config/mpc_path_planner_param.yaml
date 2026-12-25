@@ -89,7 +89,7 @@ mpc_path_planner_node:
         alpha: 0.2
         window_size: 5.0
         lambda_auto_tuning: true
-        sigma: [0.5, 0.0001, 2.5]
+        sigma: [0.04, 0.0001, 0.36]
 
       # iLQR 固有パラメータ
       ilqr:

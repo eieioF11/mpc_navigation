@@ -78,7 +78,7 @@ def launch_setup(context, *args, **kwargs):
             'mpc_path_planner.mpc.weight.state': [25.0, 25.0, 10.0, 200.0, 200.0, 60.0],
             'mpc_path_planner.mpc.weight.control': [8.0, 10.0, 10.0],
             'mpc_path_planner.mpc.weight.terminal': [20.0, 20.0, 10.0, 600.0, 600.0, 100.0],
-            'mpc_path_planner.mppi.sigma': [0.45, 0.35, 2.0],
+            'mpc_path_planner.mppi.sigma': [0.09, 0.06, 0.49],
             'mpc_path_planner.terrain.max_slope_deg': 32.0,
             'mpc_path_planner.terrain.max_step_height': 0.20,
             'mpc_path_planner.robot_footprint.shape': 'polygon',
@@ -109,7 +109,7 @@ def launch_setup(context, *args, **kwargs):
             'mpc_path_planner.mpc.weight.state': [20.0, 20.0, 10.0, 200.0, 200.0, 50.0],
             'mpc_path_planner.mpc.weight.control': [8.0, 8.0, 10.0],
             'mpc_path_planner.mpc.weight.terminal': [15.0, 15.0, 10.0, 600.0, 600.0, 100.0],
-            'mpc_path_planner.mppi.sigma': [0.5, 0.5, 2.0],
+            'mpc_path_planner.mppi.sigma': [0.12, 0.12, 0.49],
             'mpc_path_planner.terrain.aerial_mode': True,
             'mpc_path_planner.terrain.aerial_clearance_below': 0.35,
             'mpc_path_planner.terrain.aerial_clearance_above': 0.35,
@@ -134,6 +134,8 @@ def launch_setup(context, *args, **kwargs):
         })
         sub_goal_override.update({
             'sub_goal_generator.target_distance': 1.5,
+            'sub_goal_generator.adaptive.min_distance': 0.8,
+            'sub_goal_generator.adaptive.max_distance': 2.2,
         })
         web_override.update({
             'web_viewer.terrain.aerial_mode': True,
@@ -157,7 +159,7 @@ def launch_setup(context, *args, **kwargs):
             'mpc_path_planner.mpc.weight.state': [15.0, 0.0, 8.0, 200.0, 200.0, 90.0],
             'mpc_path_planner.mpc.weight.control': [8.0, 1.0, 12.0],
             'mpc_path_planner.mpc.weight.terminal': [15.0, 0.0, 10.0, 600.0, 600.0, 350.0],
-            'mpc_path_planner.mppi.sigma': [0.45, 0.0001, 0.45],
+            'mpc_path_planner.mppi.sigma': [0.12, 0.0001, 0.12],
             'mpc_path_planner.ilqr.u_diff_weight': 25.0,
             'mpc_path_planner.ilqr.yaw_stop_tol': 0.15,
             'mpc_path_planner.terrain.inflation_radius': 0.40,
@@ -171,6 +173,8 @@ def launch_setup(context, *args, **kwargs):
         })
         sub_goal_override.update({
             'sub_goal_generator.target_distance': 1.8,
+            'sub_goal_generator.adaptive.min_distance': 1.0,
+            'sub_goal_generator.adaptive.max_distance': 2.4,
         })
         control_override.update({
             'control.min_vel': [-0.40, 0.0, -1.2],

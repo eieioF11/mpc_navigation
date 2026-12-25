@@ -149,7 +149,7 @@ namespace mpc_navigation {
         double control_time = (this->get_now() - command_.value()->header.stamp).seconds();
         control_time_pub_->publish(ros2_utils::make_float32(control_time));
         if (control_time < 0) control_time = 0;
-        size_t n0     = std::round(control_time / dt);
+        size_t n0     = static_cast<size_t>(std::floor(control_time / dt));
         size_t u_size = command_.value()->optimal_twists.twists.size();
         if (n0 < u_size) {
           vec3_t v0 = make_vec3_t(command_.value()->optimal_twists.twists.at(n0).twist);

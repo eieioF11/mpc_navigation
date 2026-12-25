@@ -12,5 +12,13 @@ sub_goal_generator_node:
       generator_period: 0.05 # [s] (20 Hz)
       use_3d: false # true で 3D 距離・z 座標を保持したサブゴール生成を有効化
       log_level: "DEBUG" # TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
-      target_distance: 1.2 # [m] 先読み距離
+      target_distance: 1.2 # [m] 基準先読み距離（adaptive.enable: false 時の固定値）
       smoothing_time_constant: 0.20 # [s] サブゴール位置・姿勢の指数平滑化時定数（0.0 で無効）
+      adaptive:
+        enable: true # true で経路曲率に応じた先読み距離の自動可変を有効化
+        min_distance: 0.6 # [m] 急カーブ時の最小先読み距離
+        max_distance: 1.8 # [m] 直線時の最大先読み距離
+        curvature_gain: 1.5 # 曲率に対する短縮ゲイン（大きいほどカーブ手前で短くなる）
+        curvature_lookahead: 2.0 # [m] 曲率を評価する前方経路長（カーブ手前を先読み）
+        curvature_sample_step: 0.30 # [m] 曲率計算用の弧長サンプリング間隔（グリッド階段ノイズ除去）
+        distance_smoothing_tau: 0.30 # [s] 可変先読み距離の平滑化時定数（0.0 で無効）
