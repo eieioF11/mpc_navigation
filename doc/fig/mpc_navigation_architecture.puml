@@ -1,0 +1,32 @@
+@startuml mpc_navigation_architecture
+title mpc_navigation - Overall Node Architecture
+skinparam componentStyle rectangle
+skinparam shadowing false
+left to right direction
+
+package "Inputs" {
+  queue "in_points\n(PointCloud2)" as in_pc
+  queue "Target Pose\n(PoseStamped)" as in_target
+}
+
+package "map_tools" {
+  component "cost_map" as cost_map
+}
+
+package "mpc_navigation" {
+  component "mpc_path_planner" as mpc_path_planner
+  component "global_path_planner" as global_path_planner
+  component "controller" as controller
+}
+
+component "twist switcher" as twist_switcher
+
+global_path_planner --> mpc_path_planner : "Path\nnav_msgs/Path"
+in_target --> global_path_planner : "PoseStamped\ngeometry_msgs"
+in_target --> mpc_path_planner : "PoseStamped\ngeometry_msgs"
+in_pc --> mpc_path_planner : "PointCloud2\nsensor_msgs"
+cost_map --> mpc_path_planner : "CostMap\nnav_msgs/OccupancyGrid"
+mpc_path_planner --> controller : "TwistMultiArray\nmpc_msgs"
+controller --> twist_switcher : "TwistStamped\ngeometry_msgs"
+
+@enduml
