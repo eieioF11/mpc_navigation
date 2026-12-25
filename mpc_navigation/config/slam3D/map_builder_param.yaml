@@ -1,0 +1,7 @@
+/**:
+  ros__parameters:
+    map_builder:
+      global_voxel_size: 0.15 # [m] mpc_navigation の TerrainMap25D 解像度 (0.15m) に合わせた密度
+      grid_resolution: 0.10   # [m/cell] 2D OccupancyGrid 解像度
+      z_min_filter: -0.20     # [m] LiDAR基準の床面 (約-0.34m) を除外する下限
+      z_max_filter: 1.20      # [m] 天井等を除外する上限

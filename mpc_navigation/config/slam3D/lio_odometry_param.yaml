@@ -1,0 +1,46 @@
+lio_odometry:
+  ros__parameters:
+    lio:
+      odom_frame_id: "odom"
+      base_frame_id: "base_link"
+      min_range: 0.55
+      max_range: 40.0
+      stamp_is_scan_end: false
+
+      voxel_size: 0.15
+      local_map_voxel_size: 0.15
+      factor_type: "vgicp" # "point_to_plane" または "vgicp"
+      vgicp:
+        voxel_size: 0.35
+        num_neighbors: 10
+        lru_horizon: 100
+        lru_clear_cycle: 10
+        sigma: 0.05
+
+      max_correspondences: 400
+      num_threads: 4
+      opt_outer_iterations: 4
+      max_plane_dist: 1.0
+      plane_fit_thresh: 0.15
+      enable_deskew: false # Gazebo gpu_lidar は全点同時スキャンのため false
+
+      keyframe:
+        min_trans: 0.5 # [m] 3Dテストアリーナ向けに密なキーフレーム間隔を設定
+        min_rot: 0.25  # [rad]
+      local_map:
+        window_size: 20
+        publish_rate: 1.0
+
+      imu_acc_scale: 1.0
+      imu_gyro_scale: 1.0
+      gravity: 9.81
+      init_imu_samples: 50
+      # T_lidar_imu: LiDARフレーム基準でのIMU位置姿勢 [x, y, z, qx, qy, qz, qw] (UGVデフォルト; launchでrobot_type別に上書き)
+      T_lidar_imu: [-0.08, 0.0, -0.19, 0.0, 0.0, 0.0, 1.0]
+
+      lidar_point_sigma: 0.02
+      imu:
+        acc_noise: 0.15
+        gyro_noise: 0.02
+        acc_bias_rw: 0.005
+        gyro_bias_rw: 0.0005

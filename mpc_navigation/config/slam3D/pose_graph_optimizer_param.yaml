@@ -1,0 +1,10 @@
+/**:
+  ros__parameters:
+    pose_graph_optimizer:
+      use_imu: false # LIO側で密結合済みのため false
+      imu_acc_scale: 1.0
+      T_lidar_imu: [-0.08, 0.0, -0.19, 0.0, 0.0, 0.0, 1.0]
+      isam2:
+        relinearizeThreshold: 0.1
+        relinearizeSkip: 1
+        update_num: 30

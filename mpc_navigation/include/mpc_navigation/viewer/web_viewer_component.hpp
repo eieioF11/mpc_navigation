@@ -28,6 +28,7 @@
 #include <rcl_interfaces/msg/log.hpp>
 #include <rcl_interfaces/srv/set_parameters.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp/version.h>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <std_msgs/msg/bool.hpp>
@@ -163,7 +164,11 @@ namespace mpc_navigation {
       goal_pub_         = this->create_publisher<geometry_msgs::msg::PoseStamped>(goal_topic_, rclcpp::QoS(10));
       manual_cmd_pub_   = this->create_publisher<geometry_msgs::msg::Twist>(manual_cmd_vel_topic_, rclcpp::QoS(10));
       twist_switch_pub_ = this->create_publisher<std_msgs::msg::String>(twist_switch_topic_, rclcpp::QoS(10));
+#if RCLCPP_VERSION_GTE(21, 0, 0)
       twist_ems_cli_    = this->create_client<std_srvs::srv::SetBool>(twist_ems_service_, rclcpp::ServicesQoS(), twist_cb_group_);
+#else
+      twist_ems_cli_    = this->create_client<std_srvs::srv::SetBool>(twist_ems_service_, rmw_qos_profile_services_default, twist_cb_group_);
+#endif
       planner_end_cli_  = this->create_client<std_srvs::srv::Trigger>("/planner/end");
       planner_rst_cli_  = this->create_client<std_srvs::srv::SetBool>("/planner/reset");
       set_param_cli_    = this->create_client<rcl_interfaces::srv::SetParameters>("/mpc_path_planner_node/set_parameters");
