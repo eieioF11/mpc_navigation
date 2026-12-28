@@ -94,9 +94,12 @@ namespace mpc_navigation {
                                                                         [&](mpc_msgs::msg::ControlCommand::SharedPtr msg) { command_ = msg; });
       // timer
       timer_   = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
+        if (!command_ && !ENABLE_ALTITUDE_CONTROL) {
+          return;
+        }
         if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0),
-                                       tf2::durationFromSec(1.0))) { // 変換無いよ
-          RCLCPP_WARN(get_logger(), "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
+                                       tf2::durationFromSec(0.0))) { // 変換無いよ
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
           return;
         }
         auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);

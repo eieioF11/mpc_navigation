@@ -7,22 +7,26 @@ lio_odometry:
       max_range: 40.0
       stamp_is_scan_end: false
 
-      voxel_size: 0.15
-      local_map_voxel_size: 0.15
+      voxel_size: 0.20
+      local_map_voxel_size: 0.20
       factor_type: "vgicp" # "point_to_plane" または "vgicp"
       vgicp:
-        voxel_size: 0.35
+        voxel_size: 0.40
         num_neighbors: 10
         lru_horizon: 100
         lru_clear_cycle: 10
-        sigma: 0.05
+        search_offsets: 7
+        sigma: 0.5
 
-      max_correspondences: 400
+      max_correspondences: 300
+      min_correspondences: 20
       num_threads: 4
-      opt_outer_iterations: 4
+      opt_outer_iterations: 3
       max_plane_dist: 1.0
       plane_fit_thresh: 0.15
       enable_deskew: false # Gazebo gpu_lidar は全点同時スキャンのため false
+      enable_zupt: true
+      enable_degeneracy_handling: true
 
       keyframe:
         min_trans: 0.5 # [m] 3Dテストアリーナ向けに密なキーフレーム間隔を設定
@@ -30,6 +34,8 @@ lio_odometry:
       local_map:
         window_size: 20
         publish_rate: 1.0
+        update_min_trans: 0.3
+        update_min_rot: 0.15
 
       imu_acc_scale: 1.0
       imu_gyro_scale: 1.0

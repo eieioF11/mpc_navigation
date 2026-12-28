@@ -1,7 +1,7 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, SetEnvironmentVariable
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import ComposableNodeContainer, SetParameter
@@ -28,6 +28,7 @@ def launch_setup(context, *args, **kwargs):
 
     planner_type = LaunchConfiguration('planner_type').perform(context)
     headless = LaunchConfiguration('headless').perform(context)
+    use_nvidia_gpu = LaunchConfiguration('use_nvidia_gpu').perform(context)
     launch_nav = LaunchConfiguration('launch_nav').perform(context).lower() in ('true', '1', 'yes')
     launch_slam_web = LaunchConfiguration('launch_slam_web').perform(context).lower() in ('true', '1', 'yes')
     launch_nav_web = LaunchConfiguration('launch_nav_web').perform(context).lower() in ('true', '1', 'yes')
@@ -44,6 +45,7 @@ def launch_setup(context, *args, **kwargs):
         launch_arguments={
             'robot_type': robot_type,
             'headless': headless,
+            'use_nvidia_gpu': use_nvidia_gpu,
             'publish_gt_tf': 'false',
             'publish_sim_map': 'false',
             'launch_nav': 'false',
@@ -137,17 +139,23 @@ def launch_setup(context, *args, **kwargs):
             )
         )
 
+    ros_distro = os.environ.get('ROS_DISTRO', '')
+    events_cbg_bin = f'/opt/ros/{ros_distro}/lib/rclcpp_components/component_container_events_cbg'
+    container_exec = 'component_container_events_cbg' if os.path.exists(events_cbg_bin) else 'component_container_mt'
+
     slam_container = ComposableNodeContainer(
         name='simple_slam_container',
         namespace='',
         package='rclcpp_components',
-        executable='component_container_mt',
+        executable=container_exec,
         parameters=[{'use_sim_time': True}],
         composable_node_descriptions=slam_nodes,
         output='screen',
     )
 
     actions = [
+        SetEnvironmentVariable('OMP_WAIT_POLICY', 'PASSIVE'),
+        SetEnvironmentVariable('GOMP_SPINCOUNT', '0'),
         SetParameter(name='use_sim_time', value=True),
         sim_launch,
         slam_container,
@@ -190,7 +198,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'headless',
             default_value='false',
-            description='Run Gazebo server-only (-s) without GUI.',
+            description='Run Gazebo server-only (-s --headless-rendering) without GUI.',
+        ),
+        DeclareLaunchArgument(
+            'use_nvidia_gpu',
+            default_value='auto',
+            description='Offload Gazebo rendering & gpu_lidar to discrete NVIDIA GPU (auto, true, or false).',
         ),
         DeclareLaunchArgument(
             'launch_nav',

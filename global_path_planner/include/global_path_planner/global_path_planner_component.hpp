@@ -149,10 +149,12 @@ namespace mpc_navigation {
           });
 
       if (USE_3D_MAP) {
-        auto rebuild_fused_terrain = [this](bool force_rebuild) {
+        const double terrain_update_period = param<double>("global_path_planner.terrain.update_period", 0.5);
+        auto rebuild_fused_terrain = [this, terrain_update_period](bool force_rebuild) {
           auto now_tp = std::chrono::steady_clock::now();
+          const double min_period = (end_.has_value() || !terrain_map_) ? terrain_update_period : std::max(terrain_update_period, 1.0);
           if (!force_rebuild && last_terrain_build_.time_since_epoch().count() > 0 &&
-              std::chrono::duration<double>(now_tp - last_terrain_build_).count() < 0.2) {
+              std::chrono::duration<double>(now_tp - last_terrain_build_).count() < min_period) {
             return;
           }
           last_terrain_build_ = now_tp;
@@ -212,7 +214,13 @@ namespace mpc_navigation {
         if (is_latched_scan) scan_sub_opts.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
         cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
             CLOUD_TOPIC, scan_qos,
-            [this, extract_to_map, rebuild_fused_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+            [this, extract_to_map, rebuild_fused_terrain, terrain_update_period](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+              const auto now_tp       = std::chrono::steady_clock::now();
+              const double min_period = (end_.has_value() || !terrain_map_) ? terrain_update_period : std::max(terrain_update_period, 1.0);
+              if (last_terrain_build_.time_since_epoch().count() > 0 &&
+                  std::chrono::duration<double>(now_tp - last_terrain_build_).count() < min_period) {
+                return;
+              }
               auto pts = extract_to_map(*msg);
               if (!pts) return;
               {
@@ -229,16 +237,20 @@ namespace mpc_navigation {
           map_sub_opts.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
           map_cloud_sub_                      = create_subscription<sensor_msgs::msg::PointCloud2>(
               MAP_CLOUD_TOPIC, rclcpp::QoS(1).transient_local().reliable(),
-              [this, extract_to_map, rebuild_fused_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+              [this, extract_to_map, rebuild_fused_terrain, terrain_update_period](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
                 auto pts = extract_to_map(*msg);
                 if (!pts) return;
+                bool first_map = false;
                 {
                   std::lock_guard<std::mutex> lock(cloud_mutex_);
+                  first_map          = !cached_map_points_;
                   cached_map_points_ = std::move(pts);
                 }
-                RCLCPP_INFO(get_logger(), "Received map pointcloud (%zu pts) on %s", cached_map_points_->size(),
-                            map_cloud_sub_->get_topic_name());
-                rebuild_fused_terrain(true);
+                const auto now_tp = std::chrono::steady_clock::now();
+                if (first_map || last_terrain_build_.time_since_epoch().count() == 0 ||
+                    std::chrono::duration<double>(now_tp - last_terrain_build_).count() >= terrain_update_period) {
+                  rebuild_fused_terrain(true);
+                }
               },
               map_sub_opts);
         }

@@ -11,7 +11,7 @@ sub_goal_generator_node:
         map: "/mpc_nav/cost_map"
       generator_period: 0.05 # [s] (20 Hz)
       use_3d: false # true で 3D 距離・z 座標を保持したサブゴール生成を有効化
-      log_level: "DEBUG" # TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
+      log_level: "INFO" # TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
       target_distance: 1.2 # [m] 基準先読み距離（adaptive.enable: false 時の固定値）
       smoothing_time_constant: 0.20 # [s] サブゴール位置・姿勢の指数平滑化時定数（0.0 で無効）
       adaptive:

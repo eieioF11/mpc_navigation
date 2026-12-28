@@ -83,11 +83,11 @@
         points: "[[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]]" # 頂点リスト [[x, y], ...]
 
       # ネットワーク転送用の最大数 (上限を超える場合は均等間引き)
-      max_cloud_points: 100000
-      max_sample_paths: 250
+      max_cloud_points: 50000
+      max_sample_paths: 200
 
       # 送信レート [Hz]
-      pose_publish_rate: 20.0
-      cloud_rate: 5.0
-      terrain_rate: 2.0
-      sample_path_rate: 10.0
+      pose_publish_rate: 15.0
+      cloud_rate: 3.0
+      terrain_rate: 1.0
+      sample_path_rate: 5.0

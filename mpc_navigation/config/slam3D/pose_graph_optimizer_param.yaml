@@ -7,4 +7,4 @@
       isam2:
         relinearizeThreshold: 0.1
         relinearizeSkip: 1
-        update_num: 30
+        update_num: 5

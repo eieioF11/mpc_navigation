@@ -508,21 +508,38 @@ namespace mpc_terrain {
       cost_.assign(n_cells, static_cast<float>(std::clamp(config_.unknown_cost, 0.0, 1.0)));
       obstacle_mask_.assign(n_cells, 0);
 
-      // 1. セルごとの Z バケット収集（マップ点群＋ライブスキャン点群を統合、ロボットフットプリント内のスキャン点群を除外）
-      std::vector<std::vector<float>> buckets(n_cells);
+      // 1. セルごとの Z バケット収集（フラット CSR 配列でセル数分の vector 動的確保をゼロ化）
+      std::vector<uint32_t> cell_counts(n_cells, 0);
+      std::vector<std::pair<uint32_t, float>> valid_pts;
+      const size_t approx_pts = (map_points ? map_points->size() : 0) + (scan_points ? scan_points->size() : 0);
+      valid_pts.reserve(approx_pts);
+
       for (int s_idx = 0; s_idx < 2; ++s_idx) {
         const auto* set_ptr = sets[s_idx];
         if (!set_ptr) continue;
         const bool apply_fp = filter_fp && (s_idx == 1);
         for (const auto& p : *set_ptr) {
           if (filter_z && (p.z() < z_lo || p.z() > z_hi)) continue;
-          if (apply_fp && config_.footprint.contains_world(static_cast<double>(p.x()), static_cast<double>(p.y()), center_x, center_y, cos_y, sin_y)) {
+          if (apply_fp &&
+              config_.footprint.contains_world(static_cast<double>(p.x()), static_cast<double>(p.y()), center_x, center_y, cos_y, sin_y)) {
             continue;
           }
           int gx = 0, gy = 0;
           if (!world_to_grid(static_cast<double>(p.x()), static_cast<double>(p.y()), gx, gy)) continue;
-          buckets[cell_index(gx, gy)].push_back(p.z());
+          const uint32_t cidx = static_cast<uint32_t>(cell_index(gx, gy));
+          valid_pts.emplace_back(cidx, p.z());
+          cell_counts[cidx]++;
         }
+      }
+
+      std::vector<uint32_t> offsets(n_cells + 1, 0);
+      for (size_t i = 0; i < n_cells; ++i) {
+        offsets[i + 1] = offsets[i] + cell_counts[i];
+      }
+      std::vector<uint32_t> write_pos = offsets;
+      std::vector<float> flat_z(valid_pts.size());
+      for (const auto& kv : valid_pts) {
+        flat_z[write_pos[kv.first]++] = kv.second;
       }
 
       const float clearance = static_cast<float>(config_.ground_clearance);
@@ -534,16 +551,19 @@ namespace mpc_terrain {
         const float band_lo = cz_f - static_cast<float>(std::max(0.05, config_.aerial_clearance_below));
         const float band_hi = cz_f + static_cast<float>(std::max(0.05, config_.aerial_clearance_above));
         for (size_t idx = 0; idx < n_cells; ++idx) {
-          auto& zs = buckets[idx];
-          if (zs.empty()) continue;
-          std::sort(zs.begin(), zs.end());
-          const float z_min = zs.front();
-          auto upper_ground = std::upper_bound(zs.begin(), zs.end(), z_min + clearance);
-          const size_t n_g  = static_cast<size_t>(std::distance(zs.begin(), upper_ground));
-          elevation_[idx]   = (n_g > 0) ? zs[n_g / 2] : z_min;
+          const uint32_t beg = offsets[idx];
+          const uint32_t end = offsets[idx + 1];
+          if (beg == end) continue;
+          auto it_beg = flat_z.begin() + beg;
+          auto it_end = flat_z.begin() + end;
+          std::sort(it_beg, it_end);
+          const float z_min = *it_beg;
+          auto upper_ground = std::upper_bound(it_beg, it_end, z_min + clearance);
+          const size_t n_g  = static_cast<size_t>(std::distance(it_beg, upper_ground));
+          elevation_[idx]   = (n_g > 0) ? *(it_beg + (n_g / 2)) : z_min;
 
-          auto it_obs = std::lower_bound(zs.begin(), zs.end(), band_lo);
-          if (it_obs != zs.end() && *it_obs <= band_hi) {
+          auto it_obs = std::lower_bound(it_beg, it_end, band_lo);
+          if (it_obs != it_end && *it_obs <= band_hi) {
             obstacle_mask_[idx] = 1;
             cost_[idx]          = 1.0f;
           } else {
@@ -553,46 +573,67 @@ namespace mpc_terrain {
       } else {
         // 2A. 各セルの最低点群から地面候補標高を算出
         for (size_t idx = 0; idx < n_cells; ++idx) {
-          auto& zs = buckets[idx];
-          if (zs.empty()) continue;
-          std::sort(zs.begin(), zs.end());
-          const float z_min = zs.front();
+          const uint32_t beg = offsets[idx];
+          const uint32_t end = offsets[idx + 1];
+          if (beg == end) continue;
+          auto it_beg = flat_z.begin() + beg;
+          auto it_end = flat_z.begin() + end;
+          std::sort(it_beg, it_end);
+          const float z_min = *it_beg;
           // 下端から ground_clearance 以内の点群の中央値を地面高さ候補として採用（外れ値ノイズ耐性）
-          auto upper_ground = std::upper_bound(zs.begin(), zs.end(), z_min + clearance);
-          const size_t n_g  = static_cast<size_t>(std::distance(zs.begin(), upper_ground));
-          elevation_[idx]   = (n_g > 0) ? zs[n_g / 2] : z_min;
+          auto upper_ground = std::upper_bound(it_beg, it_end, z_min + clearance);
+          const size_t n_g  = static_cast<size_t>(std::distance(it_beg, upper_ground));
+          elevation_[idx]   = (n_g > 0) ? *(it_beg + (n_g / 2)) : z_min;
         }
 
         // 2B. 天井・アーチ・トンネル屋根のみを含むセルを「障害物判定の前」に除外する
-        //     高解像度グリッド (0.10m) や疎な LiDAR でトンネル下の床点が欠損したセルに
-        //     屋根下面と上面の両方が入ると、屋根の厚み (例: 0.30m > ground_clearance) を
-        //     障害物と誤判定してしまう問題を防ぐ。
+        //     分離可能 1D 水平→垂直フィルタにより (2r+1)^2 -> 2(2r+1) に高速化（数学的に等価）
         const int r_ceil = std::clamp(static_cast<int>(std::ceil(std::max(0.55, 4.0 * resolution_) * inv_res_)), 3, 6);
+        std::vector<float> row_min(n_cells, std::numeric_limits<float>::infinity());
+        std::vector<uint16_t> row_cnt(n_cells, 0);
+        for (int gy = 0; gy < height_cells_; ++gy) {
+          const size_t row_off = static_cast<size_t>(gy) * static_cast<size_t>(width_cells_);
+          for (int gx = 0; gx < width_cells_; ++gx) {
+            const int x0 = std::max(0, gx - r_ceil);
+            const int x1 = std::min(width_cells_ - 1, gx + r_ceil);
+            float m      = std::numeric_limits<float>::infinity();
+            uint16_t c   = 0;
+            for (int nx = x0; nx <= x1; ++nx) {
+              const float zv = elevation_[row_off + static_cast<size_t>(nx)];
+              if (std::isfinite(zv)) {
+                if (zv < m) m = zv;
+                ++c;
+              }
+            }
+            row_min[row_off + static_cast<size_t>(gx)] = m;
+            row_cnt[row_off + static_cast<size_t>(gx)] = c;
+          }
+        }
+
         std::vector<uint8_t> ceiling_only(n_cells, 0);
         for (int gy = 0; gy < height_cells_; ++gy) {
+          const int y0         = std::max(0, gy - r_ceil);
+          const int y1         = std::min(height_cells_ - 1, gy + r_ceil);
+          const size_t row_off = static_cast<size_t>(gy) * static_cast<size_t>(width_cells_);
           for (int gx = 0; gx < width_cells_; ++gx) {
-            const size_t idx = cell_index(gx, gy);
+            const size_t idx = row_off + static_cast<size_t>(gx);
             const float zg   = elevation_[idx];
             if (!std::isfinite(zg)) continue;
 
-            float min_nbr_z   = std::numeric_limits<float>::infinity();
-            bool has_neighbor = false;
-            for (int dy = -r_ceil; dy <= r_ceil; ++dy) {
-              const int ny = gy + dy;
-              if (ny < 0 || ny >= height_cells_) continue;
-              for (int dx = -r_ceil; dx <= r_ceil; ++dx) {
-                if (dx == 0 && dy == 0) continue;
-                const int nx = gx + dx;
-                if (nx < 0 || nx >= width_cells_) continue;
-                const float zn = elevation_[cell_index(nx, ny)];
-                if (!std::isfinite(zn)) continue;
-                has_neighbor = true;
-                if (zn < min_nbr_z) min_nbr_z = zn;
+            float win_min  = std::numeric_limits<float>::infinity();
+            uint32_t w_cnt = 0;
+            for (int ny = y0; ny <= y1; ++ny) {
+              const size_t nidx = static_cast<size_t>(ny) * static_cast<size_t>(width_cells_) + static_cast<size_t>(gx);
+              const uint16_t rc = row_cnt[nidx];
+              if (rc > 0) {
+                w_cnt += rc;
+                const float rm = row_min[nidx];
+                if (rm < win_min) win_min = rm;
               }
             }
 
-            // 周囲に明確に低い床があり、このセルの全点がその床 + robot_height より上なら天井（トンネル／アーチ屋根）
-            if (has_neighbor && std::isfinite(min_nbr_z) && (zg - min_nbr_z) > rob_h) {
+            const bool has_neighbor = (w_cnt > 1);
+            if (has_neighbor && (zg - win_min) > rob_h) {
               ceiling_only[idx] = 1;
             } else if (!has_neighbor && (zg - cz_f) > rob_h) {
               ceiling_only[idx] = 1;
@@ -606,78 +647,216 @@ namespace mpc_terrain {
           }
         }
 
-        // 2C. 地面標高が確定したセルに対して 3D 障害物判定（天井は robot_height より上なら無視）
+        // 2B.5. 3x3 空間メディアンフィルタで単セル Z 外れ値・二重床の斑点を平滑化
+        //       線形スロープや段差エッジを保ちつつ、単発の Z 飛びによる段差/3D 誤検出を抑える
+        {
+          std::vector<float> smooth_elev = elevation_;
+          float win[9];
+          for (int gy = 0; gy < height_cells_; ++gy) {
+            const int y0         = std::max(0, gy - 1);
+            const int y1         = std::min(height_cells_ - 1, gy + 1);
+            const size_t row_off = static_cast<size_t>(gy) * static_cast<size_t>(width_cells_);
+            for (int gx = 0; gx < width_cells_; ++gx) {
+              const size_t idx = row_off + static_cast<size_t>(gx);
+              if (!std::isfinite(elevation_[idx])) continue;
+              const int x0 = std::max(0, gx - 1);
+              const int x1 = std::min(width_cells_ - 1, gx + 1);
+              int cnt      = 0;
+              for (int ny = y0; ny <= y1; ++ny) {
+                const size_t nrow = static_cast<size_t>(ny) * static_cast<size_t>(width_cells_);
+                for (int nx = x0; nx <= x1; ++nx) {
+                  const float zv = elevation_[nrow + static_cast<size_t>(nx)];
+                  if (std::isfinite(zv)) win[cnt++] = zv;
+                }
+              }
+              if (cnt >= 3) {
+                const int mid = (cnt - 1) / 2;
+                std::nth_element(win, win + mid, win + cnt);
+                smooth_elev[idx] = win[mid];
+              }
+            }
+          }
+          elevation_.swap(smooth_elev);
+        }
+
+        // 2C. 平滑化済み地面標高を基準に 3D 障害物判定（天井は robot_height より上なら無視）
+        //     SLAM の Z ドリフトによる二重床（薄い水平層）の誤検出を防ぐため、
+        //     - (obs_lo, strict_obs_lo] 帯: 3点以上、または2点以上かつ垂直幅 >= 0.05m
+        //     - (strict_obs_lo, obs_hi] 帯: 1点以上で障害物候補、2点以上で強い 3D 障害物（孤立除去対象外）
+        const float base_obs_clearance = std::max(clearance, static_cast<float>(config_.max_step_height));
+        const float strict_clearance   = std::min(base_obs_clearance + 0.08f, std::max(base_obs_clearance, rob_h - 0.02f));
+        std::vector<uint8_t> strong_3d_obs(n_cells, 0);
         for (size_t idx = 0; idx < n_cells; ++idx) {
           if (ceiling_only[idx] != 0) continue;
           const float z_g = elevation_[idx];
           if (!std::isfinite(z_g)) continue;
-          const auto& zs = buckets[idx];
 
-          // [z_g + ground_clearance, z_g + robot_height] の範囲に点があれば 3D 障害物（壁・柱・低い張り出し）
-          const float obs_lo = z_g + clearance;
-          const float obs_hi = z_g + rob_h;
-          auto it_obs        = std::upper_bound(zs.begin(), zs.end(), obs_lo);
-          if (it_obs != zs.end() && *it_obs <= obs_hi) {
+          const float obs_lo        = z_g + base_obs_clearance;
+          const float strict_obs_lo = z_g + strict_clearance;
+          const float obs_hi        = z_g + rob_h;
+          auto it_beg               = flat_z.begin() + offsets[idx];
+          auto it_end               = flat_z.begin() + offsets[idx + 1];
+          auto it_obs               = std::upper_bound(it_beg, it_end, obs_lo);
+
+          int obs_cnt      = 0;
+          int high_obs_cnt = 0;
+          float z_obs_min  = std::numeric_limits<float>::infinity();
+          float z_obs_max  = -std::numeric_limits<float>::infinity();
+          for (auto it = it_obs; it != it_end && *it <= obs_hi; ++it) {
+            const float zv = *it;
+            ++obs_cnt;
+            if (zv < z_obs_min) z_obs_min = zv;
+            if (zv > z_obs_max) z_obs_max = zv;
+            if (zv > strict_obs_lo) {
+              ++high_obs_cnt;
+              if (high_obs_cnt >= 2) break;
+            }
+          }
+
+          const bool has_low_band_obs = (obs_cnt >= 3) || (obs_cnt >= 2 && (z_obs_max - z_obs_min) >= 0.05f);
+          if (high_obs_cnt >= 1 || has_low_band_obs) {
             obstacle_mask_[idx] = 1;
             cost_[idx]          = 1.0f;
+            if (high_obs_cnt >= 2) {
+              strong_3d_obs[idx] = 1;
+            }
           } else {
             cost_[idx] = 0.0f;
           }
         }
 
         // 3. 近傍セルとの段差・傾斜チェック
-        //    ボクセル間引き (0.25~0.5m) や LiDAR 遮蔽で壁と床の間に NaN ギャップができても
-        //    壁・箱を確実に障害物として検出するため、r_check 半径内の有効セルと高さ差を比較する。
-        const int r_check      = std::clamp(static_cast<int>(std::ceil(std::max(0.45, 3.0 * resolution_) * inv_res_)), 2, 5);
-        const double tan_slope = std::tan(max_slope_rad_);
+        //    隣接 1 セル差分による LiDAR/SLAM 標高ノイズ増幅（水平床の誤赤化）を防ぐため、
+        //    傾斜角は半径 r_check (~0.45m) 内の地面セルに対する最小二乗平面フィッティングで推定する。
+        const int r_check     = std::clamp(static_cast<int>(std::ceil(std::max(0.45, 3.0 * resolution_) * inv_res_)), 2, 5);
+        const float tan_slope = static_cast<float>(std::tan(max_slope_rad_));
+        const float max_step  = static_cast<float>(config_.max_step_height);
+        const float res_f     = static_cast<float>(resolution_);
+        const float r_max_m   = static_cast<float>(r_check) * res_f + 1e-5f;
+
+        struct CheckOffset {
+          int dx;
+          int dy;
+          float rx;
+          float ry;
+          float inv_dh;
+          float prot_thresh;
+          bool is_adj;
+        };
+        std::vector<CheckOffset> check_offsets;
+        check_offsets.reserve(static_cast<size_t>((2 * r_check + 1) * (2 * r_check + 1)));
+        for (int dy = -r_check; dy <= r_check; ++dy) {
+          for (int dx = -r_check; dx <= r_check; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            const float rx = static_cast<float>(dx) * res_f;
+            const float ry = static_cast<float>(dy) * res_f;
+            const float dh = std::hypot(rx, ry);
+            if (dh > r_max_m) continue;
+            const float prot_thresh = std::max(max_step, dh * tan_slope + 0.5f * max_step);
+            check_offsets.push_back({dx, dy, rx, ry, 1.0f / std::max(1e-6f, dh), prot_thresh, (std::abs(dx) <= 1 && std::abs(dy) <= 1)});
+          }
+        }
 
         std::vector<uint8_t> terrain_obs(n_cells, 0);
         for (int gy = 0; gy < height_cells_; ++gy) {
+          const size_t row_off = static_cast<size_t>(gy) * static_cast<size_t>(width_cells_);
           for (int gx = 0; gx < width_cells_; ++gx) {
-            const size_t idx = cell_index(gx, gy);
+            const size_t idx = row_off + static_cast<size_t>(gx);
             const float zg   = elevation_[idx];
             if (!std::isfinite(zg) || obstacle_mask_[idx] != 0) continue;
 
-            bool has_neighbor      = false;
-            bool is_protruding_obs = false;
+            int valid_neighbor_cnt = 0;
+            int protruding_cnt     = 0;
+            int adj_step_cnt       = 0;
             bool is_ceiling_only   = false;
-            double max_slope_adj   = 0.0;
-            double max_dz_adj      = 0.0;
+            float max_tan_adj      = 0.0f;
+            float max_dz_adj       = 0.0f;
             float min_neighbor_z   = std::numeric_limits<float>::infinity();
 
-            for (int dy = -r_check; dy <= r_check; ++dy) {
-              const int ny = gy + dy;
-              if (ny < 0 || ny >= height_cells_) continue;
-              for (int dx = -r_check; dx <= r_check; ++dx) {
-                if (dx == 0 && dy == 0) continue;
-                const int nx = gx + dx;
-                if (nx < 0 || nx >= width_cells_) continue;
-                const float zn = elevation_[cell_index(nx, ny)];
-                if (!std::isfinite(zn)) continue;
+            // 局所平面フィッティング z = a*rx + b*ry + c 用の統計量（自セル (0,0,0) を含む）
+            int fit_n   = 1;
+            double s_x  = 0.0;
+            double s_y  = 0.0;
+            double s_z  = 0.0;
+            double s_xx = 0.0;
+            double s_xy = 0.0;
+            double s_yy = 0.0;
+            double s_xz = 0.0;
+            double s_yz = 0.0;
 
-                const double dh = std::hypot(static_cast<double>(dx), static_cast<double>(dy)) * resolution_;
-                if (dh > static_cast<double>(r_check) * resolution_ + 1e-6) continue;
-                has_neighbor   = true;
-                min_neighbor_z = std::min(min_neighbor_z, zn);
+            for (const auto& off : check_offsets) {
+              const int nx = gx + off.dx;
+              const int ny = gy + off.dy;
+              if (nx < 0 || nx >= width_cells_ || ny < 0 || ny >= height_cells_) continue;
+              const size_t nidx = static_cast<size_t>(ny) * static_cast<size_t>(width_cells_) + static_cast<size_t>(nx);
+              const float zn    = elevation_[nidx];
+              if (!std::isfinite(zn)) continue;
 
-                const double dz_up = static_cast<double>(zg) - static_cast<double>(zn);
-                // 隣接セル (r<=1) は双方向の段差・傾斜を評価
-                if (std::abs(dx) <= 1 && std::abs(dy) <= 1) {
-                  const double adz = std::abs(dz_up);
-                  max_dz_adj       = std::max(max_dz_adj, adz);
-                  max_slope_adj    = std::max(max_slope_adj, std::atan2(adz, dh));
-                }
+              ++valid_neighbor_cnt;
+              if (zn < min_neighbor_z) min_neighbor_z = zn;
 
-                // 近傍の低い地面 (zn) に対して、許容傾斜＋最大段差を超えて突き出ているセルを障害物と判定
-                if (dz_up > config_.max_step_height && dz_up > dh * tan_slope + 0.5 * config_.max_step_height) {
-                  if (dz_up <= config_.robot_height) {
-                    is_protruding_obs = true;
-                  } else {
-                    is_ceiling_only = true;
-                  }
+              const float dz_up = zg - zn;
+              if (off.is_adj) {
+                const float adz = std::abs(dz_up);
+                if (adz > max_dz_adj) max_dz_adj = adz;
+                if (adz > max_step) ++adj_step_cnt;
+                const float t_adj = adz * off.inv_dh;
+                if (t_adj > max_tan_adj) max_tan_adj = t_adj;
+              }
+
+              if (dz_up > off.prot_thresh) {
+                if (dz_up <= rob_h) {
+                  ++protruding_cnt;
+                } else {
+                  is_ceiling_only = true;
                 }
               }
+
+              // 明確な 3D 障害物セル（壁・柱）は地面傾斜フィットから除外
+              if (obstacle_mask_[nidx] == 0) {
+                const double rx = static_cast<double>(off.rx);
+                const double ry = static_cast<double>(off.ry);
+                const double rz = static_cast<double>(zn - zg);
+                ++fit_n;
+                s_x += rx;
+                s_y += ry;
+                s_z += rz;
+                s_xx += rx * rx;
+                s_xy += rx * ry;
+                s_yy += ry * ry;
+                s_xz += rx * rz;
+                s_yz += ry * rz;
+              }
             }
+
+            // 最小二乗平面によるノイズ耐性の高い傾斜角推定（共線的な点配置の悪条件を除外）
+            bool has_plane_slope = false;
+            float est_tan_slope  = 0.0f;
+            if (fit_n >= 5) {
+              const double inv_n = 1.0 / static_cast<double>(fit_n);
+              const double cxx   = s_xx - s_x * s_x * inv_n;
+              const double cxy   = s_xy - s_x * s_y * inv_n;
+              const double cyy   = s_yy - s_y * s_y * inv_n;
+              const double cxz   = s_xz - s_x * s_z * inv_n;
+              const double cyz   = s_yz - s_y * s_z * inv_n;
+              const double trace = cxx + cyy;
+              const double det   = cxx * cyy - cxy * cxy;
+              if (det > 1e-4 && det > 0.02 * trace * trace) {
+                const double a  = (cyy * cxz - cxy * cyz) / det;
+                const double b  = (cxx * cyz - cxy * cxz) / det;
+                est_tan_slope   = static_cast<float>(std::hypot(a, b));
+                has_plane_slope = true;
+              }
+            }
+            if (!has_plane_slope) {
+              // 疎な境界セル・共線配置では微小標高ノイズによる誤判定を抑制
+              const float sparse_dz_floor = std::max(0.08f, 0.5f * max_step);
+              est_tan_slope               = (max_dz_adj > sparse_dz_floor) ? max_tan_adj : 0.0f;
+            }
+
+            const bool has_neighbor      = (valid_neighbor_cnt > 0);
+            const bool is_protruding_obs = (protruding_cnt >= 2) || (valid_neighbor_cnt == 1 && protruding_cnt == 1);
+            const bool is_step_obs       = (adj_step_cnt >= 2) || (max_dz_adj > max_step * 1.5f);
 
             if (is_protruding_obs) {
               terrain_obs[idx] = 1;
@@ -685,18 +864,19 @@ namespace mpc_terrain {
               ceiling_only[idx] = 1;
             } else if (!has_neighbor) {
               const float dz_robot = zg - cz_f;
-              if (dz_robot > clearance && dz_robot <= rob_h) {
+              if (dz_robot > strict_clearance && dz_robot <= rob_h) {
                 terrain_obs[idx] = 1;
               } else if (dz_robot > rob_h) {
                 ceiling_only[idx] = 1;
               }
-            } else if (max_dz_adj > config_.max_step_height || max_slope_adj > max_slope_rad_) {
+            } else if (is_step_obs || est_tan_slope > tan_slope) {
               if (!std::isfinite(min_neighbor_z) || (zg - min_neighbor_z) <= rob_h) {
                 terrain_obs[idx] = 1;
               }
-            } else if (max_slope_rad_ > 1e-6 && config_.slope_cost_weight > 0.0) {
-              const double ratio = max_slope_adj / max_slope_rad_;
-              cost_[idx]         = static_cast<float>(std::clamp(config_.slope_cost_weight * ratio * ratio, 0.0, 0.9));
+            } else if (max_slope_rad_ > 1e-6 && config_.slope_cost_weight > 0.0 && est_tan_slope > 0.0f) {
+              const double est_slope = std::atan(static_cast<double>(est_tan_slope));
+              const double ratio     = est_slope / max_slope_rad_;
+              cost_[idx]             = static_cast<float>(std::clamp(config_.slope_cost_weight * ratio * ratio, 0.0, 0.9));
             }
           }
         }
@@ -708,6 +888,52 @@ namespace mpc_terrain {
             obstacle_mask_[idx] = 1;
             cost_[idx]          = 1.0f;
           }
+        }
+
+        // 3.5. 孤立障害物セル（ごまノイズ）除去:
+        //      強い 3D 障害物（strict_clearance 超が 2 点以上）は 1 セルの細いポールでも保持し、
+        //      それ以外の孤立 1x1 / 1x2 / 1x3 斑点をインフレーション前に除去する。
+        {
+          auto count_obs_neighbors = [&](const std::vector<uint8_t>& mask, int gx, int gy) -> int {
+            const int x0 = std::max(0, gx - 1);
+            const int x1 = std::min(width_cells_ - 1, gx + 1);
+            const int y0 = std::max(0, gy - 1);
+            const int y1 = std::min(height_cells_ - 1, gy + 1);
+            int cnt      = 0;
+            for (int ny = y0; ny <= y1; ++ny) {
+              const size_t nrow = static_cast<size_t>(ny) * static_cast<size_t>(width_cells_);
+              for (int nx = x0; nx <= x1; ++nx) {
+                if (nx == gx && ny == gy) continue;
+                if (mask[nrow + static_cast<size_t>(nx)] != 0) ++cnt;
+              }
+            }
+            return cnt;
+          };
+
+          std::vector<uint8_t> cleaned = obstacle_mask_;
+          for (int gy = 0; gy < height_cells_; ++gy) {
+            const size_t row_off = static_cast<size_t>(gy) * static_cast<size_t>(width_cells_);
+            for (int gx = 0; gx < width_cells_; ++gx) {
+              const size_t idx = row_off + static_cast<size_t>(gx);
+              if (obstacle_mask_[idx] == 0 || strong_3d_obs[idx] != 0) continue;
+              if (count_obs_neighbors(obstacle_mask_, gx, gy) < 2) {
+                cleaned[idx] = 0;
+                cost_[idx]   = 0.0f;
+              }
+            }
+          }
+          for (int gy = 0; gy < height_cells_; ++gy) {
+            const size_t row_off = static_cast<size_t>(gy) * static_cast<size_t>(width_cells_);
+            for (int gx = 0; gx < width_cells_; ++gx) {
+              const size_t idx = row_off + static_cast<size_t>(gx);
+              if (cleaned[idx] == 0 || strong_3d_obs[idx] != 0) continue;
+              if (count_obs_neighbors(cleaned, gx, gy) == 0) {
+                cleaned[idx] = 0;
+                cost_[idx]   = 0.0f;
+              }
+            }
+          }
+          obstacle_mask_.swap(cleaned);
         }
       }
 

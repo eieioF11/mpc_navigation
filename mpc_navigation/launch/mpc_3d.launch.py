@@ -1,7 +1,7 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, OpaqueFunction, SetEnvironmentVariable
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import ComposableNodeContainer, Node, SetParameter
 from launch_ros.descriptions import ComposableNode
@@ -264,17 +264,23 @@ def launch_setup(context, *args, **kwargs):
             )
         )
 
+    ros_distro = os.environ.get('ROS_DISTRO', '')
+    events_cbg_bin = f'/opt/ros/{ros_distro}/lib/rclcpp_components/component_container_events_cbg'
+    container_exec = 'component_container_events_cbg' if os.path.exists(events_cbg_bin) else 'component_container_mt'
+
     container = ComposableNodeContainer(
         name='mpc_navigation_container',
         namespace='',
         package='rclcpp_components',
-        executable='component_container_mt',
+        executable=container_exec,
         parameters=[{'use_sim_time': use_sim_time}],
         composable_node_descriptions=composable_nodes,
         output='screen',
     )
 
     return [
+        SetEnvironmentVariable('OMP_WAIT_POLICY', 'PASSIVE'),
+        SetEnvironmentVariable('GOMP_SPINCOUNT', '0'),
         SetParameter(name='use_sim_time', value=use_sim_time),
         Node(
             package='data_logger',

@@ -109,6 +109,7 @@ namespace mpc_navigation {
         terrain_config_.aerial_clearance_below = param<double>("mpc_path_planner.terrain.aerial_clearance_below", 0.35);
         terrain_config_.aerial_clearance_above = param<double>("mpc_path_planner.terrain.aerial_clearance_above", 0.35);
         terrain_config_.footprint              = mpc_terrain::load_footprint_from_node(*this, "mpc_path_planner.robot_footprint");
+        terrain_update_period_                 = param<double>("mpc_path_planner.terrain.update_period", 0.2);
       }
 
       // 共通 MPC パラメータ
@@ -301,8 +302,14 @@ namespace mpc_navigation {
         cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
             CLOUD_TOPIC, rclcpp::QoS(5).best_effort(),
             [this, extract_to_map, rebuild_local_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+              const auto now_tp = std::chrono::steady_clock::now();
+              if (terrain_update_period_ > 0.0 && last_terrain_build_.time_since_epoch().count() > 0 &&
+                  std::chrono::duration<double>(now_tp - last_terrain_build_).count() < terrain_update_period_) {
+                return;
+              }
               auto pts = extract_to_map(*msg);
               if (!pts) return;
+              last_terrain_build_ = now_tp;
               {
                 std::lock_guard<std::mutex> lock(cloud_mutex_);
                 cached_scan_points_ = std::move(pts);
@@ -318,13 +325,18 @@ namespace mpc_navigation {
               [this, extract_to_map, rebuild_local_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
                 auto pts = extract_to_map(*msg);
                 if (!pts) return;
+                bool first_map = false;
                 {
                   std::lock_guard<std::mutex> lock(cloud_mutex_);
+                  first_map          = !cached_map_points_;
                   cached_map_points_ = std::move(pts);
                 }
-                RCLCPP_INFO(get_logger(), "Received map pointcloud (%zu pts) on %s", cached_map_points_->size(),
-                            map_cloud_sub_->get_topic_name());
-                rebuild_local_terrain();
+                const auto now_tp = std::chrono::steady_clock::now();
+                if (first_map || terrain_update_period_ <= 0.0 || last_terrain_build_.time_since_epoch().count() == 0 ||
+                    std::chrono::duration<double>(now_tp - last_terrain_build_).count() >= terrain_update_period_) {
+                  last_terrain_build_ = now_tp;
+                  rebuild_local_terrain();
+                }
               },
               latched_sub_opts);
         }
@@ -399,8 +411,8 @@ namespace mpc_navigation {
           });
       // timer
       timer_ = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
-        if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0), tf2::durationFromSec(1.0))) {
-          RCLCPP_WARN(get_logger(), "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
+        if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0), tf2::durationFromSec(0.0))) {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
           stop_cmd();
           return;
         }
@@ -537,6 +549,8 @@ namespace mpc_navigation {
     std::mutex cloud_mutex_;
     std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_map_points_;
     std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_scan_points_;
+    double terrain_update_period_ = 0.2;
+    std::chrono::steady_clock::time_point last_terrain_build_{};
     // publisher
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr opti_path_pub_;
     rclcpp::Publisher<mpc_msgs::msg::ControlCommand>::SharedPtr command_pub_;

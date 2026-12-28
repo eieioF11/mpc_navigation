@@ -11,8 +11,8 @@
       map_frame_id: "map"
       odom_frame_id: "odom"
       base_frame_id: "base_link"
-      max_global_points: 300000
-      max_local_points: 100000
-      max_current_points: 50000
-      pose_publish_rate: 20.0
-      current_cloud_rate: 10.0
+      max_global_points: 150000
+      max_local_points: 50000
+      max_current_points: 30000
+      pose_publish_rate: 15.0
+      current_cloud_rate: 5.0

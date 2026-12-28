@@ -416,6 +416,7 @@ namespace mpc_navigation {
     std::mutex cloud_mtx_;
     std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_map_points_;
     std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_scan_points_;
+    std::atomic<bool> pending_map_refresh_{false};
 
     size_t max_cloud_points_ = 100000;
     size_t max_sample_paths_ = 250;
@@ -1462,11 +1463,15 @@ namespace mpc_navigation {
         std::lock_guard<std::mutex> lock(cloud_mtx_);
         cached_map_points_ = std::move(pts);
       }
-      RCLCPP_INFO(this->get_logger(), "WebViewer received map pointcloud (%zu pts).", cached_map_points_->size());
+      if (server_->clientCount() == 0) {
+        pending_map_refresh_.store(true);
+        return;
+      }
       publishFusedCloudAndTerrain(true);
     }
 
     void pointCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
+      if (server_->clientCount() == 0) return;
       auto now           = std::chrono::steady_clock::now();
       bool send_cloud    = (cloud_min_period_ <= 0.0 || last_cloud_time_.time_since_epoch().count() == 0 ||
                          std::chrono::duration<double>(now - last_cloud_time_).count() >= cloud_min_period_);
@@ -1529,6 +1534,8 @@ namespace mpc_navigation {
           return;
         }
       }
+
+      if (server_->clientCount() == 0) return;
 
       auto now = std::chrono::steady_clock::now();
       if (sample_min_period_ > 0.0 && last_sample_time_.time_since_epoch().count() > 0) {
@@ -1603,6 +1610,26 @@ namespace mpc_navigation {
     }
 
     void publishPoseAndStats() {
+      // 手動操作デッドマン監視: 入力途絶やクライアント全切断時に /manual/cmd_vel を安全停止（常時実行）
+      {
+        bool need_watchdog_stop = false;
+        {
+          std::lock_guard<std::mutex> lock(nav_mtx_);
+          if (manual_cmd_active_) {
+            double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - last_manual_cmd_time_).count();
+            if (server_->clientCount() == 0 || elapsed > manual_timeout_sec_) {
+              manual_cmd_active_ = false;
+              need_watchdog_stop = true;
+            }
+          }
+        }
+        if (need_watchdog_stop && manual_cmd_pub_) {
+          manual_cmd_pub_->publish(geometry_msgs::msg::Twist{});
+        }
+      }
+
+      if (server_->clientCount() == 0) return;
+
       bool has_pose               = false;
       Eigen::Matrix4f latest_pose = Eigen::Matrix4f::Identity();
       std::string pose_source     = "waiting...";
@@ -1624,22 +1651,8 @@ namespace mpc_navigation {
         pose_source = "waiting TF (" + map_frame_id_ + "->" + base_frame_id_ + ")";
       }
 
-      // 手動操作デッドマン監視: 入力途絶やクライアント全切断時に /manual/cmd_vel を安全停止
-      {
-        bool need_watchdog_stop = false;
-        {
-          std::lock_guard<std::mutex> lock(nav_mtx_);
-          if (manual_cmd_active_) {
-            double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - last_manual_cmd_time_).count();
-            if (server_->clientCount() == 0 || elapsed > manual_timeout_sec_) {
-              manual_cmd_active_ = false;
-              need_watchdog_stop = true;
-            }
-          }
-        }
-        if (need_watchdog_stop && manual_cmd_pub_) {
-          manual_cmd_pub_->publish(geometry_msgs::msg::Twist{});
-        }
+      if (pending_map_refresh_.exchange(false)) {
+        publishFusedCloudAndTerrain(true);
       }
 
       std::optional<Eigen::Vector4d> goal_copy, sub_goal_copy;

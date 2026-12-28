@@ -6,9 +6,9 @@
       fitness_score_thresh: 0.5
       voxel_size: 0.25
       gicp:
-        max_iterations: 50
+        max_iterations: 35
       sgicp:
         num_threads: 4
         correspondence_randomness: 20
-        voxel_resolution: 0.35
-        registration_type: "GICP"
+        voxel_resolution: 0.40
+        registration_type: "VGICP"
