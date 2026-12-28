@@ -8,10 +8,10 @@
 
 #include <Eigen/Dense>
 
-#include "common_utils/common_utils.hpp"
-#include "param.hpp"
+#include "mpc_navigation/core/local_planner/param.hpp"
+#include "mpc_navigation/core/types/grid_map.hpp"
 
-namespace mpc_navigation {
+namespace mpc_nav_core {
 
   template <const size_t DIM_U, const size_t DIM_X, typename Scalar = double>
   class BasePathPlanner {
@@ -27,7 +27,7 @@ namespace mpc_navigation {
 
     virtual std::string name() const                                                       = 0;
     virtual void set_u_limit(std::array<Scalar, DIM_U> min, std::array<Scalar, DIM_U> max) = 0;
-    virtual void set_map(const ext::GridMap& map)                                          = 0;
+    virtual void set_map(const GridMap& map)                                               = 0;
     virtual void set_nominal_sequence(const std::vector<control_t>& u)                     = 0;
     virtual void set_dynamics_jacobian(DynamicsJacFn /*jac_fn*/) {}
     virtual void reset()                                                                   = 0;
@@ -39,4 +39,4 @@ namespace mpc_navigation {
     virtual const std::vector<Scalar>& get_cost() const                      = 0;
   };
 
-} // namespace mpc_navigation
+} // namespace mpc_nav_core

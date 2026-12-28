@@ -48,8 +48,8 @@
 #include "extension_node/extension_node.hpp"
 #include "mpc_navigation/viewer/web_viewer_server.hpp"
 #include "mpc_navigation/viewer/web_viewer_system.hpp"
-#include "mpc_terrain/footprint_ros_param.hpp"
-#include "mpc_terrain/terrain_map_25d.hpp"
+#include "mpc_navigation/ros/footprint_ros_param.hpp"
+#include "mpc_navigation/ros/terrain_ros_adapter.hpp"
 
 namespace mpc_navigation {
 
@@ -1363,7 +1363,7 @@ namespace mpc_navigation {
           return nullptr;
         }
       }
-      return std::make_shared<std::vector<Eigen::Vector3f>>(mpc_terrain::TerrainMap25D::extract_points_from_pointcloud2(msg, tf_ptr));
+      return std::make_shared<std::vector<Eigen::Vector3f>>(mpc_terrain::extract_points_from_pointcloud2(msg, tf_ptr));
     }
 
     void publishFusedCloudAndTerrain(bool force_send) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -10,44 +11,38 @@
 #include <vector>
 
 #include <Eigen/Dense>
-#include <spdlog/sinks/stdout_color_sinks.h>
-#include <spdlog/spdlog.h>
 
-#include "mpc_terrain/terrain_map_25d.hpp"
+#include "mpc_navigation/core/terrain/terrain_map_25d.hpp"
 
-namespace planner {
+namespace mpc_nav_core {
 
   /**
-   * @brief 2.5D 標高・傾斜・段差・3D障害物を考慮する高速 A* プランナー（経路平滑化・有効性評価付き）
+   * @brief 2.5D 標高・傾斜・段差・3D障害物を考慮する高速 A* プランナー（経路平滑化・有効性評価付き、ROS非依存）
    */
   class TerrainAStar {
   public:
     explicit TerrainAStar(double cost_weight = 5.0, double slope_weight = 2.0, bool smooth_path = true)
         : cost_weight_(cost_weight), slope_weight_(slope_weight), smooth_path_(smooth_path) {
-      logger_ = spdlog::get("TerrainAStar");
-      if (!logger_) {
-        logger_ = spdlog::stdout_color_mt("TerrainAStar");
-      }
+      timer_ = []() -> double {
+        using clock = std::chrono::steady_clock;
+        return std::chrono::duration<double>(clock::now().time_since_epoch()).count();
+      };
     }
 
-    void set_map(std::shared_ptr<const mpc_terrain::TerrainMap25D> map) { map_ = std::move(map); }
+    void set_map(std::shared_ptr<const TerrainMap25D> map) { map_ = std::move(map); }
     void set_timer(const std::function<double()>& t) { timer_ = t; }
     void set_time_out(double t) { time_out_sec_ = t; }
     void set_smooth_path(bool enable) { smooth_path_ = enable; }
-    void set_log_level(spdlog::level::level_enum level) {
-      if (logger_) logger_->set_level(level);
-    }
     bool time_out() const { return timed_out_; }
 
     /**
      * @brief 既存経路が現在の 2.5D マップ上で衝突なく有効かを判定し、残余コストを算出する
      */
-    bool evaluate_path(const std::vector<Eigen::Vector3d>& path, const Eigen::Vector3d& robot_pos,
-                       double max_deviation, double& remaining_cost_out) const {
+    bool evaluate_path(const std::vector<Eigen::Vector3d>& path, const Eigen::Vector3d& robot_pos, double max_deviation,
+                       double& remaining_cost_out) const {
       remaining_cost_out = std::numeric_limits<double>::infinity();
       if (!map_ || map_->empty() || path.size() < 2) return false;
 
-      // ロボット最近傍点を探索
       size_t near_idx = 0;
       double min_d    = std::numeric_limits<double>::infinity();
       for (size_t i = 0; i < path.size(); ++i) {
@@ -127,20 +122,17 @@ namespace planner {
       std::vector<Eigen::Vector3d> path;
       timed_out_ = false;
       if (!map_ || map_->empty()) {
-        logger_->error("terrain map is not set");
         return path;
       }
 
       int sx = 0, sy = 0, ex = 0, ey = 0;
       if (!map_->world_to_grid(start.x(), start.y(), sx, sy)) {
-        logger_->warn("start is outside terrain map bounds");
         path.push_back(start);
         return path;
       }
 
       bool goal_clamped = false;
       if (!map_->world_to_grid(goal.x(), goal.y(), ex, ey)) {
-        // ゴールが現在の 2.5D 点群マップ範囲外の場合、スタート→ゴール方向のマップ境界セルを中間目標にする
         const double res   = map_->resolution();
         const double min_x = map_->origin_x() + res;
         const double max_x = map_->origin_x() + static_cast<double>(map_->width() - 1) * res - 1e-3;
@@ -167,16 +159,13 @@ namespace planner {
         goal_clamped = true;
       }
 
-      // スタート・ゴールがインフレーション済み障害物内にある場合、近傍の通行可能セルを探索
       if (map_->is_obstacle(sx, sy)) {
         if (!find_nearest_free_cell(sx, sy, 6, sx, sy)) {
-          logger_->warn("start cell is blocked in terrain map");
           return path;
         }
       }
       if (map_->is_obstacle(ex, ey)) {
         if (!find_nearest_free_cell(ex, ey, 6, ex, ey)) {
-          logger_->warn("goal cell is blocked in terrain map");
           return path;
         }
       }
@@ -231,7 +220,6 @@ namespace planner {
       while (!open.empty()) {
         if (timer_ && (++expansions & 1023u) == 0u) {
           if (timer_() - start_t > time_out_sec_) {
-            logger_->error("2.5D path planning timeout");
             timed_out_ = true;
             path.push_back(start);
             return path;
@@ -244,7 +232,6 @@ namespace planner {
         closed[cur.idx] = 1;
 
         if (cur.idx == goal_idx) {
-          // 経路復元
           std::vector<size_t> rev;
           for (int32_t c = static_cast<int32_t>(goal_idx); c >= 0; c = parent[static_cast<size_t>(c)]) {
             rev.push_back(static_cast<size_t>(c));
@@ -307,14 +294,10 @@ namespace planner {
         }
       }
 
-      logger_->warn("2.5D path not found");
       return path;
     }
 
   private:
-    /**
-     * @brief 障害物・コスト増悪を避けつつグリッド特有のジグザグを除去する軽量平滑化
-     */
     void smooth_in_place(std::vector<Eigen::Vector3d>& path) const {
       const size_t n = path.size();
       if (n < 4 || !map_) return;
@@ -328,7 +311,6 @@ namespace planner {
           if (!map_->world_to_grid(sx, sy, gx, gy) || map_->is_obstacle(gx, gy)) continue;
           const float orig_c = static_cast<float>(map_->get_cost(path[i].x(), path[i].y()));
           const float new_c  = map_->cost_at(gx, gy);
-          // 障害物側へ近づく移動を抑制
           if (new_c > std::max(0.35f, orig_c + 0.08f)) continue;
 
           double sz = 0.25 * path[i - 1].z() + 0.50 * path[i].z() + 0.25 * path[i + 1].z();
@@ -366,8 +348,7 @@ namespace planner {
     double time_out_sec_ = 2.0;
     bool timed_out_      = false;
     std::function<double()> timer_;
-    std::shared_ptr<const mpc_terrain::TerrainMap25D> map_;
-    std::shared_ptr<spdlog::logger> logger_;
+    std::shared_ptr<const TerrainMap25D> map_;
   };
 
-} // namespace planner
+} // namespace mpc_nav_core

@@ -7,7 +7,7 @@
 
 #include <Eigen/Dense>
 
-namespace mpc_navigation {
+namespace mpc_nav_core {
 
   enum class MotionModelType {
     DiffDrive,
@@ -253,4 +253,4 @@ namespace mpc_navigation {
     }
   };
 
-} // namespace mpc_navigation
+} // namespace mpc_nav_core

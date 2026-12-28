@@ -1,25 +1,16 @@
 #pragma once
-// std
-#include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <functional>
-#include <iostream>
-#include <limits>
-#include <map>
-#include <memory>
-#include <optional>
-#include <stdio.h>
-#include <string>
-#include <unistd.h>
-#include <unordered_map>
-#include <vector>
-// Eigen
-#include <Eigen/Dense>
-// motion model
-#include "motion_model.hpp"
 
-namespace mpc_navigation {
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <string>
+#include <unordered_map>
+
+#include <Eigen/Dense>
+
+#include "mpc_navigation/core/local_planner/motion_model.hpp"
+
+namespace mpc_nav_core {
 
   template <const size_t DIM_U>
   struct mppi_param_t {
@@ -75,4 +66,4 @@ namespace mpc_navigation {
     ilqr_param_t ilqr;
   };
 
-} // namespace mpc_navigation
+} // namespace mpc_nav_core

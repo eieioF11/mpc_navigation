@@ -2,21 +2,26 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <string>
 #include <vector>
 
-#include <Eigen/Dense>
+#ifdef _OPENMP
 #include <omp.h>
-#include <spdlog/spdlog.h>
+#endif
 
-#include "base_path_planner.hpp"
-#include "common_utils/common_utils.hpp"
-#include "param.hpp"
+#include <Eigen/Dense>
 
-namespace mpc_navigation {
+#include "mpc_navigation/core/local_planner/base_path_planner.hpp"
+#include "mpc_navigation/core/local_planner/param.hpp"
+#include "mpc_navigation/core/types/grid_map.hpp"
+#include "mpc_navigation/core/types/math_utils.hpp"
+
+namespace mpc_nav_core {
 
   template <const size_t DIM_U, const size_t DIM_X, typename Scalar = double>
   class iLQRPathPlanner : public BasePathPlanner<DIM_U, DIM_X, Scalar> {
@@ -31,13 +36,10 @@ namespace mpc_navigation {
     using FuMat      = typename BasePathPlanner<DIM_U, DIM_X, Scalar>::FuMat;
     using LuxMat     = Eigen::Matrix<Scalar, DIM_U, DIM_X>;
 
-    // 運動モデル: f(x, u, dt) -> x_next
-    using DynamicsFn = typename BasePathPlanner<DIM_U, DIM_X, Scalar>::DynamicsFn;
-    // 解析的ヤコビアン（任意指定。未指定時は数値微分）
-    using DynamicsJacFn = typename BasePathPlanner<DIM_U, DIM_X, Scalar>::DynamicsJacFn;
-    // 追加/カスタム ステージコスト・終端コスト（任意指定）
-    using StageCostFn    = std::function<Scalar(size_t, const state_t&, const control_t&, const state_t&, const std::shared_ptr<ext::GridMap>&)>;
-    using TerminalCostFn = std::function<Scalar(const state_t&, const state_t&, const std::shared_ptr<ext::GridMap>&)>;
+    using DynamicsFn     = typename BasePathPlanner<DIM_U, DIM_X, Scalar>::DynamicsFn;
+    using DynamicsJacFn  = typename BasePathPlanner<DIM_U, DIM_X, Scalar>::DynamicsJacFn;
+    using StageCostFn    = std::function<Scalar(size_t, const state_t&, const control_t&, const state_t&, const std::shared_ptr<GridMap>&)>;
+    using TerminalCostFn = std::function<Scalar(const state_t&, const state_t&, const std::shared_ptr<GridMap>&)>;
 
     iLQRPathPlanner(const param_t<DIM_U, DIM_X>& param, DynamicsFn f, StageCostFn extra_stage_cost = nullptr,
                     TerminalCostFn extra_terminal_cost = nullptr, DynamicsJacFn dynamics_jac = nullptr)
@@ -63,7 +65,7 @@ namespace mpc_navigation {
       is_ackermann_  = (param_.motion_model == MotionModelType::Ackermann);
       is_holonomic_  = param_.holonomic || (param_.motion_model == MotionModelType::Holonomic);
 
-      const Scalar inv_wall  = static_cast<Scalar>(1.0) / static_cast<Scalar>(ext::GridMap::WALL_VALUE);
+      const Scalar inv_wall  = static_cast<Scalar>(1.0) / static_cast<Scalar>(GridMap::WALL_VALUE);
       const Scalar min_v     = static_cast<Scalar>(param_.min_cost_map_value);
       const Scalar max_v     = static_cast<Scalar>(param_.max_cost_map_value);
       const Scalar inv_range = static_cast<Scalar>(1.0) / std::max(static_cast<Scalar>(1e-6), max_v - min_v);
@@ -78,7 +80,8 @@ namespace mpc_navigation {
             obs_level_lut_[v] = (obs_raw - min_v) * inv_range;
           }
         } else {
-          obs_level_lut_[v] = (static_cast<int>(v) > static_cast<int>(ext::GridMap::WALL_VALUE - 1)) ? static_cast<Scalar>(1.0) : static_cast<Scalar>(0.0);
+          obs_level_lut_[v] =
+              (static_cast<int>(v) > static_cast<int>(GridMap::WALL_VALUE - 1)) ? static_cast<Scalar>(1.0) : static_cast<Scalar>(0.0);
         }
       }
 
@@ -96,7 +99,6 @@ namespace mpc_navigation {
       if (y_idx_ == static_cast<size_t>(-1) && DIM_X >= 5) y_idx_ = 4;
       if (yaw_idx_ == static_cast<size_t>(-1) && DIM_X >= 6) yaw_idx_ = 5;
 
-      // 速度状態インデックス（u_k - v_k による厳密な入力変化率コストに使用）
       vel_state_idx_.fill(static_cast<size_t>(-1));
       const std::array<std::string, 3> vel_keys = {"vx", "vy", "w"};
       for (size_t j = 0; j < DIM_U && j < vel_keys.size(); ++j) {
@@ -129,8 +131,8 @@ namespace mpc_navigation {
       VEL_MAX = max;
     }
 
-    void set_map(const ext::GridMap& map) override {
-      map_ = std::make_shared<ext::GridMap>(map);
+    void set_map(const GridMap& map) override {
+      map_ = std::make_shared<GridMap>(map);
       estimate_map_resolution();
     }
 
@@ -155,10 +157,10 @@ namespace mpc_navigation {
     }
 
     std::vector<control_t> solve(state_t x_t, state_t x_tar) override {
-      const double ts = omp_get_wtime();
+      const double ts = wall_time_sec();
       const size_t N  = param_.T;
       if (N == 0) {
-        solve_time_ = static_cast<Scalar>(omp_get_wtime() - ts);
+        solve_time_ = static_cast<Scalar>(wall_time_sec() - ts);
         return {};
       }
       if (x_traj_.size() != N + 1) {
@@ -173,25 +175,23 @@ namespace mpc_navigation {
       Q_cur_diag_  = Q_diag_;
       QT_cur_diag_ = QT_diag_;
 
-      // 非ホロノミック向け：対向二輪は2段階制御（アプローチ → その場旋回）、アッカーマンはその場旋回禁止＋切り返し対応
       if (!is_holonomic_ && x_idx_ < DIM_X && y_idx_ < DIM_X && yaw_idx_ < DIM_X) {
-        constexpr Scalar kPi             = static_cast<Scalar>(3.14159265358979323846);
-        constexpr Scalar kRevEnterAngle  = static_cast<Scalar>(1.92); // 約 110 deg（バック移行）
-        constexpr Scalar kRevExitAngle   = static_cast<Scalar>(1.22); // 約 70 deg（前進復帰）
-        const Eigen::Index ix            = static_cast<Eigen::Index>(x_idx_);
-        const Eigen::Index iy            = static_cast<Eigen::Index>(y_idx_);
-        const Eigen::Index iyaw          = static_cast<Eigen::Index>(yaw_idx_);
-        const Scalar dx                  = x_tar(ix) - x_t(ix);
-        const Scalar dy                  = x_tar(iy) - x_t(iy);
-        const Scalar dist                = std::hypot(dx, dy);
-        const Scalar enter_dist          = static_cast<Scalar>(param_.terminal_distance);
-        const Scalar exit_dist           = enter_dist * static_cast<Scalar>(1.5);
-        const Scalar taper_start         = std::max(static_cast<Scalar>(0.50), enter_dist * static_cast<Scalar>(2.5));
-        const Scalar reverse_dist        = std::max(static_cast<Scalar>(0.50), exit_dist * static_cast<Scalar>(1.5));
-        const Scalar yaw_stop_tol        = static_cast<Scalar>(std::max(1e-3, param_.ilqr.yaw_stop_tol));
-        const bool align_final_yaw       = (QT_mat_(iyaw, iyaw) > static_cast<Scalar>(1e-6)) || (Q_mat_(iyaw, iyaw) > static_cast<Scalar>(1e-6));
+        constexpr Scalar kPi            = static_cast<Scalar>(3.14159265358979323846);
+        constexpr Scalar kRevEnterAngle = static_cast<Scalar>(1.92);
+        constexpr Scalar kRevExitAngle  = static_cast<Scalar>(1.22);
+        const Eigen::Index ix           = static_cast<Eigen::Index>(x_idx_);
+        const Eigen::Index iy           = static_cast<Eigen::Index>(y_idx_);
+        const Eigen::Index iyaw         = static_cast<Eigen::Index>(yaw_idx_);
+        const Scalar dx                 = x_tar(ix) - x_t(ix);
+        const Scalar dy                 = x_tar(iy) - x_t(iy);
+        const Scalar dist               = std::hypot(dx, dy);
+        const Scalar enter_dist         = static_cast<Scalar>(param_.terminal_distance);
+        const Scalar exit_dist          = enter_dist * static_cast<Scalar>(1.5);
+        const Scalar taper_start        = std::max(static_cast<Scalar>(0.50), enter_dist * static_cast<Scalar>(2.5));
+        const Scalar reverse_dist       = std::max(static_cast<Scalar>(0.50), exit_dist * static_cast<Scalar>(1.5));
+        const Scalar yaw_stop_tol       = static_cast<Scalar>(std::max(1e-3, param_.ilqr.yaw_stop_tol));
+        const bool align_final_yaw      = (QT_mat_(iyaw, iyaw) > static_cast<Scalar>(1e-6)) || (Q_mat_(iyaw, iyaw) > static_cast<Scalar>(1e-6));
 
-        // 目標位置が大きく更新された場合は到達圏・バック状態をリセット
         if (!has_prev_goal_ || std::hypot(x_tar(ix) - prev_goal_x_, x_tar(iy) - prev_goal_y_) > static_cast<Scalar>(0.05)) {
           in_terminal_zone_ = false;
           reverse_mode_     = false;
@@ -201,29 +201,26 @@ namespace mpc_navigation {
         }
 
         if (is_ackermann_) {
-          // アッカーマンはその場旋回不可：位置・姿勢ともに到達許容内なら停止、そうでなければ常に iLQR で最適化（切り返し含む）
-          const Scalar yaw_err = common_utils::normalize_angle(x_tar(iyaw) - x_t(iyaw));
+          const Scalar yaw_err = math::normalize_angle(x_tar(iyaw) - x_t(iyaw));
           const bool yaw_done  = !align_final_yaw || (std::abs(yaw_err) < yaw_stop_tol);
           if (dist < enter_dist && yaw_done) {
             std::fill(u_bar_.begin(), u_bar_.end(), control_t::Zero());
             std::fill(opt_path_.begin(), opt_path_.end(), x_t);
             cost_history_.assign(1, static_cast<Scalar>(0.0));
-            solve_time_ = static_cast<Scalar>(omp_get_wtime() - ts);
+            solve_time_ = static_cast<Scalar>(wall_time_sec() - ts);
             return u_bar_;
           }
 
-          const Scalar tan_max    = std::max(static_cast<Scalar>(0.05), std::tan(static_cast<Scalar>(std::clamp(param_.max_steer_angle, 0.05, 1.35))));
+          const Scalar tan_max =
+              std::max(static_cast<Scalar>(0.05), std::tan(static_cast<Scalar>(std::clamp(param_.max_steer_angle, 0.05, 1.35))));
           const Scalar min_r      = wheelbase_ / tan_max;
           const Scalar align_dist = std::max(static_cast<Scalar>(1.2), static_cast<Scalar>(1.8) * min_r);
           if (dist > align_dist) {
-            // 遠距離は進行方向を目標 yaw とし、ゴール近傍に入ったら最終ゴール姿勢をそのまま維持して滑らかに進入
-            Scalar heading = std::atan2(dy, dx);
-            x_tar(iyaw)    = heading;
+            x_tar(iyaw) = std::atan2(dy, dx);
           }
-          // 後退モード判定（シード生成の参考用）
           if (dist < std::max(static_cast<Scalar>(1.5), static_cast<Scalar>(2.0) * min_r) && VEL_MIN[0] < static_cast<Scalar>(-1e-3)) {
             const Scalar heading     = std::atan2(dy, dx);
-            const Scalar abs_err_fwd = std::abs(common_utils::normalize_angle(heading - x_t(iyaw)));
+            const Scalar abs_err_fwd = std::abs(math::normalize_angle(heading - x_t(iyaw)));
             if (!reverse_mode_ && abs_err_fwd > kRevEnterAngle) {
               reverse_mode_ = true;
             } else if (reverse_mode_ && abs_err_fwd < kRevExitAngle) {
@@ -233,7 +230,6 @@ namespace mpc_navigation {
             reverse_mode_ = false;
           }
         } else {
-          // 対向二輪向け：到達圏のヒステリシス更新
           if (dist < enter_dist) {
             in_terminal_zone_ = true;
           } else if (dist > exit_dist) {
@@ -242,44 +238,39 @@ namespace mpc_navigation {
 
           if (in_terminal_zone_) {
             reverse_mode_        = false;
-            const Scalar yaw_err = common_utils::normalize_angle(x_tar(iyaw) - x_t(iyaw));
+            const Scalar yaw_err = math::normalize_angle(x_tar(iyaw) - x_t(iyaw));
             const bool yaw_done  = !align_final_yaw || (std::abs(yaw_err) < yaw_stop_tol);
             if (yaw_done) {
-              // ゴール収束：ゼロ入力を返して停止
               std::fill(u_bar_.begin(), u_bar_.end(), control_t::Zero());
               std::fill(opt_path_.begin(), opt_path_.end(), x_t);
               cost_history_.assign(1, static_cast<Scalar>(0.0));
-              solve_time_ = static_cast<Scalar>(omp_get_wtime() - ts);
+              solve_time_ = static_cast<Scalar>(wall_time_sec() - ts);
               return u_bar_;
             }
 
-            // 最終姿勢合わせフェーズ：並進 (vx=0) と競合させず純粋なその場旋回で滑らかに収束
             if constexpr (DIM_U >= 3) {
               const Scalar dt = static_cast<Scalar>(param_.dt);
               const Scalar kp = static_cast<Scalar>(2.0);
               state_t x_sim   = x_t;
               for (size_t k = 0; k < N; ++k) {
-                const Scalar e = common_utils::normalize_angle(x_tar(iyaw) - x_sim(iyaw));
+                const Scalar e = math::normalize_angle(x_tar(iyaw) - x_sim(iyaw));
                 control_t u_k  = control_t::Zero();
                 if (std::abs(e) >= static_cast<Scalar>(0.5) * yaw_stop_tol) {
                   u_k(2) = std::clamp(kp * e, VEL_MIN[2], VEL_MAX[2]);
                 }
-                u_bar_[k]    = u_k;
-                x_sim        = f_(x_sim, u_k, dt);
+                u_bar_[k] = u_k;
+                x_sim     = f_(x_sim, u_k, dt);
                 angle_normalize(x_sim);
                 opt_path_[k] = x_sim;
               }
               cost_history_.assign(1, yaw_err * yaw_err);
-              solve_time_ = static_cast<Scalar>(omp_get_wtime() - ts);
-              spdlog::debug("iLQR terminal align time: {} [s], yaw_err: {}", solve_time_, yaw_err);
+              solve_time_ = static_cast<Scalar>(wall_time_sec() - ts);
               return u_bar_;
             }
           } else {
-            // アプローチフェーズ：ゴール方向を目標 yaw にする
             Scalar heading = std::atan2(dy, dx);
-            // 近距離かつバック許可時のみヒステリシス付きで前後切替
             if (dist < reverse_dist && VEL_MIN[0] < static_cast<Scalar>(-1e-3)) {
-              const Scalar abs_err_fwd = std::abs(common_utils::normalize_angle(heading - x_t(iyaw)));
+              const Scalar abs_err_fwd = std::abs(math::normalize_angle(heading - x_t(iyaw)));
               if (!reverse_mode_ && abs_err_fwd > kRevEnterAngle) {
                 reverse_mode_ = true;
               } else if (reverse_mode_ && abs_err_fwd < kRevExitAngle) {
@@ -289,11 +280,10 @@ namespace mpc_navigation {
               reverse_mode_ = false;
             }
             if (reverse_mode_) {
-              heading = common_utils::normalize_angle(heading + kPi);
+              heading = math::normalize_angle(heading + kPi);
             }
             x_tar(iyaw) = heading;
 
-            // 到達圏手前でも yaw 重みを 0 に落とし切らず下限 (0.25) を残し、v≈0 での横ズレ停留を防止
             constexpr Scalar kMinYawScale = static_cast<Scalar>(0.25);
             Scalar yaw_scale              = static_cast<Scalar>(1.0);
             if (dist < taper_start) {
@@ -313,7 +303,6 @@ namespace mpc_navigation {
       angle_normalize(x_tar);
       x_tar_cur_ = x_tar;
 
-      // 障害物接近・遮蔽時は直線方向への yaw コストを緩和して迂回を妨げないようにする
       bool obstacle_blocking = false;
       if (has_obstacles_ && !is_holonomic_ && x_idx_ < DIM_X && y_idx_ < DIM_X && yaw_idx_ < DIM_X) {
         const Eigen::Index ix   = static_cast<Eigen::Index>(x_idx_);
@@ -322,10 +311,13 @@ namespace mpc_navigation {
         const Scalar dx_g       = x_tar_cur_(ix) - x_t(ix);
         const Scalar dy_g       = x_tar_cur_(iy) - x_t(iy);
         const Scalar dist_g     = std::hypot(dx_g, dy_g);
-        const Scalar check_len  = std::min(dist_g, static_cast<Scalar>(param_.T * param_.dt) * std::max(std::abs(VEL_MAX[0]), static_cast<Scalar>(0.3)));
-        const int n_chk         = std::max(2, static_cast<int>(std::ceil(check_len / std::max(static_cast<Scalar>(0.1), map_resolution_))));
+        const Scalar check_len =
+            std::min(dist_g, static_cast<Scalar>(param_.T * param_.dt) * std::max(std::abs(VEL_MAX[0]), static_cast<Scalar>(0.3)));
+        const int n_chk = std::max(2, static_cast<int>(std::ceil(check_len / std::max(static_cast<Scalar>(0.1), map_resolution_))));
         for (int s = 0; s <= n_chk; ++s) {
-          const Scalar frac = (dist_g > static_cast<Scalar>(1e-4)) ? (check_len * static_cast<Scalar>(s) / (static_cast<Scalar>(n_chk) * dist_g)) : static_cast<Scalar>(0.0);
+          const Scalar frac = (dist_g > static_cast<Scalar>(1e-4))
+                                  ? (check_len * static_cast<Scalar>(s) / (static_cast<Scalar>(n_chk) * dist_g))
+                                  : static_cast<Scalar>(0.0);
           Scalar sd = static_cast<Scalar>(0.0), gx = static_cast<Scalar>(0.0), gy = static_cast<Scalar>(0.0);
           if (sample_sdf(static_cast<double>(x_t(ix) + dx_g * frac), static_cast<double>(x_t(iy) + dy_g * frac), sd, gx, gy)) {
             if (sd < d_safe_) {
@@ -369,7 +361,6 @@ namespace mpc_navigation {
         }
 
         if (!backward_ok) {
-          spdlog::warn("iLQR backward pass failed at reg={}", reg);
           break;
         }
 
@@ -396,7 +387,6 @@ namespace mpc_navigation {
             break;
           }
         } else {
-          // 軌道は未更新のため次反復で再線形化をスキップし、正則化のみ引き上げる
           reg = std::min(static_cast<Scalar>(param_.ilqr.reg_max), reg * static_cast<Scalar>(param_.ilqr.reg_factor));
           if (reg >= static_cast<Scalar>(param_.ilqr.reg_max)) {
             break;
@@ -404,11 +394,9 @@ namespace mpc_navigation {
         }
       }
 
-      // 出力用の最適経路と最適入力を先にコピー（シフト前の u_bar_[0] を確実に返す）
       opt_path_.assign(x_traj_.begin() + 1, x_traj_.end());
       std::vector<control_t> result(u_bar_.begin(), u_bar_.end());
 
-      // 最終安全ブレーキ：直近ステップが障害物へ突入している場合の緊急回避・停止
       if (has_obstacles_ && !is_holonomic_ && x_idx_ < DIM_X && y_idx_ < DIM_X && yaw_idx_ < DIM_X) {
         if constexpr (DIM_U >= 3) {
           const Eigen::Index ix   = static_cast<Eigen::Index>(x_idx_);
@@ -433,18 +421,17 @@ namespace mpc_navigation {
           if (min_imm_sdf < static_cast<Scalar>(0.05)) {
             const Scalar yaw     = x_t(iyaw);
             const Scalar r_probe = std::max(static_cast<Scalar>(0.35), d_safe_);
-            Scalar sd_l = static_cast<Scalar>(0.0), sd_r = static_cast<Scalar>(0.0), gx = static_cast<Scalar>(0.0), gy = static_cast<Scalar>(0.0);
+            Scalar sd_l = static_cast<Scalar>(0.0), sd_r = static_cast<Scalar>(0.0), gx = static_cast<Scalar>(0.0),
+                   gy = static_cast<Scalar>(0.0);
             const bool ok_l = sample_sdf(static_cast<double>(x_t(ix) + r_probe * std::cos(yaw + static_cast<Scalar>(0.8))),
                                          static_cast<double>(x_t(iy) + r_probe * std::sin(yaw + static_cast<Scalar>(0.8))), sd_l, gx, gy);
             const bool ok_r = sample_sdf(static_cast<double>(x_t(ix) + r_probe * std::cos(yaw - static_cast<Scalar>(0.8))),
                                          static_cast<double>(x_t(iy) + r_probe * std::sin(yaw - static_cast<Scalar>(0.8))), sd_r, gx, gy);
             if (is_ackermann_) {
-              // アッカーマンはその場旋回不可：後方が安全かつ後退許可なら逆ステア低速後退で脱出、そうでなければ安全停止
-              Scalar sd_b     = static_cast<Scalar>(0.0);
-              const bool ok_b = sample_sdf(static_cast<double>(x_t(ix) - r_probe * std::cos(yaw)),
-                                           static_cast<double>(x_t(iy) - r_probe * std::sin(yaw)), sd_b, gx, gy);
-              const bool can_back = (VEL_MIN[0] < static_cast<Scalar>(-1e-3)) && ok_b && (sd_b > static_cast<Scalar>(0.12));
-              // 左が空いていれば前部を左へ向けたい → 後退時は右ステア(delta<0)で車体前部が左へ回る
+              Scalar sd_b               = static_cast<Scalar>(0.0);
+              const bool ok_b           = sample_sdf(static_cast<double>(x_t(ix) - r_probe * std::cos(yaw)),
+                                                     static_cast<double>(x_t(iy) - r_probe * std::sin(yaw)), sd_b, gx, gy);
+              const bool can_back       = (VEL_MIN[0] < static_cast<Scalar>(-1e-3)) && ok_b && (sd_b > static_cast<Scalar>(0.12));
               const Scalar escape_steer = (ok_l && ok_r && sd_r > sd_l) ? (static_cast<Scalar>(0.75) * VEL_MAX[2])
                                                                         : (static_cast<Scalar>(0.75) * VEL_MIN[2]);
               for (size_t k = 0; k < std::min<size_t>(5, N); ++k) {
@@ -468,13 +455,11 @@ namespace mpc_navigation {
         }
       }
 
-      // 次回ステップのウォームスタート用に左シフト
       for (size_t k = 0; k + 1 < N; ++k) {
         u_bar_[k] = u_bar_[k + 1];
       }
 
-      solve_time_ = static_cast<Scalar>(omp_get_wtime() - ts);
-      spdlog::debug("iLQR solve time: {} [s], cost: {}", solve_time_, current_cost);
+      solve_time_ = static_cast<Scalar>(wall_time_sec() - ts);
       return result;
     }
 
@@ -484,6 +469,11 @@ namespace mpc_navigation {
     const std::vector<Scalar>& get_cost() const override { return cost_history_; }
 
   private:
+    static double wall_time_sec() {
+      using clock = std::chrono::steady_clock;
+      return std::chrono::duration<double>(clock::now().time_since_epoch()).count();
+    }
+
     template <typename Mat>
     static bool is_diagonal_matrix(const Mat& m) {
       Mat off_diag = m;
@@ -524,14 +514,12 @@ namespace mpc_navigation {
       }
     }
 
-    // 2パス Chamfer 距離変換による符号付き距離場 (ESDF) の構築
-    // 障害物内部でも負の距離が単調減少し、常に最寄りの自由空間へ向かう非ゼロ勾配を保証する
     void build_signed_distance_field() {
       const size_t n_cells = static_cast<size_t>(map_w_) * static_cast<size_t>(map_h_);
       const int8_t* data   = map_->data.data();
       const int lethal_thr = param_.use_cost_map
                                  ? std::clamp(static_cast<int>(std::lround(param_.max_cost_map_value * 100.0)), 60, 100)
-                                 : static_cast<int>(ext::GridMap::WALL_VALUE);
+                                 : static_cast<int>(GridMap::WALL_VALUE);
 
       constexpr float kInf  = 1e6f;
       constexpr float kDiag = 1.41421356f;
@@ -600,12 +588,12 @@ namespace mpc_navigation {
       const double fx = (x - map_origin_x_) * map_inv_res_ - 0.5;
       const double fy = (y - map_origin_y_) * map_inv_res_ - 0.5;
       if (fx < 0.0 || fy < 0.0 || fx >= static_cast<double>(map_w_ - 1) || fy >= static_cast<double>(map_h_ - 1)) return false;
-      const int x0    = static_cast<int>(std::floor(fx));
-      const int y0    = static_cast<int>(std::floor(fy));
-      const double tx = fx - static_cast<double>(x0);
-      const double ty = fy - static_cast<double>(y0);
-      const size_t r0 = static_cast<size_t>(y0) * static_cast<size_t>(map_w_);
-      const size_t r1 = r0 + static_cast<size_t>(map_w_);
+      const int x0     = static_cast<int>(std::floor(fx));
+      const int y0     = static_cast<int>(std::floor(fy));
+      const double tx  = fx - static_cast<double>(x0);
+      const double ty  = fy - static_cast<double>(y0);
+      const size_t r0  = static_cast<size_t>(y0) * static_cast<size_t>(map_w_);
+      const size_t r1  = r0 + static_cast<size_t>(map_w_);
       const double s00 = static_cast<double>(sdf_[r0 + static_cast<size_t>(x0)]);
       const double s10 = static_cast<double>(sdf_[r0 + static_cast<size_t>(x0 + 1)]);
       const double s01 = static_cast<double>(sdf_[r1 + static_cast<size_t>(x0)]);
@@ -621,7 +609,7 @@ namespace mpc_navigation {
     inline void angle_normalize(state_t& x) const {
       if (!param_.angle_normalization) return;
       for (const size_t idx : angle_index_) {
-        x(static_cast<Eigen::Index>(idx)) = common_utils::normalize_angle(x(static_cast<Eigen::Index>(idx)));
+        x(static_cast<Eigen::Index>(idx)) = math::normalize_angle(x(static_cast<Eigen::Index>(idx)));
       }
     }
 
@@ -639,7 +627,6 @@ namespace mpc_navigation {
       return res;
     }
 
-    // 整数グリッド座標＋LUT による正規化障害物度 [0, 1]
     inline Scalar raw_obstacle_level_idx(const int8_t* map_data, int gx, int gy) const {
       if (gx < 0 || gx >= map_w_ || gy < 0 || gy >= map_h_) return static_cast<Scalar>(0.0);
       const int8_t raw = map_data[static_cast<size_t>(gy) * static_cast<size_t>(map_w_) + static_cast<size_t>(gx)];
@@ -647,7 +634,6 @@ namespace mpc_navigation {
       return obs_level_lut_[static_cast<size_t>(raw <= 100 ? raw : 100)];
     }
 
-    // 離散グリッドを 3x3 ガウス平滑化して連続的な障害物度 r in [0, 1] を取得
     inline Scalar smoothed_obstacle_level(double x, double y, const int8_t* map_data) const {
       if (!map_data) return static_cast<Scalar>(0.0);
       const int gx = static_cast<int>(std::floor((x - map_origin_x_) * map_inv_res_));
@@ -685,7 +671,6 @@ namespace mpc_navigation {
       return cost;
     }
 
-    // ESDF 滑らかバリアコスト + コストマップ（アッカーマン時は後輪軸＋前輪軸の2点評価で車体先端の接触を防止）
     inline Scalar map_obstacle_cost(const state_t& x_s, const int8_t* map_data) const {
       if (!map_data || x_idx_ >= DIM_X || y_idx_ >= DIM_X) return static_cast<Scalar>(0.0);
       const double px = static_cast<double>(x_s(static_cast<Eigen::Index>(x_idx_)));
@@ -704,7 +689,6 @@ namespace mpc_navigation {
                                          Scalar& out_hxy, Scalar& out_hyy) const {
       out_gx = out_gy = out_hxx = out_hxy = out_hyy = static_cast<Scalar>(0.0);
 
-      // 1. ESDF バリア項（障害物内部でも非ゼロ勾配で確実に外へ押し出す）
       Scalar sd = static_cast<Scalar>(0.0), g_x = static_cast<Scalar>(0.0), g_y = static_cast<Scalar>(0.0);
       if (sample_sdf(px, py, sd, g_x, g_y) && sd < d_safe_) {
         const Scalar inv_ds  = static_cast<Scalar>(1.0) / d_safe_;
@@ -727,7 +711,6 @@ namespace mpc_navigation {
 
       if (!param_.use_cost_map) return;
 
-      // 2. ソフトコストマップ勾配（傾斜やインフレーション帯域）
       const int gx = static_cast<int>(std::floor((px - map_origin_x_) * map_inv_res_));
       const int gy = static_cast<int>(std::floor((py - map_origin_y_) * map_inv_res_));
       const int s  = step_cells_;
@@ -766,7 +749,6 @@ namespace mpc_navigation {
       out_hyy += w2_soft * dr_dy * dr_dy;
     }
 
-    // ESDF 勾配・Gauss-Newton ヘッセ + ソフトコストマップ勾配（アッカーマン時は前輪軸点も連鎖律で反映）
     void add_map_obstacle_derivatives(const state_t& x_s, const int8_t* map_data, state_t& grad_x, StateMat& hess_xx) const {
       if (!map_data || x_idx_ >= DIM_X || y_idx_ >= DIM_X) return;
       const Eigen::Index ix = static_cast<Eigen::Index>(x_idx_);
@@ -794,14 +776,12 @@ namespace mpc_navigation {
         eval_point_obstacle_derivatives(fx, fy, map_data, fgx, fgy, fhxx, fhxy, fhyy);
         if (fgx != static_cast<Scalar>(0.0) || fgy != static_cast<Scalar>(0.0) || fhxx != static_cast<Scalar>(0.0) ||
             fhyy != static_cast<Scalar>(0.0)) {
-          // J = d(fx, fy) / d(x, y, yaw) = [[1, 0, jx], [0, 1, jy]] with jx = -L*sin(yaw), jy = L*cos(yaw)
           const Scalar jx = -wheelbase_ * sy;
           const Scalar jy = wheelbase_ * cy;
           grad_x(ix) += fgx;
           grad_x(iy) += fgy;
           grad_x(iyaw) += fgx * jx + fgy * jy;
 
-          // Gauss-Newton Hessian J^T H_f J (guaranteed PSD)
           const Scalar hx_yaw = fhxx * jx + fhxy * jy;
           const Scalar hy_yaw = fhxy * jx + fhyy * jy;
           const Scalar h_yyaw = jx * hx_yaw + jy * hy_yaw;
@@ -818,7 +798,6 @@ namespace mpc_navigation {
       }
     }
 
-    // 入力変化率コスト: w_du * sum_j (u_k(j) - v_k(j))^2
     inline Scalar control_smoothness_cost(const state_t& x_s, const control_t& u_s) const {
       if (u_diff_weight_ <= static_cast<Scalar>(0.0)) return static_cast<Scalar>(0.0);
       Scalar acc = static_cast<Scalar>(0.0);
@@ -892,8 +871,8 @@ namespace mpc_navigation {
           u_k(0) = std::clamp(dir * std::min(d, v_scale * max_v), VEL_MIN[0], VEL_MAX[0]);
         } else {
           Scalar tgt_yaw = std::atan2(dy, dx);
-          if (reverse_mode_) tgt_yaw = common_utils::normalize_angle(tgt_yaw + static_cast<Scalar>(3.14159265358979323846));
-          const Scalar e_yaw = common_utils::normalize_angle(tgt_yaw - x_sim(iyaw));
+          if (reverse_mode_) tgt_yaw = math::normalize_angle(tgt_yaw + static_cast<Scalar>(3.14159265358979323846));
+          const Scalar e_yaw = math::normalize_angle(tgt_yaw - x_sim(iyaw));
           u_k(2)             = std::clamp(static_cast<Scalar>(1.6) * e_yaw, VEL_MIN[2], VEL_MAX[2]);
           const Scalar align = std::max(static_cast<Scalar>(0.15), std::cos(e_yaw));
           u_k(0)             = std::clamp(dir * std::min(static_cast<Scalar>(0.6) * d, v_scale * max_v) * align, VEL_MIN[0], VEL_MAX[0]);
@@ -926,16 +905,14 @@ namespace mpc_navigation {
           u_k(0)             = std::clamp(v_cmd, VEL_MIN[0], VEL_MAX[0]);
           u_k(2)             = std::clamp(steer_bias, VEL_MIN[2], VEL_MAX[2]);
         } else if (use_reverse_follow && v_rev_mag > static_cast<Scalar>(1e-3)) {
-          // Pure Pursuit 後退追従（後輪軸基準：alpha_rev = atan2(dy, dx) - (yaw + pi), delta = atan2(-2*L*sin(alpha_rev), ld)）
-          const Scalar alpha_rev = common_utils::normalize_angle(std::atan2(dy, dx) - (x_sim(iyaw) + kPi));
+          const Scalar alpha_rev = math::normalize_angle(std::atan2(dy, dx) - (x_sim(iyaw) + kPi));
           const Scalar ld        = std::max(static_cast<Scalar>(0.45), d);
           const Scalar delta     = std::atan2(-static_cast<Scalar>(2.0) * wheelbase_ * std::sin(alpha_rev), ld);
           const Scalar v_mag     = std::min(static_cast<Scalar>(0.75) * d, static_cast<Scalar>(0.75) * v_rev_mag);
           u_k(0)                 = std::clamp(-v_mag, VEL_MIN[0], static_cast<Scalar>(0.0));
           u_k(2)                 = std::clamp(delta, VEL_MIN[2], VEL_MAX[2]);
         } else {
-          // Pure Pursuit 前進追従
-          const Scalar alpha = common_utils::normalize_angle(std::atan2(dy, dx) - x_sim(iyaw));
+          const Scalar alpha = math::normalize_angle(std::atan2(dy, dx) - x_sim(iyaw));
           const Scalar ld    = std::max(static_cast<Scalar>(0.45), d);
           const Scalar delta = std::atan2(static_cast<Scalar>(2.0) * wheelbase_ * std::sin(alpha), ld);
           const Scalar v_mag = std::min(static_cast<Scalar>(0.75) * d, static_cast<Scalar>(0.75) * v_fwd_max);
@@ -988,12 +965,10 @@ namespace mpc_navigation {
       if (is_holonomic_ || x_idx_ >= DIM_X || y_idx_ >= DIM_X || yaw_idx_ >= DIM_X) return;
 
       if constexpr (DIM_U >= 3) {
-        // ウォームスタートの評価
         Scalar best_cost    = rollout(x_t, u_bar_, x_cand_, x_tar);
         Scalar warm_min_sdf = min_sdf_along_traj(x_cand_);
 
         if (is_ackermann_) {
-          // アッカーマンは v=0 で d(theta)/d(delta)=0 の特異点があるため、低速・遮蔽・方向大ズレ時は常に非ゼロシード候補を評価
           Scalar max_abs_v = static_cast<Scalar>(0.0);
           for (size_t k = 0; k < N; ++k) max_abs_v = std::max(max_abs_v, std::abs(u_bar_[k](0)));
           const bool need_seed = (max_abs_v < static_cast<Scalar>(0.03)) || obstacle_blocking || (warm_min_sdf < d_safe_) || reverse_mode_;
@@ -1017,18 +992,18 @@ namespace mpc_navigation {
             bool rev_follow;
           };
           std::vector<AckSeedSpec> specs = {
-              {static_cast<Scalar>(0.0), static_cast<Scalar>(0.75), 0, false},           // Pure Pursuit 前進
-              {static_cast<Scalar>(0.55) * s_hi, static_cast<Scalar>(0.70), half, false}, // 左中カーブ前進
-              {static_cast<Scalar>(-0.55) * s_hi, static_cast<Scalar>(0.70), half, false}, // 右中カーブ前進
-              {static_cast<Scalar>(0.95) * s_hi, static_cast<Scalar>(0.55), half, false}, // 左フルステア前進
-              {static_cast<Scalar>(-0.95) * s_hi, static_cast<Scalar>(0.55), half, false}, // 右フルステア前進
+              {static_cast<Scalar>(0.0), static_cast<Scalar>(0.75), 0, false},
+              {static_cast<Scalar>(0.55) * s_hi, static_cast<Scalar>(0.70), half, false},
+              {static_cast<Scalar>(-0.55) * s_hi, static_cast<Scalar>(0.70), half, false},
+              {static_cast<Scalar>(0.95) * s_hi, static_cast<Scalar>(0.55), half, false},
+              {static_cast<Scalar>(-0.95) * s_hi, static_cast<Scalar>(0.55), half, false},
           };
           if (can_rev) {
-            specs.push_back({static_cast<Scalar>(0.0), static_cast<Scalar>(-0.65), 0, true});            // Pure Pursuit 後退
-            specs.push_back({static_cast<Scalar>(0.85) * s_hi, static_cast<Scalar>(-0.65), thrd, false}); // 3-pt 切り返し（左ステア後退→前進）
-            specs.push_back({static_cast<Scalar>(-0.85) * s_hi, static_cast<Scalar>(-0.65), thrd, false}); // 3-pt 切り返し（右ステア後退→前進）
-            specs.push_back({static_cast<Scalar>(0.85) * s_hi, static_cast<Scalar>(-0.65), half, false}); // 長め切り返し（左）
-            specs.push_back({static_cast<Scalar>(-0.85) * s_hi, static_cast<Scalar>(-0.65), half, false}); // 長め切り返し（右）
+            specs.push_back({static_cast<Scalar>(0.0), static_cast<Scalar>(-0.65), 0, true});
+            specs.push_back({static_cast<Scalar>(0.85) * s_hi, static_cast<Scalar>(-0.65), thrd, false});
+            specs.push_back({static_cast<Scalar>(-0.85) * s_hi, static_cast<Scalar>(-0.65), thrd, false});
+            specs.push_back({static_cast<Scalar>(0.85) * s_hi, static_cast<Scalar>(-0.65), half, false});
+            specs.push_back({static_cast<Scalar>(-0.85) * s_hi, static_cast<Scalar>(-0.65), half, false});
           }
 
           for (const auto& sp : specs) {
@@ -1047,7 +1022,6 @@ namespace mpc_navigation {
         const bool need_seed = (max_abs_u < static_cast<Scalar>(1e-3)) || obstacle_blocking || (warm_min_sdf < d_safe_);
         if (!need_seed) return;
 
-        // ウォームスタートが十分安全な場合は左右チャタリング防止のため 5% のヒステリシス優遇を付与
         Scalar threshold = (max_abs_u >= static_cast<Scalar>(1e-3) && warm_min_sdf >= static_cast<Scalar>(0.15))
                                ? (best_cost * static_cast<Scalar>(0.95))
                                : best_cost;
@@ -1124,12 +1098,12 @@ namespace mpc_navigation {
     }
 
     void linearize_trajectory(size_t N) {
-      const Scalar eps        = static_cast<Scalar>(param_.ilqr.fd_eps);
-      const Scalar inv_eps    = static_cast<Scalar>(1.0) / eps;
-      const Scalar dt         = static_cast<Scalar>(param_.dt);
-      const int8_t* map_data  = (map_ && map_w_ > 0 && map_h_ > 0) ? map_->data.data() : nullptr;
-      StateMat base_lxx       = static_cast<Scalar>(2.0) * Q_cur_;
-      ControlMat base_luu     = static_cast<Scalar>(2.0) * R_mat_;
+      const Scalar eps       = static_cast<Scalar>(param_.ilqr.fd_eps);
+      const Scalar inv_eps   = static_cast<Scalar>(1.0) / eps;
+      const Scalar dt        = static_cast<Scalar>(param_.dt);
+      const int8_t* map_data = (map_ && map_w_ > 0 && map_h_ > 0) ? map_->data.data() : nullptr;
+      StateMat base_lxx      = static_cast<Scalar>(2.0) * Q_cur_;
+      ControlMat base_luu    = static_cast<Scalar>(2.0) * R_mat_;
       base_lux_.setZero();
 
       const Scalar w_du2 = static_cast<Scalar>(2.0) * u_diff_weight_;
@@ -1150,13 +1124,15 @@ namespace mpc_navigation {
       }
 
       const bool use_omp = (param_.num_threads > 1) && (!dynamics_jac_ ? (N >= 16) : (map_data != nullptr && N >= 64));
+      (void)use_omp;
 
+#ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(param_.num_threads) if (use_omp)
+#endif
       for (size_t k = 0; k < N; ++k) {
         const state_t& xk   = x_traj_[k];
         const control_t& uk = u_bar_[k];
 
-        // 1. 運動学ヤコビアン fx, fu
         if (dynamics_jac_) {
           dynamics_jac_(xk, uk, dt, fx_[k], fu_[k]);
         } else {
@@ -1181,7 +1157,6 @@ namespace mpc_navigation {
           }
         }
 
-        // 2. 二次コスト e^T Q e + u^T R u の勾配・ヘッセ
         const state_t err = state_error(xk, x_tar_cur_);
         state_t grad_x    = is_Q_diag_ ? state_t(static_cast<Scalar>(2.0) * Q_cur_diag_.cwiseProduct(err))
                                        : state_t(static_cast<Scalar>(2.0) * (Q_cur_ * err));
@@ -1189,7 +1164,6 @@ namespace mpc_navigation {
                                        : control_t(static_cast<Scalar>(2.0) * (R_mat_ * uk));
         StateMat hess_xx  = base_lxx;
 
-        // 2b. 入力変化率コスト w_du * (u_k - v_k)^2 の勾配
         if (u_diff_weight_ > static_cast<Scalar>(0.0)) {
           for (size_t j = 0; j < DIM_U; ++j) {
             if (fixed_u[j] || vel_state_idx_[j] >= DIM_X) continue;
@@ -1201,10 +1175,8 @@ namespace mpc_navigation {
           }
         }
 
-        // 3. 障害物コストの勾配・Gauss-Newton ヘッセ
         add_map_obstacle_derivatives(xk, map_data, grad_x, hess_xx);
 
-        // 4. カスタム追加ステージコスト（指定時のみ）
         if (extra_stage_cost_) {
           const Scalar c_ext0 = extra_stage_cost_(k, xk, uk, x_tar_cur_, map_);
           state_t grad_ext_x  = state_t::Zero();
@@ -1224,7 +1196,6 @@ namespace mpc_navigation {
           }
         }
 
-        // 固定入力軸（例: 対向二輪の vy）の数値安定化
         for (size_t j = 0; j < DIM_U; ++j) {
           if (fixed_u[j]) {
             const Eigen::Index ij = static_cast<Eigen::Index>(j);
@@ -1274,7 +1245,6 @@ namespace mpc_navigation {
         const state_t qx   = lx_[k] + fx_[k].transpose() * Vx;
         const control_t qu = lu_[k] + fu_[k].transpose() * Vx;
 
-        // 共通項 Vxx * fx_[k], Vxx * fu_[k] を再利用して行列積を削減
         const StateMat Vxx_fx = Vxx * fx_[k];
         const FuMat Vxx_fu    = Vxx * fu_[k];
 
@@ -1282,7 +1252,6 @@ namespace mpc_navigation {
         const ControlMat quu = luu_[k] + fu_[k].transpose() * Vxx_fu + reg_eye;
         const LuxMat qux     = base_lux_ + fu_[k].transpose() * Vxx_fx;
 
-        // Box-iLQR: 上下限に張り付いた自由度を検出し、残りの自由軸に対して厳密に解く
         bool any_box_clamped = false;
         std::array<bool, DIM_U> box_clamped{};
         for (size_t j = 0; j < DIM_U; ++j) {
@@ -1303,7 +1272,6 @@ namespace mpc_navigation {
           k_ff_[k] = -llt.solve(qu);
           K_fb_[k] = -llt.solve(qux);
 
-          // quu * k_ff = -qu, quu * K_fb = -qux より代数的に簡約
           Vx  = qx + qux.transpose() * k_ff_[k];
           Vxx = qxx + qux.transpose() * K_fb_[k];
         } else {
@@ -1327,7 +1295,6 @@ namespace mpc_navigation {
           k_ff_[k] = -llt.solve(qu_mod);
           K_fb_[k] = -llt.solve(qux_mod);
 
-          // クランプ時は一般形（Joseph 形）で価値関数を更新
           Vx  = qx + K_fb_[k].transpose() * (quu * k_ff_[k] + qu) + qux.transpose() * k_ff_[k];
           Vxx = qxx + K_fb_[k].transpose() * (quu * K_fb_[k] + qux) + qux.transpose() * K_fb_[k];
         }
@@ -1363,7 +1330,7 @@ namespace mpc_navigation {
     bool is_ackermann_       = false;
     bool is_holonomic_       = false;
 
-    std::shared_ptr<ext::GridMap> map_;
+    std::shared_ptr<GridMap> map_;
     Scalar map_resolution_ = static_cast<Scalar>(0.05);
     Scalar inv_2h_         = static_cast<Scalar>(10.0);
     double map_inv_res_    = 20.0;
@@ -1377,12 +1344,12 @@ namespace mpc_navigation {
     bool has_obstacles_    = false;
     Scalar d_safe_         = static_cast<Scalar>(0.45);
     std::vector<float> sdf_;
-    Scalar obstacle_cost_  = static_cast<Scalar>(2000.0);
+    Scalar obstacle_cost_ = static_cast<Scalar>(2000.0);
     std::array<Scalar, 101> obs_level_lut_{};
 
-    size_t x_idx_          = 3;
-    size_t y_idx_          = 4;
-    size_t yaw_idx_        = 5;
+    size_t x_idx_   = 3;
+    size_t y_idx_   = 4;
+    size_t yaw_idx_ = 5;
     std::array<size_t, DIM_U> vel_state_idx_{};
     bool in_terminal_zone_ = false;
     bool reverse_mode_     = false;
@@ -1417,4 +1384,4 @@ namespace mpc_navigation {
     std::vector<GainMat> K_fb_;
   };
 
-} // namespace mpc_navigation
+} // namespace mpc_nav_core

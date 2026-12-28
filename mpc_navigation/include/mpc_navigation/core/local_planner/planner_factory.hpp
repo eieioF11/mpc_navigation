@@ -8,12 +8,12 @@
 #include <unordered_map>
 #include <vector>
 
-#include "base_path_planner.hpp"
-#include "ilqr.hpp"
-#include "mppi.hpp"
-#include "param.hpp"
+#include "mpc_navigation/core/local_planner/base_path_planner.hpp"
+#include "mpc_navigation/core/local_planner/ilqr.hpp"
+#include "mpc_navigation/core/local_planner/mppi.hpp"
+#include "mpc_navigation/core/local_planner/param.hpp"
 
-namespace mpc_navigation {
+namespace mpc_nav_core {
 
   template <const size_t DIM_U, const size_t DIM_X, typename Scalar = double>
   class PlannerFactory {
@@ -75,4 +75,4 @@ namespace mpc_navigation {
     }
   };
 
-} // namespace mpc_navigation
+} // namespace mpc_nav_core

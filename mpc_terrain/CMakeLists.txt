@@ -10,7 +10,7 @@ find_package(Eigen3 REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
-find_package(common_utils REQUIRED)
+find_package(mpc_navigation REQUIRED)
 
 add_library(${PROJECT_NAME} INTERFACE)
 target_include_directories(${PROJECT_NAME} INTERFACE
@@ -22,7 +22,7 @@ ament_target_dependencies(${PROJECT_NAME} INTERFACE
   geometry_msgs
   nav_msgs
   sensor_msgs
-  common_utils
+  mpc_navigation
 )
 
 install(DIRECTORY include/
@@ -39,7 +39,7 @@ ament_export_dependencies(
   geometry_msgs
   nav_msgs
   sensor_msgs
-  common_utils
+  mpc_navigation
 )
 
 ament_package()
