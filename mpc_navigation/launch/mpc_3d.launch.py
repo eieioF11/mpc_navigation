@@ -31,6 +31,7 @@ def launch_setup(context, *args, **kwargs):
     web_host = LaunchConfiguration('web_host').perform(context)
     launch_dir = LaunchConfiguration('launch_dir').perform(context)
     rosbag_dir = LaunchConfiguration('rosbag_dir').perform(context)
+    data_log_dir = LaunchConfiguration('data_log_dir').perform(context) or os.path.join(ws_dir, 'data_log')
 
     mpc_override = {
         'use_sim_time': use_sim_time,
@@ -64,6 +65,7 @@ def launch_setup(context, *args, **kwargs):
         'web_viewer.port': web_port,
         'web_viewer.launch_dir': launch_dir,
         'web_viewer.default_rosbag_dir': rosbag_dir,
+        'web_viewer.default_data_log_dir': data_log_dir,
         'web_viewer.topic_name.pointcloud': pointcloud_topic,
         'web_viewer.topic_name.map_pointcloud': map_pointcloud_topic,
         'web_viewer.terrain.enable': True,
@@ -286,7 +288,7 @@ def launch_setup(context, *args, **kwargs):
             package='data_logger',
             executable='data_logger',
             namespace='',
-            parameters=[{'log_dir': os.path.join(ws_dir, 'data_log'), 'use_sim_time': use_sim_time}],
+            parameters=[{'log_dir': data_log_dir, 'use_sim_time': use_sim_time}],
             respawn=True,
         ),
         container,
@@ -334,5 +336,6 @@ def generate_launch_description():
         DeclareLaunchArgument('web_host', default_value='0.0.0.0'),
         DeclareLaunchArgument('launch_dir', default_value=''),
         DeclareLaunchArgument('rosbag_dir', default_value='~/rosbag'),
+        DeclareLaunchArgument('data_log_dir', default_value=''),
         OpaqueFunction(function=launch_setup),
     ])

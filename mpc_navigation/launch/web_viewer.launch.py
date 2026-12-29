@@ -21,6 +21,7 @@ def launch_setup(context, *args, **kwargs):
     web_host = LaunchConfiguration('web_host').perform(context)
     launch_dir = LaunchConfiguration('launch_dir').perform(context)
     rosbag_dir = LaunchConfiguration('rosbag_dir').perform(context)
+    data_log_dir = LaunchConfiguration('data_log_dir').perform(context)
     pointcloud_topic = LaunchConfiguration('pointcloud_topic').perform(context)
     map_pointcloud_topic = LaunchConfiguration('map_pointcloud_topic').perform(context)
 
@@ -30,6 +31,7 @@ def launch_setup(context, *args, **kwargs):
         'web_viewer.port': web_port,
         'web_viewer.launch_dir': launch_dir,
         'web_viewer.default_rosbag_dir': rosbag_dir,
+        'web_viewer.default_data_log_dir': data_log_dir,
         'web_viewer.topic_name.pointcloud': pointcloud_topic,
         'web_viewer.topic_name.map_pointcloud': map_pointcloud_topic,
     }
@@ -95,6 +97,7 @@ def generate_launch_description():
         DeclareLaunchArgument('web_host', default_value='0.0.0.0'),
         DeclareLaunchArgument('launch_dir', default_value=''),
         DeclareLaunchArgument('rosbag_dir', default_value='~/rosbag'),
+        DeclareLaunchArgument('data_log_dir', default_value=''),
         DeclareLaunchArgument('pointcloud_topic', default_value='/scan_matcher/out_points'),
         DeclareLaunchArgument('map_pointcloud_topic', default_value='/map_builder/global_map'),
         OpaqueFunction(function=launch_setup),

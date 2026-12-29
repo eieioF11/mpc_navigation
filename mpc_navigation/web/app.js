@@ -146,6 +146,10 @@
       manual_topic: "/manual/cmd_vel",
       ems: false,
       ems_available: false,
+      auto_cmd_active: false,
+      auto_cmd: { vx: 0, vy: 0, vz: 0, w: 0 },
+      manual_cmd_active: false,
+      manual_cmd: { vx: 0, vy: 0, vz: 0, w: 0 },
       holonomic: false,
       max_vx: 0.6,
       max_vy: 0.4,
@@ -208,6 +212,48 @@
         pendingDeleteNames: [],
       },
       manageSubtab: "bags",
+      dataLogMgr: {
+        dirInitialized: false,
+        dir: "",
+        defaultDir: "",
+        resolvedDir: "",
+        exists: true,
+        loggingActive: false,
+        loggerRunning: false,
+        sessions: [],
+        totalBytes: 0,
+        totalCsvs: 0,
+        emptyCount: 0,
+        diskFreeGb: 0,
+        diskTotalGb: 0,
+        selected: new Set(),
+        expanded: new Set(),
+        search: "",
+        hideEmpty: false,
+        pendingDelete: null,
+        activeSession: "",
+        activeFile: "",
+        viewMode: "plot", // "plot" | "table" | "both"
+        loading: false,
+        csv: null,
+        byteOffset: 0,
+        liveMode: false,
+        liveWaiting: false,
+        liveWindowSec: 30,
+        liveTimer: null,
+        liveInFlight: false,
+        liveLastTickMs: 0,
+        liveRowsPerSec: 0,
+        listPollTimer: null,
+        rosStreams: new Map(), // file -> { headers, csv, lastRxMs, totalRows }
+        xCol: 0,
+        selectedCols: new Set(),
+        zoomRange: null,
+        dragZoom: null,
+        hoverIdx: -1,
+        tablePage: 0,
+        tablePageSize: 200,
+      },
       cfgMgr: {
         dirInitialized: false,
         files: [],
@@ -2064,8 +2110,41 @@
       : "非常停止を作動 (/twist_bridge/ems -> true)";
     estopBanner.classList.toggle("hidden", !tw.ems);
 
-    document.getElementById("btn-twist-auto").classList.toggle("active", tw.mode !== "manual");
-    document.getElementById("btn-twist-manual").classList.toggle("active", tw.mode === "manual");
+    const autoBtn = document.getElementById("btn-twist-auto");
+    const manualBtn = document.getElementById("btn-twist-manual");
+    autoBtn.classList.toggle("active", tw.mode !== "manual");
+    manualBtn.classList.toggle("active", tw.mode === "manual");
+
+    // Inactive twist output conflict warning (MANUAL w/ /auto/cmd_vel active, or AUTO w/ /manual/cmd_vel active)
+    const warnBanner = document.getElementById("twist-warn-banner");
+    const warnText = document.getElementById("twist-warn-text");
+    const warnActionBtn = document.getElementById("btn-twist-warn-action");
+    const manualWithAutoCmd = (tw.mode === "manual") && Boolean(tw.auto_cmd_active);
+    const autoWithManualCmd = (tw.mode !== "manual") && Boolean(tw.manual_cmd_active);
+
+    autoBtn.classList.toggle("warn-pulse", manualWithAutoCmd);
+    manualBtn.classList.toggle("warn-pulse", autoWithManualCmd);
+
+    if (warnBanner && warnText && warnActionBtn) {
+      if (manualWithAutoCmd) {
+        warnText.textContent =
+          `⚠ ${tw.auto_topic} 出力中 (現在 MANUAL) — AUTO 切替時の急発進に注意`;
+        warnActionBtn.textContent = "Nav 停止 (Stop)";
+        warnActionBtn.dataset.warnAction = "stop_nav";
+        warnBanner.classList.toggle("below-estop", Boolean(tw.ems));
+        warnBanner.classList.remove("hidden");
+      } else if (autoWithManualCmd) {
+        warnText.textContent =
+          `⚠ ${tw.manual_topic} 出力中 (現在 AUTO) — MANUAL 切替時の急発進に注意`;
+        warnActionBtn.textContent = "手動0送信 (Stop)";
+        warnActionBtn.dataset.warnAction = "stop_manual";
+        warnBanner.classList.toggle("below-estop", Boolean(tw.ems));
+        warnBanner.classList.remove("hidden");
+      } else {
+        warnBanner.classList.add("hidden");
+        warnBanner.classList.remove("below-estop");
+      }
+    }
 
     const joyPad = document.getElementById("joy-pad");
     joyPad.classList.toggle("disabled", tw.ems);
@@ -2296,6 +2375,14 @@
   });
   document.getElementById("btn-estop-release").addEventListener("click", () => {
     engageEmergencyStop(false);
+  });
+  document.getElementById("btn-twist-warn-action").addEventListener("click", (e) => {
+    const act = e.currentTarget.dataset.warnAction;
+    if (act === "stop_nav") {
+      sendServerAction("stop_nav", {});
+    } else if (act === "stop_manual") {
+      stopJoystickNow(true);
+    }
   });
 
   document.getElementById("btn-twist-auto").addEventListener("click", () => switchTwistMode("auto"));
@@ -2553,6 +2640,7 @@
     }
     syncHorizonOverlayVisibility();
     syncAltitudeDockVisibility();
+    syncDataLogTimers();
     resizeAllCanvases();
   }
 
@@ -2607,6 +2695,9 @@
     scene3d.resize();
     grid2d.resize();
     renderHorizonChart();
+    if (state.activeTab === "manage" && state.system.manageSubtab === "datalog") {
+      renderDataLogPlot();
+    }
   }
 
   window.addEventListener("resize", resizeAllCanvases);
@@ -3212,6 +3303,12 @@
       case "rosbag_list":
         handleRosbagList(msg);
         break;
+      case "data_log_list":
+        handleDataLogList(msg);
+        break;
+      case "data_log_stream":
+        handleDataLogStream(msg);
+        break;
       case "config_list":
         handleConfigList(msg);
         break;
@@ -3271,6 +3368,10 @@
             manual_topic: msg.twist.manual_topic || "/manual/cmd_vel",
             ems: Boolean(msg.twist.ems),
             ems_available: Boolean(msg.twist.ems_available),
+            auto_cmd_active: Boolean(msg.twist.auto_cmd_active),
+            auto_cmd: msg.twist.auto_cmd || { vx: 0, vy: 0, vz: 0, w: 0 },
+            manual_cmd_active: Boolean(msg.twist.manual_cmd_active),
+            manual_cmd: msg.twist.manual_cmd || { vx: 0, vy: 0, vz: 0, w: 0 },
             holonomic: Boolean(msg.twist.holonomic),
             max_vx: Number(msg.twist.max_vx) || 0.6,
             max_vy: Number(msg.twist.max_vy) || 0.4,
@@ -3313,6 +3414,9 @@
         } else if (msg.id === "rosbag_delete") {
           document.getElementById("btn-delbag-confirm").disabled = false;
           closeDeleteBagsModal();
+        } else if (msg.id === "data_log_delete" || msg.id === "data_log_delete_file") {
+          document.getElementById("btn-deldlog-confirm").disabled = false;
+          closeDeleteDataLogsModal();
         } else if (msg.id === "config_save_params" || msg.id === "config_save_raw") {
           updateCfgSaveButtons();
         } else if (msg.id === "emergency_stop" && msg.success) {
@@ -3323,7 +3427,7 @@
             updateTelemetryHud();
           }
         }
-        if ((msg.id === "refresh_topics" || msg.id === "rosbag_list" || msg.id === "config_read" || msg.id === "manual_twist") && msg.success) {
+        if ((msg.id === "refresh_topics" || msg.id === "rosbag_list" || msg.id === "data_log_list" || msg.id === "config_read" || msg.id === "manual_twist") && msg.success) {
           break;
         }
         if (msg.id === "config_list" && msg.success && !state.system.cfgMgr.showListToast) {
@@ -3668,6 +3772,30 @@
         document.getElementById("bagmgr-dir-input").value = initDir;
         state.system.bagMgr.dir = initDir;
         state.system.dirInitialized = true;
+      }
+    }
+
+    if (msg.data_log) {
+      const dm = state.system.dataLogMgr;
+      const prevActive = dm.loggingActive;
+      dm.loggingActive = Boolean(msg.data_log.active);
+      if (typeof msg.data_log.logger_running === "boolean") dm.loggerRunning = msg.data_log.logger_running;
+      if (msg.data_log.default_dir) dm.defaultDir = msg.data_log.default_dir;
+      const tabDot = document.getElementById("dlog-tab-live-dot");
+      if (tabDot) tabDot.classList.toggle("hidden", !dm.loggingActive);
+      if (!dm.dirInitialized) {
+        const savedDir = localStorage.getItem("mpc_nav_data_log_dir");
+        const initDir = savedDir || msg.data_log.default_dir || msg.data_log.dir || "";
+        const inp = document.getElementById("dlog-dir-input");
+        if (inp) inp.value = initDir;
+        dm.dir = initDir;
+        dm.dirInitialized = true;
+      }
+      if (dm.loggingActive && !prevActive && state.activeTab === "manage" && state.system.manageSubtab === "datalog") {
+        requestDataLogList();
+      }
+      if (state.activeTab === "manage" && state.system.manageSubtab === "datalog") {
+        updateDataLogButtons();
       }
     }
 
@@ -4459,11 +4587,1902 @@
       el.classList.toggle("active", el.dataset.subtab === subtab);
     });
     document.getElementById("manage-panel-bags").classList.toggle("active", subtab === "bags");
+    document.getElementById("manage-panel-datalog").classList.toggle("active", subtab === "datalog");
     document.getElementById("manage-panel-params").classList.toggle("active", subtab === "params");
 
     if (subtab === "bags") requestRosbagList();
-    else if (subtab === "params") requestConfigList(false);
+    else if (subtab === "datalog") {
+      requestDataLogList();
+      requestAnimationFrame(() => renderDataLogPlot());
+    } else if (subtab === "params") requestConfigList(false);
+    syncDataLogTimers();
   }
+
+  // =========================================================================
+  // 8.6.5 Data Logger Management & Interactive CSV Viewer / Plotter
+  // =========================================================================
+  const DLOG_PALETTE = [
+    "#38bdf8", "#f59e0b", "#34d399", "#f472b6", "#a78bfa",
+    "#fb7185", "#22d3ee", "#facc15", "#60a5fa", "#4ade80",
+    "#fb923c", "#c084fc", "#2dd4bf", "#f87171",
+  ];
+
+  function getDlogSeriesColor(idx) {
+    return DLOG_PALETTE[idx % DLOG_PALETTE.length];
+  }
+
+  function buildDataLogCsvUrl(session, file, download = false, offset = null) {
+    const dm = state.system.dataLogMgr;
+    const params = new URLSearchParams();
+    if (dm.dir) params.set("dir", dm.dir);
+    params.set("session", session);
+    params.set("file", file);
+    if (download) params.set("download", "1");
+    if (offset !== null && offset !== undefined) params.set("offset", String(offset));
+    return `/api/data_log/csv?${params.toString()}`;
+  }
+
+  function isDataLogPaneVisible() {
+    return state.activeTab === "manage" && state.system.manageSubtab === "datalog";
+  }
+
+  function updateDataLogLiveUi() {
+    const dm = state.system.dataLogMgr;
+    const btn = document.getElementById("btn-dlog-live-toggle");
+    if (btn) btn.classList.toggle("active", dm.liveMode);
+    const winSel = document.getElementById("dlog-live-window");
+    if (winSel) winSel.disabled = !dm.liveMode;
+  }
+
+  const DLOG_STREAM_SESSION = "__ros_live__";
+
+  function setDataLogLiveMode(enabled) {
+    const dm = state.system.dataLogMgr;
+    dm.liveMode = Boolean(enabled);
+    if (!dm.liveMode) {
+      dm.liveWaiting = false;
+      dm.liveRowsPerSec = 0;
+    }
+    updateDataLogLiveUi();
+    syncDataLogTimers();
+    updateDataLogMeta();
+    renderDataLogPlot();
+    if (dm.liveMode && dm.activeSession && dm.activeSession !== DLOG_STREAM_SESSION && dm.activeFile) {
+      pollDataLogLiveOnce();
+    }
+  }
+
+  function syncDataLogTimers() {
+    const dm = state.system.dataLogMgr;
+    const visible = isDataLogPaneVisible();
+
+    if (visible && !dm.listPollTimer) {
+      dm.listPollTimer = setInterval(() => {
+        if (isDataLogPaneVisible() && ws && ws.readyState === WebSocket.OPEN) {
+          requestDataLogList();
+        }
+      }, 2000);
+    } else if (!visible && dm.listPollTimer) {
+      clearInterval(dm.listPollTimer);
+      dm.listPollTimer = null;
+    }
+
+    const isDiskLive = visible && dm.liveMode && Boolean(dm.activeSession && dm.activeSession !== DLOG_STREAM_SESSION && dm.activeFile);
+    if (isDiskLive && !dm.liveTimer) {
+      dm.liveTimer = setInterval(pollDataLogLiveOnce, 250);
+      pollDataLogLiveOnce();
+    } else if (!isDiskLive && dm.liveTimer) {
+      clearInterval(dm.liveTimer);
+      dm.liveTimer = null;
+    }
+  }
+
+  function findLiveDataLogTarget() {
+    const dm = state.system.dataLogMgr;
+    // 1. Actively writing disk session
+    for (const s of dm.sessions) {
+      if (!s.is_live || !Array.isArray(s.files) || s.files.length === 0) continue;
+      const liveFile = s.files.find((f) => f.is_live && f.name === "control_node.csv")
+        || s.files.find((f) => f.is_live)
+        || s.files[0];
+      if (liveFile) return { session: s.name, file: liveFile.name, live: true };
+    }
+    // 2. Direct ROS /data_logger/log stream
+    if (dm.rosStreams.size > 0) {
+      const preferred = dm.rosStreams.has("control_node.csv")
+        ? "control_node.csv"
+        : Array.from(dm.rosStreams.keys())[0];
+      return { session: DLOG_STREAM_SESSION, file: preferred, live: true };
+    }
+    // 3. Current data_logger_node session (even if paused between goals)
+    for (const s of dm.sessions) {
+      if (!s.is_current || !Array.isArray(s.files) || s.files.length === 0) continue;
+      const f = s.files.find((x) => x.name === "control_node.csv") || s.files[0];
+      if (f) return { session: s.name, file: f.name, live: true };
+    }
+    // 4. Newest non-empty session on disk
+    const newest = dm.sessions.find((s) => !s.empty && Array.isArray(s.files) && s.files.length > 0);
+    if (newest) {
+      const f = newest.files.find((x) => x.name === "control_node.csv") || newest.files[0];
+      if (f) return { session: newest.name, file: f.name, live: false };
+    }
+    return null;
+  }
+
+  function handleDataLogStream(msg) {
+    const dm = state.system.dataLogMgr;
+    if (!Array.isArray(msg.streams) || msg.streams.length === 0) return;
+
+    const nowMs = performance.now();
+    dm.loggingActive = true;
+    const tabDot = document.getElementById("dlog-tab-live-dot");
+    if (tabDot) tabDot.classList.remove("hidden");
+
+    let newStreamAdded = false;
+    let updatedActiveStream = false;
+
+    for (const st of msg.streams) {
+      if (!st || !st.file || !Array.isArray(st.rows) || st.rows.length === 0) continue;
+      let entry = dm.rosStreams.get(st.file);
+      if (!entry || (st.headers && entry.headers !== st.headers)) {
+        const csv = parseCsvText((st.headers || "time_stamp") + "\n");
+        entry = { headers: st.headers || "", csv, lastRxMs: nowMs, rateCount: 0, rateStartMs: nowMs, rowsPerSec: 0 };
+        dm.rosStreams.set(st.file, entry);
+        newStreamAdded = true;
+      }
+
+      const prevNumericLen = entry.csv.numericCols.length;
+      const prevTotalPages = Math.max(1, Math.ceil(entry.csv.rowCount / dm.tablePageSize));
+      const wasOnLastPage = dm.tablePage >= prevTotalPages - 1;
+      const added = appendCsvChunk(entry.csv, st.rows.join("\n"));
+      entry.lastRxMs = nowMs;
+      entry.rateCount += added;
+      if (nowMs - entry.rateStartMs >= 1000) {
+        entry.rowsPerSec = Math.round((entry.rateCount * 1000) / Math.max(1, nowMs - entry.rateStartMs));
+        entry.rateCount = 0;
+        entry.rateStartMs = nowMs;
+      }
+
+      // Cap memory per ROS stream to 40,000 rows by trimming oldest 5,000 when exceeded
+      if (entry.csv.rowCount > 40000) {
+        const trim = 5000;
+        entry.csv.rawRows.splice(0, trim);
+        const keep = entry.csv.rowCount - trim;
+        for (let c = 0; c < entry.csv.cols.length; c++) {
+          entry.csv.cols[c].copyWithin(0, trim, entry.csv.rowCount);
+        }
+        entry.csv.rowCount = keep;
+      }
+      entry.csv.sizeBytes = entry.csv.rowCount * Math.max(16, entry.csv.headers.length * 10);
+
+      if (dm.activeSession === DLOG_STREAM_SESSION && dm.activeFile === st.file && dm.liveMode) {
+        dm.csv = entry.csv;
+        dm.liveRowsPerSec = entry.rowsPerSec || Math.round((added * 1000) / 150);
+        if (entry.csv.numericCols.length !== prevNumericLen) {
+          if (dm.selectedCols.size === 0) dm.selectedCols = pickDefaultDataLogCols(entry.csv, dm.xCol);
+          buildDataLogAxisAndChips();
+        }
+        updatedActiveStream = true;
+        if (dm.viewMode !== "plot") {
+          const newTotalPages = Math.max(1, Math.ceil(entry.csv.rowCount / dm.tablePageSize));
+          if (wasOnLastPage) dm.tablePage = newTotalPages - 1;
+        }
+      }
+
+      // If user is currently viewing the same CSV on disk with LIVE ON, trigger immediate disk tail!
+      if (dm.liveMode && dm.activeSession && dm.activeSession !== DLOG_STREAM_SESSION && dm.activeFile === st.file) {
+        pollDataLogLiveOnce();
+      }
+    }
+
+    // If user clicked Open Live while waiting for first data, open the live ROS stream immediately!
+    if (dm.liveWaiting && dm.rosStreams.size > 0 && isDataLogPaneVisible()) {
+      dm.liveWaiting = false;
+      const preferred = dm.rosStreams.has("control_node.csv") ? "control_node.csv" : Array.from(dm.rosStreams.keys())[0];
+      openRosLiveStream(preferred);
+      return;
+    }
+
+    if (isDataLogPaneVisible()) {
+      if (newStreamAdded) {
+        renderDataLogList();
+      } else {
+        updateDataLogButtons();
+      }
+      if (updatedActiveStream) {
+        updateDataLogMeta();
+        if (dm.viewMode !== "table") renderDataLogPlot();
+        if (dm.viewMode !== "plot") renderDataLogTable();
+      }
+    }
+  }
+
+  function openRosLiveStream(file) {
+    const dm = state.system.dataLogMgr;
+    const entry = dm.rosStreams.get(file);
+    if (!entry) return;
+
+    dm.activeSession = DLOG_STREAM_SESSION;
+    dm.activeFile = file;
+    dm.liveMode = true;
+    dm.liveWaiting = false;
+    dm.csv = entry.csv;
+    dm.zoomRange = null;
+    dm.hoverIdx = -1;
+    dm.tablePage = Math.max(0, Math.ceil(entry.csv.rowCount / dm.tablePageSize) - 1);
+
+    const tsIdx = entry.csv.headers.indexOf("time_stamp");
+    dm.xCol = tsIdx >= 0 ? tsIdx : (entry.csv.numericCols.length > 0 ? entry.csv.numericCols[0] : -1);
+    dm.selectedCols = pickDefaultDataLogCols(entry.csv, dm.xCol);
+
+    document.getElementById("dlog-empty-state").classList.add("hidden");
+    document.getElementById("dlog-viewer-content").classList.remove("hidden");
+    document.getElementById("dlog-active-title").textContent = `ROS LIVE (/data_logger/log) / ${file}`;
+    const dlBtn = document.getElementById("btn-dlog-download-csv");
+    dlBtn.classList.add("hidden");
+    document.getElementById("btn-dlog-delete-active-csv").classList.add("hidden");
+    document.getElementById("btn-dlog-delete-active-session").classList.add("hidden");
+
+    updateDataLogLiveUi();
+    syncDataLogTimers();
+    updateDataLogMeta();
+    buildDataLogAxisAndChips();
+    applyDataLogViewMode(dm.viewMode);
+    renderDataLogTable();
+    renderDataLogList();
+    requestAnimationFrame(() => renderDataLogPlot());
+  }
+
+  function requestDataLogList() {
+    const dm = state.system.dataLogMgr;
+    const dirInput = document.getElementById("dlog-dir-input");
+    const raw = (dirInput.value || "").trim();
+    const dir = raw || localStorage.getItem("mpc_nav_data_log_dir") || dm.defaultDir || "";
+    if (dir) {
+      dirInput.value = dir;
+      dm.dir = dir;
+      localStorage.setItem("mpc_nav_data_log_dir", dir);
+      sendServerAction("data_log_list", { dir });
+    } else {
+      sendServerAction("data_log_list", {});
+    }
+  }
+
+  function handleDataLogList(msg) {
+    const dm = state.system.dataLogMgr;
+    if (msg.dir) {
+      dm.dir = msg.dir;
+      const inp = document.getElementById("dlog-dir-input");
+      if (inp && !inp.value) inp.value = msg.dir;
+    }
+    dm.resolvedDir = msg.resolved_dir || dm.dir;
+    dm.exists = Boolean(msg.exists);
+    if (typeof msg.logging_active === "boolean") dm.loggingActive = msg.logging_active;
+    if (typeof msg.logger_running === "boolean") dm.loggerRunning = msg.logger_running;
+    const tabDot = document.getElementById("dlog-tab-live-dot");
+    if (tabDot) tabDot.classList.toggle("hidden", !dm.loggingActive);
+    dm.sessions = Array.isArray(msg.sessions) ? msg.sessions : [];
+    dm.totalBytes = Number(msg.total_bytes) || 0;
+    dm.totalCsvs = Number(msg.total_csvs) || 0;
+    dm.emptyCount = Number(msg.empty_count) || 0;
+    dm.diskFreeGb = Number(msg.disk_free_gb) || 0;
+    dm.diskTotalGb = Number(msg.disk_total_gb) || 0;
+
+    const validSessions = new Set(dm.sessions.map((s) => s.name));
+    for (const n of Array.from(dm.selected)) {
+      if (!validSessions.has(n)) dm.selected.delete(n);
+    }
+    for (const n of Array.from(dm.expanded)) {
+      if (!validSessions.has(n)) dm.expanded.delete(n);
+    }
+
+    // If active disk file was deleted, clear viewer
+    if (dm.activeSession && dm.activeSession !== DLOG_STREAM_SESSION && dm.activeFile) {
+      const sObj = dm.sessions.find((s) => s.name === dm.activeSession);
+      const existsFile = sObj && Array.isArray(sObj.files) && sObj.files.some((f) => f.name === dm.activeFile);
+      if (!existsFile) {
+        clearDataLogViewer();
+      }
+    }
+
+    // Auto-expand live/current session when it appears, or newest non-empty on first load
+    const liveSess = dm.sessions.find((s) => (s.is_live || s.is_current) && !s.empty);
+    if (liveSess && !dm.expanded.has(liveSess.name)) {
+      dm.expanded.add(liveSess.name);
+    } else if (dm.expanded.size === 0 && dm.sessions.length > 0) {
+      const firstNonEmpty = dm.sessions.find((s) => !s.empty) || dm.sessions[0];
+      if (firstNonEmpty) dm.expanded.add(firstNonEmpty.name);
+    }
+
+    // If waiting for first live CSV, or LIVE is on and a newer live session started with the same CSV
+    if (dm.liveWaiting && liveSess && liveSess.files && liveSess.files.length > 0) {
+      dm.liveWaiting = false;
+      const targetFile = liveSess.files.find((f) => f.is_live && f.name === "control_node.csv")
+        || liveSess.files.find((f) => f.is_live)
+        || liveSess.files[0];
+      loadDataLogCsv(liveSess.name, targetFile.name, false, true);
+      return;
+    }
+    if (
+      dm.liveMode &&
+      dm.activeSession &&
+      dm.activeSession !== DLOG_STREAM_SESSION &&
+      liveSess &&
+      liveSess.is_live &&
+      liveSess.name !== dm.activeSession &&
+      liveSess.files &&
+      liveSess.files.some((f) => f.name === dm.activeFile)
+    ) {
+      loadDataLogCsv(liveSess.name, dm.activeFile, true, true);
+      return;
+    }
+
+    renderDataLogList();
+  }
+
+  function updateDataLogButtons() {
+    const dm = state.system.dataLogMgr;
+    const cnt = dm.selected.size;
+    const btn = document.getElementById("btn-dlog-delete-selected");
+    btn.textContent = `Delete Selected Dirs (${cnt})`;
+    btn.disabled = cnt === 0;
+    const emptyBtn = document.getElementById("btn-dlog-select-empty");
+    emptyBtn.textContent = dm.emptyCount > 0 ? `Select Empty (${dm.emptyCount})` : "Select Empty";
+    emptyBtn.disabled = dm.emptyCount === 0;
+    const delEmptyBtn = document.getElementById("btn-dlog-delete-empty");
+    if (delEmptyBtn) {
+      delEmptyBtn.textContent = dm.emptyCount > 0 ? `Delete Empty Dirs (${dm.emptyCount})` : "Delete Empty Dirs";
+      delEmptyBtn.disabled = dm.emptyCount === 0;
+    }
+    const openLiveBtn = document.getElementById("btn-dlog-open-live");
+    if (openLiveBtn) {
+      const target = findLiveDataLogTarget();
+      const canWait = dm.loggerRunning || dm.loggingActive;
+      openLiveBtn.disabled = !target && !canWait;
+      if (target && target.live) {
+        openLiveBtn.textContent = "● Open Live";
+        openLiveBtn.title = `Open live log: ${target.session === DLOG_STREAM_SESSION ? "ROS Stream" : target.session}/${target.file}`;
+      } else if (canWait) {
+        openLiveBtn.textContent = "● Watch Live";
+        openLiveBtn.title = "Wait for incoming data_logger stream and open automatically";
+      } else if (target) {
+        openLiveBtn.textContent = "● Open Latest";
+        openLiveBtn.title = `Open newest CSV in LIVE mode: ${target.session}/${target.file}`;
+      } else {
+        openLiveBtn.textContent = "● Open Live";
+        openLiveBtn.title = "No logs available";
+      }
+    }
+  }
+
+  function renderDataLogList() {
+    const dm = state.system.dataLogMgr;
+    const summaryEl = document.getElementById("dlog-summary");
+    const listEl = document.getElementById("dlog-session-list");
+    const prevScrollTop = listEl.scrollTop;
+
+    if (!dm.exists) {
+      summaryEl.textContent = `Directory not found: ${dm.resolvedDir}`;
+      listEl.innerHTML = `<div class="topic-empty">ディレクトリが存在しません: ${dm.resolvedDir}</div>`;
+      updateDataLogButtons();
+      return;
+    }
+
+    summaryEl.textContent =
+      `${dm.resolvedDir}  |  ${dm.sessions.length} session(s) (${dm.totalCsvs} CSV, ${dm.emptyCount} empty, ${formatBytes(dm.totalBytes)})  |  Free: ${dm.diskFreeGb.toFixed(1)} / ${dm.diskTotalGb.toFixed(1)} GB`;
+
+    const q = dm.search;
+    listEl.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    let visible = 0;
+
+    // Pinned Direct ROS /data_logger/log Live Stream card (whenever messages have arrived)
+    if (dm.rosStreams.size > 0) {
+      const streamCard = document.createElement("div");
+      streamCard.className =
+        "dlog-session-card dlog-stream-card expanded" +
+        (dm.activeSession === DLOG_STREAM_SESSION ? " active-session" : "");
+      const sHead = document.createElement("div");
+      sHead.className = "dlog-session-head";
+
+      const sInfo = document.createElement("div");
+      sInfo.className = "dlog-session-info";
+      const sTitle = document.createElement("div");
+      sTitle.className = "dlog-session-title";
+      sTitle.innerHTML = `<span class="dlog-file-live-dot"></span><span class="dlog-session-name">ROS Live Stream</span><span class="bag-badge live">/data_logger/log</span>`;
+      const sMeta = document.createElement("div");
+      sMeta.className = "bag-meta";
+      sMeta.textContent = `${dm.rosStreams.size} topic stream(s) • real-time WebSocket`;
+      sInfo.appendChild(sTitle);
+      sInfo.appendChild(sMeta);
+
+      const clearStreamBtn = document.createElement("button");
+      clearStreamBtn.className = "mini-btn";
+      clearStreamBtn.textContent = "Clear";
+      clearStreamBtn.title = "Clear in-memory live stream buffer";
+      clearStreamBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        dm.rosStreams.clear();
+        if (dm.activeSession === DLOG_STREAM_SESSION) clearDataLogViewer();
+        renderDataLogList();
+      });
+
+      sHead.appendChild(sInfo);
+      sHead.appendChild(clearStreamBtn);
+      streamCard.appendChild(sHead);
+
+      const sFiles = document.createElement("div");
+      sFiles.className = "dlog-files-list";
+      for (const [fname, entry] of dm.rosStreams.entries()) {
+        const row = document.createElement("div");
+        row.className =
+          "dlog-file-row" +
+          (dm.activeSession === DLOG_STREAM_SESSION && dm.activeFile === fname ? " active" : "");
+        row.addEventListener("click", () => openRosLiveStream(fname));
+
+        const ldot = document.createElement("span");
+        ldot.className = "dlog-file-live-dot";
+        row.appendChild(ldot);
+
+        const fnSpan = document.createElement("span");
+        fnSpan.className = "dlog-file-name";
+        fnSpan.textContent = fname;
+        fnSpan.title = fname;
+        row.appendChild(fnSpan);
+
+        const cntSpan = document.createElement("span");
+        cntSpan.className = "dlog-file-size";
+        cntSpan.textContent = `${entry.csv.rowCount.toLocaleString()} rows`;
+        row.appendChild(cntSpan);
+
+        sFiles.appendChild(row);
+      }
+      streamCard.appendChild(sFiles);
+      frag.appendChild(streamCard);
+      visible++;
+    }
+
+    for (const sess of dm.sessions) {
+      if (dm.hideEmpty && sess.empty) continue;
+      const files = Array.isArray(sess.files) ? sess.files : [];
+      if (q) {
+        const matchSess = sess.name.toLowerCase().includes(q);
+        const matchFile = files.some((f) => f.name.toLowerCase().includes(q));
+        if (!matchSess && !matchFile) continue;
+      }
+      visible++;
+
+      const isExpanded = dm.expanded.has(sess.name);
+      const isActiveSess = dm.activeSession === sess.name;
+      const card = document.createElement("div");
+      card.className =
+        "dlog-session-card" +
+        (dm.selected.has(sess.name) ? " selected" : "") +
+        (isExpanded ? " expanded" : "") +
+        (isActiveSess ? " active-session" : "");
+
+      const head = document.createElement("div");
+      head.className = "dlog-session-head";
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = dm.selected.has(sess.name);
+      cb.addEventListener("click", (e) => e.stopPropagation());
+      cb.addEventListener("change", () => {
+        if (cb.checked) dm.selected.add(sess.name);
+        else dm.selected.delete(sess.name);
+        card.classList.toggle("selected", cb.checked);
+        updateDataLogButtons();
+      });
+
+      const caret = document.createElement("span");
+      caret.className = "dlog-caret";
+      caret.textContent = files.length > 0 ? "▸" : "•";
+
+      const info = document.createElement("div");
+      info.className = "dlog-session-info";
+
+      const title = document.createElement("div");
+      title.className = "dlog-session-title";
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "dlog-session-name";
+      nameSpan.textContent = sess.name;
+      title.appendChild(nameSpan);
+
+      if (sess.is_live) {
+        const liveBadge = document.createElement("span");
+        liveBadge.className = "bag-badge live";
+        liveBadge.textContent = "LIVE";
+        title.appendChild(liveBadge);
+      } else if (sess.is_current) {
+        const curBadge = document.createElement("span");
+        curBadge.className = "bag-badge current";
+        curBadge.textContent = "CURRENT";
+        title.appendChild(curBadge);
+      }
+
+      const badge = document.createElement("span");
+      badge.className = "bag-badge" + (sess.empty ? " incomplete" : "");
+      if (sess.empty) {
+        badge.textContent = "EMPTY DIR";
+      } else if (files.length > 0 && sess.other_count > 0) {
+        badge.textContent = `${files.length} CSV +${sess.other_count}`;
+      } else if (files.length > 0) {
+        badge.textContent = `${files.length} CSV`;
+      } else {
+        badge.textContent = `${sess.other_count || 0} files`;
+      }
+      title.appendChild(badge);
+
+      const meta = document.createElement("div");
+      meta.className = "bag-meta";
+      meta.innerHTML = `<span class="bag-size">${formatBytes(sess.size_bytes)}</span><span>${sess.modified || "-"}</span>`;
+
+      info.appendChild(title);
+      info.appendChild(meta);
+
+      const delBtn = document.createElement("button");
+      delBtn.className = "mini-btn danger";
+      delBtn.textContent = "Delete Dir";
+      delBtn.title = "このセッションディレクトリごと削除";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openDeleteDataLogsModal({ mode: "sessions", names: [sess.name] });
+      });
+
+      head.addEventListener("click", () => {
+        if (files.length === 0) {
+          cb.checked = !cb.checked;
+          cb.dispatchEvent(new Event("change"));
+          return;
+        }
+        if (dm.expanded.has(sess.name)) {
+          dm.expanded.delete(sess.name);
+        } else {
+          dm.expanded.add(sess.name);
+          if (dm.activeSession !== sess.name) {
+            loadDataLogCsv(sess.name, files[0].name);
+          }
+        }
+        renderDataLogList();
+      });
+
+      head.appendChild(cb);
+      head.appendChild(caret);
+      head.appendChild(info);
+      head.appendChild(delBtn);
+      card.appendChild(head);
+
+      if (files.length > 0) {
+        const filesWrap = document.createElement("div");
+        filesWrap.className = "dlog-files-list" + (isExpanded ? "" : " hidden");
+        for (const f of files) {
+          const row = document.createElement("div");
+          row.className = "dlog-file-row" + (dm.activeSession === sess.name && dm.activeFile === f.name ? " active" : "");
+          row.addEventListener("click", () => loadDataLogCsv(sess.name, f.name));
+
+          if (f.is_live) {
+            const ldot = document.createElement("span");
+            ldot.className = "dlog-file-live-dot";
+            ldot.title = "Currently recording";
+            row.appendChild(ldot);
+          }
+
+          const fname = document.createElement("span");
+          fname.className = "dlog-file-name";
+          fname.title = f.name;
+          fname.textContent = f.name;
+
+          const fsize = document.createElement("span");
+          fsize.className = "dlog-file-size";
+          fsize.textContent = formatBytes(f.size_bytes);
+
+          const dlA = document.createElement("a");
+          dlA.className = "dlog-file-btn";
+          dlA.href = buildDataLogCsvUrl(sess.name, f.name, true);
+          dlA.download = `${sess.name}_${f.name}`;
+          dlA.title = "Download CSV";
+          dlA.textContent = "↓";
+          dlA.addEventListener("click", (e) => e.stopPropagation());
+
+          const fDel = document.createElement("button");
+          fDel.type = "button";
+          fDel.className = "dlog-file-btn danger";
+          fDel.title = "Delete CSV file";
+          fDel.textContent = "×";
+          fDel.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openDeleteDataLogsModal({ mode: "file", session: sess.name, file: f.name, sizeBytes: f.size_bytes });
+          });
+
+          row.appendChild(fname);
+          row.appendChild(fsize);
+          row.appendChild(dlA);
+          row.appendChild(fDel);
+          filesWrap.appendChild(row);
+        }
+        card.appendChild(filesWrap);
+      }
+
+      frag.appendChild(card);
+    }
+
+    if (visible === 0) {
+      const empty = document.createElement("div");
+      empty.className = "topic-empty";
+      empty.textContent =
+        dm.sessions.length === 0 ? "このディレクトリに data_logger ログはありません。" : "条件に一致するセッションがありません。";
+      listEl.appendChild(empty);
+    } else {
+      listEl.appendChild(frag);
+    }
+    listEl.scrollTop = prevScrollTop;
+    updateDataLogButtons();
+  }
+
+  function clearDataLogViewer() {
+    const dm = state.system.dataLogMgr;
+    dm.activeSession = "";
+    dm.activeFile = "";
+    dm.csv = null;
+    dm.byteOffset = 0;
+    dm.liveMode = false;
+    dm.zoomRange = null;
+    dm.hoverIdx = -1;
+    updateDataLogLiveUi();
+    syncDataLogTimers();
+    document.getElementById("dlog-empty-state").classList.remove("hidden");
+    document.getElementById("dlog-viewer-content").classList.add("hidden");
+  }
+
+  function parseCsvText(text) {
+    const lines = text.split(/\r?\n/);
+    let headerIdx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].trim().length > 0) {
+        headerIdx = i;
+        break;
+      }
+    }
+    if (headerIdx < 0) {
+      return { headers: [], numericCols: [], cols: [], rawRows: [], rowCount: 0, capacity: 0 };
+    }
+
+    const headers = lines[headerIdx].split(",").map((s) => s.trim());
+    const nCols = headers.length;
+    const rawRows = [];
+    for (let i = headerIdx + 1; i < lines.length; i++) {
+      const ln = lines[i].trim();
+      if (!ln) continue;
+      rawRows.push(ln.split(","));
+    }
+
+    const rowCount = rawRows.length;
+    const capacity = Math.max(rowCount, 1024);
+    const cols = new Array(nCols);
+    const numericCols = [];
+    for (let c = 0; c < nCols; c++) {
+      const arr = new Float64Array(capacity);
+      let finiteCnt = 0;
+      for (let r = 0; r < rowCount; r++) {
+        const s = rawRows[r][c];
+        if (s !== undefined && s !== "") {
+          const v = Number(s);
+          if (Number.isFinite(v)) {
+            arr[r] = v;
+            finiteCnt++;
+          } else {
+            arr[r] = NaN;
+          }
+        } else {
+          arr[r] = NaN;
+        }
+      }
+      cols[c] = arr;
+      if (finiteCnt > 0) numericCols.push(c);
+    }
+    return { headers, numericCols, cols, rawRows, rowCount, capacity };
+  }
+
+  function appendCsvChunk(csv, chunkText) {
+    if (!csv || !chunkText) return 0;
+    const lines = chunkText.split(/\r?\n/);
+    const newRows = [];
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i].trim();
+      if (!ln) continue;
+      newRows.push(ln.split(","));
+    }
+    if (newRows.length === 0) return 0;
+
+    const nCols = csv.headers.length;
+    const oldCount = csv.rowCount;
+    const newCount = oldCount + newRows.length;
+    if (newCount > csv.capacity) {
+      const newCap = Math.max(csv.capacity * 2, newCount, 1024);
+      for (let c = 0; c < nCols; c++) {
+        const grown = new Float64Array(newCap);
+        grown.set(csv.cols[c].subarray(0, oldCount));
+        csv.cols[c] = grown;
+      }
+      csv.capacity = newCap;
+    }
+
+    const numericSet = new Set(csv.numericCols);
+    let addedNumericCol = false;
+    for (let i = 0; i < newRows.length; i++) {
+      const row = newRows[i];
+      csv.rawRows.push(row);
+      const r = oldCount + i;
+      for (let c = 0; c < nCols; c++) {
+        const s = row[c];
+        if (s !== undefined && s !== "") {
+          const v = Number(s);
+          if (Number.isFinite(v)) {
+            csv.cols[c][r] = v;
+            if (!numericSet.has(c)) {
+              numericSet.add(c);
+              addedNumericCol = true;
+            }
+          } else {
+            csv.cols[c][r] = NaN;
+          }
+        } else {
+          csv.cols[c][r] = NaN;
+        }
+      }
+    }
+    csv.rowCount = newCount;
+    if (addedNumericCol) {
+      csv.numericCols = Array.from(numericSet).sort((a, b) => a - b);
+    }
+    return newRows.length;
+  }
+
+  function updateDataLogMeta() {
+    const dm = state.system.dataLogMgr;
+    const csv = dm.csv;
+    const el = document.getElementById("dlog-active-meta");
+    if (!el || !csv) return;
+    const metaParts = [
+      `${csv.rowCount.toLocaleString()} rows`,
+      `${csv.headers.length} cols`,
+      formatBytes(csv.sizeBytes || 0),
+    ];
+    const tsIdx = csv.headers.indexOf("time_stamp");
+    if (tsIdx >= 0 && csv.rowCount >= 2) {
+      const t0 = csv.cols[tsIdx][0];
+      const t1 = csv.cols[tsIdx][csv.rowCount - 1];
+      if (Number.isFinite(t0) && Number.isFinite(t1)) {
+        metaParts.push(`t: ${t0.toFixed(2)}s → ${t1.toFixed(2)}s (Δ${(t1 - t0).toFixed(2)}s)`);
+      }
+    }
+    if (dm.liveMode) {
+      if (dm.liveRowsPerSec > 0) {
+        metaParts.push(`● LIVE (+${dm.liveRowsPerSec}/s)`);
+      } else {
+        metaParts.push("● LIVE (waiting for new rows)");
+      }
+    }
+    el.textContent = metaParts.join("  •  ");
+  }
+
+  async function pollDataLogLiveOnce() {
+    const dm = state.system.dataLogMgr;
+    if (!dm.liveMode || dm.liveInFlight || dm.loading || !dm.activeSession || dm.activeSession === DLOG_STREAM_SESSION || !dm.activeFile || !dm.csv) return;
+    if (!isDataLogPaneVisible()) return;
+
+    const reqSession = dm.activeSession;
+    const reqFile = dm.activeFile;
+    const reqOffset = dm.byteOffset;
+    dm.liveInFlight = true;
+    try {
+      const resp = await fetch(buildDataLogCsvUrl(reqSession, reqFile, false, reqOffset), { cache: "no-store" });
+      if (!resp.ok) return;
+      if (dm.activeSession !== reqSession || dm.activeFile !== reqFile || !dm.csv) return;
+
+      if (resp.headers.get("X-Truncated") === "1") {
+        dm.liveInFlight = false;
+        loadDataLogCsv(reqSession, reqFile, true, true);
+        return;
+      }
+
+      const newSizeHdr = resp.headers.get("X-File-Size");
+      const text = await resp.text();
+      if (dm.activeSession !== reqSession || dm.activeFile !== reqFile || !dm.csv) return;
+
+      const nowMs = performance.now();
+      const dtSec = dm.liveLastTickMs > 0 ? Math.max(0.1, (nowMs - dm.liveLastTickMs) / 1000) : 0.25;
+      dm.liveLastTickMs = nowMs;
+
+      // Fallback if server doesn't send X-File-Size (e.g., older binary or stripped headers)
+      if (newSizeHdr === null) {
+        const fullSize = new Blob([text]).size;
+        if (fullSize !== dm.csv.sizeBytes && text.length > 0) {
+          const prevRows = dm.csv.rowCount;
+          const prevTotalPages = Math.max(1, Math.ceil(prevRows / dm.tablePageSize));
+          const wasOnLastPage = dm.tablePage >= prevTotalPages - 1;
+          const reparsed = parseCsvText(text);
+          reparsed.sizeBytes = fullSize;
+          dm.csv = reparsed;
+          dm.byteOffset = fullSize;
+          const added = Math.max(0, reparsed.rowCount - prevRows);
+          dm.liveRowsPerSec = added > 0 ? Math.round(added / dtSec) : 0;
+          if (dm.selectedCols.size === 0 && reparsed.numericCols.length > 0) {
+            dm.selectedCols = pickDefaultDataLogCols(reparsed, dm.xCol);
+            buildDataLogAxisAndChips();
+          }
+          updateDataLogMeta();
+          if (dm.viewMode !== "table") renderDataLogPlot();
+          if (dm.viewMode !== "plot") {
+            const newTotalPages = Math.max(1, Math.ceil(dm.csv.rowCount / dm.tablePageSize));
+            if (wasOnLastPage) dm.tablePage = newTotalPages - 1;
+            renderDataLogTable();
+          }
+        } else {
+          dm.liveRowsPerSec = 0;
+          updateDataLogMeta();
+        }
+        return;
+      }
+
+      const parsedSz = Number(newSizeHdr);
+      if (Number.isFinite(parsedSz) && parsedSz >= 0) {
+        dm.byteOffset = parsedSz;
+        dm.csv.sizeBytes = parsedSz;
+      }
+
+      if (text.length > 0) {
+        const prevTotalPages = Math.max(1, Math.ceil(dm.csv.rowCount / dm.tablePageSize));
+        const wasOnLastPage = dm.tablePage >= prevTotalPages - 1;
+        const hadNoHeaders = dm.csv.headers.length === 0;
+        if (hadNoHeaders) {
+          dm.liveInFlight = false;
+          loadDataLogCsv(reqSession, reqFile, true, true);
+          return;
+        }
+        const prevNumericLen = dm.csv.numericCols.length;
+        const added = appendCsvChunk(dm.csv, text);
+        dm.liveRowsPerSec = added > 0 ? Math.round(added / dtSec) : 0;
+        if (added > 0) {
+          if (dm.csv.numericCols.length !== prevNumericLen) {
+            if (dm.selectedCols.size === 0) {
+              dm.selectedCols = pickDefaultDataLogCols(dm.csv, dm.xCol);
+            }
+            buildDataLogAxisAndChips();
+          }
+          updateDataLogMeta();
+          if (dm.viewMode !== "table") renderDataLogPlot();
+          if (dm.viewMode !== "plot") {
+            const newTotalPages = Math.max(1, Math.ceil(dm.csv.rowCount / dm.tablePageSize));
+            if (wasOnLastPage) dm.tablePage = newTotalPages - 1;
+            renderDataLogTable();
+          }
+        }
+      } else if (dm.liveRowsPerSec !== 0) {
+        dm.liveRowsPerSec = 0;
+        updateDataLogMeta();
+      }
+    } catch {
+      // Transient network error while polling; retry next tick
+    } finally {
+      dm.liveInFlight = false;
+    }
+  }
+
+  function pickDefaultDataLogCols(csv, xCol) {
+    const sel = new Set();
+    const preferred = ["vx", "u_vx", "w", "u_w", "target_dist", "vel", "angular"];
+    for (const name of preferred) {
+      const idx = csv.headers.indexOf(name);
+      if (idx >= 0 && idx !== xCol && csv.numericCols.includes(idx)) {
+        sel.add(idx);
+        if (sel.size >= 4) break;
+      }
+    }
+    if (sel.size === 0) {
+      for (const idx of csv.numericCols) {
+        if (idx === xCol) continue;
+        sel.add(idx);
+        if (sel.size >= 4) break;
+      }
+    }
+    return sel;
+  }
+
+  async function loadDataLogCsv(session, file, preserveSelection = false, forceLive = null) {
+    const dm = state.system.dataLogMgr;
+    const sameFile = preserveSelection && dm.activeSession === session && dm.activeFile === file;
+    const prevSelectedNames = sameFile && dm.csv ? Array.from(dm.selectedCols).map((i) => dm.csv.headers[i]) : null;
+    const prevXName = sameFile && dm.csv && dm.xCol >= 0 ? dm.csv.headers[dm.xCol] : null;
+    const prevXIdxMode = sameFile && dm.xCol === -1;
+
+    dm.activeSession = session;
+    dm.activeFile = file;
+    dm.expanded.add(session);
+    dm.loading = true;
+    dm.liveWaiting = false;
+    dm.liveRowsPerSec = 0;
+    dm.byteOffset = 0;
+
+    // Auto-enable LIVE mode when opening a live or current session's CSV (or respect explicit forceLive)
+    if (forceLive !== null) {
+      dm.liveMode = Boolean(forceLive);
+    } else if (!sameFile) {
+      const sessObj = dm.sessions.find((s) => s.name === session);
+      const fileObj = sessObj && Array.isArray(sessObj.files) ? sessObj.files.find((f) => f.name === file) : null;
+      dm.liveMode = Boolean((fileObj && fileObj.is_live) || (sessObj && (sessObj.is_live || sessObj.is_current)));
+    }
+    updateDataLogLiveUi();
+    syncDataLogTimers();
+    renderDataLogList();
+
+    document.getElementById("dlog-empty-state").classList.add("hidden");
+    document.getElementById("dlog-viewer-content").classList.remove("hidden");
+    document.getElementById("dlog-active-title").textContent = `${session} / ${file}`;
+    document.getElementById("dlog-active-meta").textContent = "Loading CSV...";
+
+    const dlBtn = document.getElementById("btn-dlog-download-csv");
+    dlBtn.classList.remove("hidden");
+    dlBtn.href = buildDataLogCsvUrl(session, file, true);
+    dlBtn.download = `${session}_${file}`;
+    document.getElementById("btn-dlog-delete-active-csv").classList.remove("hidden");
+    document.getElementById("btn-dlog-delete-active-session").classList.remove("hidden");
+
+    try {
+      const resp = await fetch(buildDataLogCsvUrl(session, file, false), { cache: "no-store" });
+      if (!resp.ok) {
+        const errText = await resp.text();
+        throw new Error(errText || `HTTP ${resp.status}`);
+      }
+      const hdrSize = resp.headers.get("X-File-Size");
+      const text = await resp.text();
+      if (dm.activeSession !== session || dm.activeFile !== file) return;
+
+      const parsed = parseCsvText(text);
+      const parsedByteSize = hdrSize !== null && Number.isFinite(Number(hdrSize)) ? Number(hdrSize) : new Blob([text]).size;
+      parsed.sizeBytes = parsedByteSize;
+      dm.byteOffset = parsedByteSize;
+      dm.csv = parsed;
+      dm.zoomRange = null;
+      dm.hoverIdx = -1;
+      dm.tablePage = dm.liveMode ? Math.max(0, Math.ceil(parsed.rowCount / dm.tablePageSize) - 1) : 0;
+
+      // Determine X axis column (keep time_stamp even when file currently has 0 data rows!)
+      let xCol = parsed.headers.indexOf("time_stamp");
+      if (xCol < 0) {
+        xCol = parsed.numericCols.length > 0 ? parsed.numericCols[0] : -1;
+      }
+      if (prevXIdxMode) {
+        xCol = -1;
+      } else if (prevXName) {
+        const idx = parsed.headers.indexOf(prevXName);
+        if (idx >= 0 && parsed.numericCols.includes(idx)) xCol = idx;
+      }
+      dm.xCol = xCol;
+
+      if (prevSelectedNames && prevSelectedNames.length > 0) {
+        dm.selectedCols = new Set();
+        for (const name of prevSelectedNames) {
+          const idx = parsed.headers.indexOf(name);
+          if (idx >= 0 && idx !== dm.xCol && parsed.numericCols.includes(idx)) dm.selectedCols.add(idx);
+        }
+      } else {
+        dm.selectedCols = pickDefaultDataLogCols(parsed, dm.xCol);
+      }
+
+      updateDataLogMeta();
+      buildDataLogAxisAndChips();
+      applyDataLogViewMode(dm.viewMode);
+      renderDataLogTable();
+      syncDataLogTimers();
+      requestAnimationFrame(() => renderDataLogPlot());
+    } catch (err) {
+      document.getElementById("dlog-active-meta").textContent = `Load error: ${err.message}`;
+      showToast(`CSV 読み込みエラー: ${err.message}`, "error");
+    } finally {
+      dm.loading = false;
+    }
+  }
+
+  function buildDataLogAxisAndChips() {
+    const dm = state.system.dataLogMgr;
+    const csv = dm.csv;
+    if (!csv) return;
+
+    const xSel = document.getElementById("dlog-x-select");
+    xSel.innerHTML = "";
+    const idxOpt = document.createElement("option");
+    idxOpt.value = "-1";
+    idxOpt.textContent = "row_index";
+    xSel.appendChild(idxOpt);
+    for (const c of csv.numericCols) {
+      const opt = document.createElement("option");
+      opt.value = String(c);
+      opt.textContent = csv.headers[c];
+      xSel.appendChild(opt);
+    }
+    xSel.value = String(dm.xCol);
+
+    const hasXY = csv.headers.includes("x_t") && csv.headers.includes("y_t");
+    document.getElementById("btn-dlog-xy-preset").classList.toggle("hidden", !hasXY);
+
+    const chipsEl = document.getElementById("dlog-series-chips");
+    chipsEl.innerHTML = "";
+    let colorIdx = 0;
+    for (const c of csv.numericCols) {
+      if (c === dm.xCol) continue;
+      const color = getDlogSeriesColor(colorIdx++);
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "dlog-chip" + (dm.selectedCols.has(c) ? " active" : "");
+      chip.style.setProperty("--chip-color", color);
+      chip.dataset.col = String(c);
+      chip.innerHTML = `<span class="dlog-chip-dot"></span><span>${csv.headers[c]}</span>`;
+      chip.addEventListener("click", () => {
+        if (dm.selectedCols.has(c)) dm.selectedCols.delete(c);
+        else dm.selectedCols.add(c);
+        chip.classList.toggle("active", dm.selectedCols.has(c));
+        renderDataLogPlot();
+      });
+      chipsEl.appendChild(chip);
+    }
+  }
+
+  function applyDataLogViewMode(mode) {
+    const dm = state.system.dataLogMgr;
+    dm.viewMode = mode;
+    document.querySelectorAll("#dlog-mode-pill button").forEach((b) => {
+      b.classList.toggle("active", b.dataset.dlogMode === mode);
+    });
+    const plotSec = document.getElementById("dlog-plot-section");
+    const tableSec = document.getElementById("dlog-table-section");
+    plotSec.classList.toggle("hidden", mode === "table");
+    tableSec.classList.toggle("hidden", mode === "plot");
+    if (mode !== "table") {
+      requestAnimationFrame(() => renderDataLogPlot());
+    }
+  }
+
+  function getDlogXValue(csv, xCol, r) {
+    return xCol < 0 ? r : csv.cols[xCol][r];
+  }
+
+  function isMonotonicX(csv, xCol) {
+    if (xCol < 0) return true;
+    const arr = csv.cols[xCol];
+    const n = csv.rowCount;
+    if (n <= 2) return true;
+    const step = Math.max(1, Math.floor(n / 200));
+    let prev = -Infinity;
+    for (let i = 0; i < n; i += step) {
+      const v = arr[i];
+      if (!Number.isFinite(v)) continue;
+      if (v < prev - 1e-9) return false;
+      prev = v;
+    }
+    return true;
+  }
+
+  function computeDataLogPlotBounds() {
+    const dm = state.system.dataLogMgr;
+    const csv = dm.csv;
+    if (!csv || csv.rowCount === 0) return null;
+
+    const n = csv.rowCount;
+    const monotonic = isMonotonicX(csv, dm.xCol);
+    let xMin = Infinity, xMax = -Infinity;
+    if (dm.zoomRange) {
+      xMin = dm.zoomRange.xMin;
+      xMax = dm.zoomRange.xMax;
+    } else {
+      for (let r = 0; r < n; r++) {
+        const xv = getDlogXValue(csv, dm.xCol, r);
+        if (!Number.isFinite(xv)) continue;
+        if (xv < xMin) xMin = xv;
+        if (xv > xMax) xMax = xv;
+      }
+      if (monotonic && dm.liveMode && dm.liveWindowSec > 0 && Number.isFinite(xMax) && Number.isFinite(xMin)) {
+        const winStart = xMax - dm.liveWindowSec;
+        if (winStart > xMin) xMin = winStart;
+      }
+    }
+    if (!Number.isFinite(xMin) || !Number.isFinite(xMax)) return null;
+    if (Math.abs(xMax - xMin) < 1e-9) {
+      xMin -= 0.5;
+      xMax += 0.5;
+    }
+
+    const activeCols = [];
+    let colorIdx = 0;
+    for (const c of csv.numericCols) {
+      if (c === dm.xCol) continue;
+      const color = getDlogSeriesColor(colorIdx++);
+      if (dm.selectedCols.has(c)) activeCols.push({ col: c, name: csv.headers[c], color });
+    }
+
+    let yMin = Infinity, yMax = -Infinity;
+    const stats = activeCols.map((s) => ({
+      ...s,
+      min: Infinity,
+      max: -Infinity,
+      sum: 0,
+      count: 0,
+      last: NaN,
+    }));
+
+    for (let r = 0; r < n; r++) {
+      const xv = getDlogXValue(csv, dm.xCol, r);
+      if (!Number.isFinite(xv) || xv < xMin || xv > xMax) continue;
+      for (let k = 0; k < stats.length; k++) {
+        const yv = csv.cols[stats[k].col][r];
+        if (!Number.isFinite(yv)) continue;
+        if (yv < yMin) yMin = yv;
+        if (yv > yMax) yMax = yv;
+        if (yv < stats[k].min) stats[k].min = yv;
+        if (yv > stats[k].max) stats[k].max = yv;
+        stats[k].sum += yv;
+        stats[k].count++;
+        stats[k].last = yv;
+      }
+    }
+
+    if (!Number.isFinite(yMin) || !Number.isFinite(yMax)) {
+      yMin = -1;
+      yMax = 1;
+    } else if (Math.abs(yMax - yMin) < 1e-9) {
+      const pad = Math.max(0.5, Math.abs(yMin) * 0.1);
+      yMin -= pad;
+      yMax += pad;
+    } else {
+      const pad = (yMax - yMin) * 0.08;
+      yMin -= pad;
+      yMax += pad;
+    }
+
+    return { xMin, xMax, yMin, yMax, stats, monotonic };
+  }
+
+  function renderDataLogStats(stats) {
+    const strip = document.getElementById("dlog-stats-strip");
+    if (!stats || stats.length === 0) {
+      strip.innerHTML = `<span style="color:var(--text-dim)">列チップをクリックしてプロット対象を選択してください</span>`;
+      return;
+    }
+    strip.innerHTML = stats
+      .map((s) => {
+        if (s.count === 0) {
+          return `<div class="dlog-stat-item"><span class="dlog-chip-dot" style="opacity:1;background:${s.color}"></span><span class="dlog-stat-name">${s.name}</span><span>no data</span></div>`;
+        }
+        const mean = s.sum / s.count;
+        return `<div class="dlog-stat-item"><span class="dlog-chip-dot" style="opacity:1;background:${s.color}"></span><span class="dlog-stat-name">${s.name}</span><span>min:${s.min.toFixed(3)} max:${s.max.toFixed(3)} avg:${mean.toFixed(3)} last:${s.last.toFixed(3)}</span></div>`;
+      })
+      .join("");
+  }
+
+  function renderDataLogPlot() {
+    const dm = state.system.dataLogMgr;
+    const csv = dm.csv;
+    const wrap = document.getElementById("dlog-canvas-wrap");
+    const canvas = document.getElementById("canvas-dlog-plot");
+    if (!wrap || !canvas || !csv || dm.viewMode === "table") return;
+
+    const rect = wrap.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.floor(rect.width);
+    const h = Math.floor(rect.height);
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+
+    const ctx = canvas.getContext("2d");
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // Background
+    ctx.fillStyle = "#0d1118";
+    ctx.fillRect(0, 0, w, h);
+
+    const padL = 58, padR = 16, padT = 14, padB = 28;
+    const plotW = Math.max(10, w - padL - padR);
+    const plotH = Math.max(10, h - padT - padB);
+
+    const bounds = computeDataLogPlotBounds();
+    dm._lastPlotGeom = bounds ? { padL, padR, padT, padB, plotW, plotH, w, h, bounds } : null;
+
+    document.getElementById("btn-dlog-reset-zoom").disabled = !dm.zoomRange;
+
+    if (!bounds || csv.rowCount === 0) {
+      ctx.fillStyle = "#64748b";
+      ctx.font = "12px monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("No numeric data to plot", w / 2, h / 2);
+      renderDataLogStats([]);
+      ctx.restore();
+      return;
+    }
+
+    renderDataLogStats(bounds.stats);
+
+    const { xMin, xMax, yMin, yMax, stats, monotonic } = bounds;
+    const toPxX = (x) => padL + ((x - xMin) / (xMax - xMin)) * plotW;
+    const toPxY = (y) => padT + (1 - (y - yMin) / (yMax - yMin)) * plotH;
+
+    // Gridlines & axis labels
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+    ctx.lineWidth = 1;
+    ctx.font = "10.5px monospace";
+    ctx.fillStyle = "#94a3b8";
+
+    const yTicks = 5;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i <= yTicks; i++) {
+      const frac = i / yTicks;
+      const yVal = yMin + frac * (yMax - yMin);
+      const py = padT + (1 - frac) * plotH;
+      ctx.beginPath();
+      ctx.moveTo(padL, py);
+      ctx.lineTo(padL + plotW, py);
+      ctx.stroke();
+      ctx.fillText(Math.abs(yVal) >= 1000 ? yVal.toExponential(1) : yVal.toFixed(2), padL - 6, py);
+    }
+
+    // Zero line highlight if inside y range
+    if (yMin < 0 && yMax > 0) {
+      const py0 = toPxY(0);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+      ctx.beginPath();
+      ctx.moveTo(padL, py0);
+      ctx.lineTo(padL + plotW, py0);
+      ctx.stroke();
+    }
+
+    const xTicks = Math.max(3, Math.min(8, Math.floor(plotW / 95)));
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+    for (let i = 0; i <= xTicks; i++) {
+      const frac = i / xTicks;
+      const xVal = xMin + frac * (xMax - xMin);
+      const px = padL + frac * plotW;
+      ctx.beginPath();
+      ctx.moveTo(px, padT);
+      ctx.lineTo(px, padT + plotH);
+      ctx.stroke();
+      ctx.fillText(dm.xCol < 0 ? String(Math.round(xVal)) : xVal.toFixed(2), px, padT + plotH + 6);
+    }
+
+    // Plot border
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.28)";
+    ctx.strokeRect(padL, padT, plotW, plotH);
+
+    // Clip plot area and draw series
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL, padT, plotW, plotH);
+    ctx.clip();
+
+    const n = csv.rowCount;
+    for (const s of stats) {
+      const yArr = csv.cols[s.col];
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+
+      if (monotonic && n > plotW * 2) {
+        // Min-max per-pixel envelope decimation for huge monotonic CSVs
+        const buckets = Math.max(1, Math.floor(plotW));
+        const bMin = new Float64Array(buckets);
+        const bMax = new Float64Array(buckets);
+        const bHas = new Uint8Array(buckets);
+        bMin.fill(Infinity);
+        bMax.fill(-Infinity);
+
+        for (let r = 0; r < n; r++) {
+          const xv = getDlogXValue(csv, dm.xCol, r);
+          if (!Number.isFinite(xv) || xv < xMin || xv > xMax) continue;
+          const yv = yArr[r];
+          if (!Number.isFinite(yv)) continue;
+          const b = Math.min(buckets - 1, Math.max(0, Math.floor(((xv - xMin) / (xMax - xMin)) * buckets)));
+          if (yv < bMin[b]) bMin[b] = yv;
+          if (yv > bMax[b]) bMax[b] = yv;
+          bHas[b] = 1;
+        }
+
+        let started = false;
+        for (let b = 0; b < buckets; b++) {
+          if (!bHas[b]) continue;
+          const px = padL + b + 0.5;
+          const py1 = toPxY(bMin[b]);
+          const py2 = toPxY(bMax[b]);
+          if (!started) {
+            ctx.moveTo(px, py1);
+            if (Math.abs(py2 - py1) > 0.5) ctx.lineTo(px, py2);
+            started = true;
+          } else {
+            ctx.lineTo(px, py1);
+            if (Math.abs(py2 - py1) > 0.5) ctx.lineTo(px, py2);
+          }
+        }
+      } else {
+        let started = false;
+        for (let r = 0; r < n; r++) {
+          const xv = getDlogXValue(csv, dm.xCol, r);
+          const yv = yArr[r];
+          if (!Number.isFinite(xv) || !Number.isFinite(yv)) {
+            started = false;
+            continue;
+          }
+          if (monotonic && (xv < xMin || xv > xMax)) continue;
+          const px = toPxX(xv);
+          const py = toPxY(yv);
+          if (!started) {
+            ctx.moveTo(px, py);
+            started = true;
+          } else {
+            ctx.lineTo(px, py);
+          }
+        }
+      }
+      ctx.stroke();
+
+      // Start/End dots in XY non-monotonic mode
+      if (!monotonic && n > 0) {
+        let firstIdx = -1, lastIdx = -1;
+        for (let r = 0; r < n; r++) {
+          if (Number.isFinite(getDlogXValue(csv, dm.xCol, r)) && Number.isFinite(yArr[r])) {
+            if (firstIdx < 0) firstIdx = r;
+            lastIdx = r;
+          }
+        }
+        if (firstIdx >= 0) {
+          ctx.fillStyle = "#22c55e";
+          ctx.beginPath();
+          ctx.arc(toPxX(getDlogXValue(csv, dm.xCol, firstIdx)), toPxY(yArr[firstIdx]), 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (lastIdx >= 0 && lastIdx !== firstIdx) {
+          ctx.fillStyle = "#ef4444";
+          ctx.beginPath();
+          ctx.arc(toPxX(getDlogXValue(csv, dm.xCol, lastIdx)), toPxY(yArr[lastIdx]), 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Hover crosshair & highlight dots
+    if (dm.hoverIdx >= 0 && dm.hoverIdx < n) {
+      const hx = getDlogXValue(csv, dm.xCol, dm.hoverIdx);
+      if (Number.isFinite(hx) && hx >= xMin && hx <= xMax) {
+        const px = toPxX(hx);
+        ctx.strokeStyle = "rgba(226, 232, 240, 0.45)";
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(px, padT);
+        ctx.lineTo(px, padT + plotH);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        for (const s of stats) {
+          const hy = csv.cols[s.col][dm.hoverIdx];
+          if (!Number.isFinite(hy)) continue;
+          const py = toPxY(hy);
+          ctx.fillStyle = s.color;
+          ctx.beginPath();
+          ctx.arc(px, py, 3.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#0d1118";
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Drag zoom selection box
+    if (dm.dragZoom) {
+      const x1 = Math.max(padL, Math.min(padL + plotW, dm.dragZoom.startPx));
+      const x2 = Math.max(padL, Math.min(padL + plotW, dm.dragZoom.curPx));
+      const bx = Math.min(x1, x2);
+      const bw = Math.abs(x2 - x1);
+      ctx.fillStyle = "rgba(59, 130, 246, 0.22)";
+      ctx.fillRect(bx, padT, bw, plotH);
+      ctx.strokeStyle = "rgba(59, 130, 246, 0.85)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx, padT, bw, plotH);
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function findNearestDataLogRow(xTarget, pxMouse, pyMouse) {
+    const dm = state.system.dataLogMgr;
+    const csv = dm.csv;
+    const geom = dm._lastPlotGeom;
+    if (!csv || !geom || csv.rowCount === 0) return -1;
+
+    const { xMin, xMax, yMin, yMax, stats, monotonic } = geom.bounds;
+    const n = csv.rowCount;
+    if (monotonic) {
+      // Binary search on monotonic X
+      let lo = 0, hi = n - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        const xv = getDlogXValue(csv, dm.xCol, mid);
+        if (xv < xTarget) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > 0 && Math.abs(getDlogXValue(csv, dm.xCol, lo - 1) - xTarget) < Math.abs(getDlogXValue(csv, dm.xCol, lo) - xTarget)) {
+        return lo - 1;
+      }
+      return lo;
+    }
+
+    // Non-monotonic XY mode: nearest screen point among selected series
+    const toPxX = (x) => geom.padL + ((x - xMin) / (xMax - xMin)) * geom.plotW;
+    const toPxY = (y) => geom.padT + (1 - (y - yMin) / (yMax - yMin)) * geom.plotH;
+    const step = Math.max(1, Math.floor(n / 4000));
+    let bestIdx = -1, bestDist = Infinity;
+    for (let r = 0; r < n; r += step) {
+      const xv = getDlogXValue(csv, dm.xCol, r);
+      if (!Number.isFinite(xv)) continue;
+      const px = toPxX(xv);
+      for (const s of stats) {
+        const yv = csv.cols[s.col][r];
+        if (!Number.isFinite(yv)) continue;
+        const py = toPxY(yv);
+        const d2 = (px - pxMouse) * (px - pxMouse) + (py - pyMouse) * (py - pyMouse);
+        if (d2 < bestDist) {
+          bestDist = d2;
+          bestIdx = r;
+        }
+      }
+    }
+    return bestIdx;
+  }
+
+  function renderDataLogTable() {
+    const dm = state.system.dataLogMgr;
+    const csv = dm.csv;
+    const wrap = document.getElementById("dlog-table-wrap");
+    const infoEl = document.getElementById("dlog-table-info");
+    const pageEl = document.getElementById("dlog-page-label");
+    if (!csv || csv.rowCount === 0) {
+      infoEl.textContent = "0 rows";
+      pageEl.textContent = "0 / 0";
+      wrap.innerHTML = `<div class="topic-empty">CSV にデータ行がありません。</div>`;
+      return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(csv.rowCount / dm.tablePageSize));
+    dm.tablePage = Math.max(0, Math.min(totalPages - 1, dm.tablePage));
+    const start = dm.tablePage * dm.tablePageSize;
+    const end = Math.min(csv.rowCount, start + dm.tablePageSize);
+
+    infoEl.textContent = `Showing ${(start + 1).toLocaleString()} - ${end.toLocaleString()} / ${csv.rowCount.toLocaleString()} rows`;
+    pageEl.textContent = `${dm.tablePage + 1} / ${totalPages}`;
+    document.getElementById("btn-dlog-page-first").disabled = dm.tablePage === 0;
+    document.getElementById("btn-dlog-page-prev").disabled = dm.tablePage === 0;
+    document.getElementById("btn-dlog-page-next").disabled = dm.tablePage >= totalPages - 1;
+    document.getElementById("btn-dlog-page-last").disabled = dm.tablePage >= totalPages - 1;
+
+    const table = document.createElement("table");
+    table.className = "dlog-table";
+
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    const idxTh = document.createElement("th");
+    idxTh.textContent = "#";
+    hr.appendChild(idxTh);
+    for (const h of csv.headers) {
+      const th = document.createElement("th");
+      th.textContent = h;
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (let r = start; r < end; r++) {
+      const tr = document.createElement("tr");
+      const numTd = document.createElement("td");
+      numTd.textContent = String(r + 1);
+      tr.appendChild(numTd);
+      const row = csv.rawRows[r];
+      for (let c = 0; c < csv.headers.length; c++) {
+        const td = document.createElement("td");
+        td.textContent = row[c] !== undefined ? row[c] : "";
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    wrap.innerHTML = "";
+    wrap.appendChild(table);
+  }
+
+  function openDeleteDataLogsModal(spec) {
+    const dm = state.system.dataLogMgr;
+    dm.pendingDelete = spec;
+    const warnEl = document.getElementById("deldlog-warn-text");
+    const listEl = document.getElementById("deldlog-target-list");
+    const rmEmptyWrap = document.getElementById("deldlog-remove-empty-wrap");
+    const rmEmptyCb = document.getElementById("deldlog-remove-empty-dir");
+
+    if (spec.mode === "file") {
+      warnEl.textContent = `CSV ファイル「${spec.session}/${spec.file}」(${formatBytes(spec.sizeBytes || 0)}) を完全に削除しますか？`;
+      listEl.textContent = `• ${spec.session}/${spec.file} (${formatBytes(spec.sizeBytes || 0)})`;
+      if (rmEmptyWrap) rmEmptyWrap.classList.remove("hidden");
+      if (rmEmptyCb) rmEmptyCb.checked = true;
+    } else {
+      if (rmEmptyWrap) rmEmptyWrap.classList.add("hidden");
+      const byName = new Map(dm.sessions.map((s) => [s.name, s]));
+      let totalBytes = 0;
+      const lines = spec.names.map((n) => {
+        const s = byName.get(n);
+        if (s) totalBytes += s.size_bytes;
+        const tag = s ? (s.empty ? "EMPTY DIR" : `${s.csv_count} CSV, ${formatBytes(s.size_bytes)}`) : "?";
+        return `• ${n}/ (${tag})`;
+      });
+      warnEl.textContent = `${spec.names.length} 件のセッションディレクトリ（中のファイル含む、合計 ${formatBytes(totalBytes)}）を完全に削除しますか？`;
+      listEl.textContent = lines.join("\n");
+    }
+
+    document.getElementById("btn-deldlog-confirm").disabled = false;
+    document.getElementById("modal-delete-datalogs").classList.remove("hidden");
+  }
+
+  function closeDeleteDataLogsModal() {
+    document.getElementById("modal-delete-datalogs").classList.add("hidden");
+    state.system.dataLogMgr.pendingDelete = null;
+  }
+
+  // Event listeners for Data Logger tab
+  document.getElementById("btn-dlog-refresh").addEventListener("click", requestDataLogList);
+  document.getElementById("dlog-dir-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") requestDataLogList();
+  });
+  document.getElementById("dlog-search").addEventListener("input", (e) => {
+    state.system.dataLogMgr.search = e.target.value.toLowerCase();
+    renderDataLogList();
+  });
+  document.getElementById("dlog-hide-empty").addEventListener("change", (e) => {
+    state.system.dataLogMgr.hideEmpty = e.target.checked;
+    renderDataLogList();
+  });
+  document.getElementById("btn-dlog-select-all").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    const q = dm.search;
+    for (const s of dm.sessions) {
+      if (dm.hideEmpty && s.empty) continue;
+      if (q && !s.name.toLowerCase().includes(q) && !(s.files || []).some((f) => f.name.toLowerCase().includes(q))) continue;
+      dm.selected.add(s.name);
+    }
+    renderDataLogList();
+  });
+  document.getElementById("btn-dlog-select-empty").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    dm.selected.clear();
+    for (const s of dm.sessions) {
+      if (s.empty) dm.selected.add(s.name);
+    }
+    renderDataLogList();
+  });
+  document.getElementById("btn-dlog-delete-empty").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    const names = dm.sessions.filter((s) => s.empty).map((s) => s.name);
+    if (names.length > 0) openDeleteDataLogsModal({ mode: "sessions", names });
+  });
+  document.getElementById("btn-dlog-clear-sel").addEventListener("click", () => {
+    state.system.dataLogMgr.selected.clear();
+    renderDataLogList();
+  });
+  document.getElementById("btn-dlog-delete-selected").addEventListener("click", () => {
+    const names = Array.from(state.system.dataLogMgr.selected);
+    if (names.length > 0) openDeleteDataLogsModal({ mode: "sessions", names });
+  });
+
+  document.getElementById("btn-deldlog-close").addEventListener("click", closeDeleteDataLogsModal);
+  document.getElementById("btn-deldlog-cancel").addEventListener("click", closeDeleteDataLogsModal);
+  document.getElementById("modal-delete-datalogs").addEventListener("click", (e) => {
+    if (e.target.id === "modal-delete-datalogs") closeDeleteDataLogsModal();
+  });
+  document.getElementById("btn-deldlog-confirm").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    const spec = dm.pendingDelete;
+    if (!spec) return;
+    document.getElementById("btn-deldlog-confirm").disabled = true;
+    if (spec.mode === "file") {
+      const rmEmptyCb = document.getElementById("deldlog-remove-empty-dir");
+      const removeEmpty = rmEmptyCb ? rmEmptyCb.checked : true;
+      sendServerAction("data_log_delete_file", {
+        dir: dm.dir,
+        session: spec.session,
+        file: spec.file,
+        remove_empty_dir: removeEmpty,
+        confirm: true,
+      });
+    } else {
+      sendServerAction("data_log_delete", { dir: dm.dir, names: spec.names, confirm: true });
+    }
+  });
+
+  document.getElementById("btn-dlog-open-live").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    const target = findLiveDataLogTarget();
+    if (target) {
+      if (target.session === DLOG_STREAM_SESSION) {
+        openRosLiveStream(target.file);
+      } else {
+        loadDataLogCsv(target.session, target.file, false, true);
+      }
+    } else if (dm.loggerRunning || dm.loggingActive) {
+      dm.liveWaiting = true;
+      dm.liveMode = true;
+      document.getElementById("dlog-empty-state").classList.remove("hidden");
+      document.getElementById("dlog-viewer-content").classList.add("hidden");
+      document.querySelector("#dlog-empty-state .dlog-empty-title").textContent = "● LIVE 待機中...";
+      document.querySelector("#dlog-empty-state .dlog-empty-sub").textContent =
+        "ナビゲーション開始や /data_logger/log への出力が始まると自動でリアルタイムプロットを開きます。";
+      showToast("LIVE 待機モードを開始しました（ログ出力開始で自動表示）", "info");
+    }
+  });
+  document.getElementById("btn-dlog-live-toggle").addEventListener("click", () => {
+    setDataLogLiveMode(!state.system.dataLogMgr.liveMode);
+  });
+  document.getElementById("dlog-live-window").addEventListener("change", (e) => {
+    const dm = state.system.dataLogMgr;
+    dm.liveWindowSec = Math.max(0, Number(e.target.value) || 0);
+    dm.zoomRange = null;
+    renderDataLogPlot();
+  });
+
+  // Draggable sidebar splitter for Data Logger file list
+  (() => {
+    const splitter = document.getElementById("dlog-splitter");
+    const sidebar = document.getElementById("dlog-session-list");
+    const split = document.getElementById("dlog-split");
+    if (!splitter || !sidebar || !split) return;
+    let dragging = false;
+    splitter.addEventListener("mousedown", (e) => {
+      dragging = true;
+      splitter.classList.add("dragging");
+      e.preventDefault();
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      const rect = split.getBoundingClientRect();
+      const maxW = Math.max(260, rect.width * 0.65);
+      const nextW = Math.max(240, Math.min(maxW, e.clientX - rect.left));
+      sidebar.style.flexBasis = `${nextW}px`;
+      sidebar.style.width = `${nextW}px`;
+      renderDataLogPlot();
+    });
+    window.addEventListener("mouseup", () => {
+      if (!dragging) return;
+      dragging = false;
+      splitter.classList.remove("dragging");
+      renderDataLogPlot();
+    });
+  })();
+
+  document.querySelectorAll("#dlog-mode-pill button").forEach((btn) => {
+    btn.addEventListener("click", () => applyDataLogViewMode(btn.dataset.dlogMode));
+  });
+  document.getElementById("btn-dlog-reload-csv").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    if (dm.activeSession === DLOG_STREAM_SESSION) {
+      if (dm.activeFile) openRosLiveStream(dm.activeFile);
+      return;
+    }
+    if (dm.activeSession && dm.activeFile) loadDataLogCsv(dm.activeSession, dm.activeFile, true);
+  });
+  document.getElementById("btn-dlog-delete-active-csv").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    if (!dm.activeSession || dm.activeSession === DLOG_STREAM_SESSION || !dm.activeFile) return;
+    openDeleteDataLogsModal({
+      mode: "file",
+      session: dm.activeSession,
+      file: dm.activeFile,
+      sizeBytes: dm.csv ? dm.csv.sizeBytes : 0,
+    });
+  });
+  document.getElementById("btn-dlog-delete-active-session").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    if (!dm.activeSession || dm.activeSession === DLOG_STREAM_SESSION) return;
+    openDeleteDataLogsModal({ mode: "sessions", names: [dm.activeSession] });
+  });
+
+  document.getElementById("dlog-x-select").addEventListener("change", (e) => {
+    const dm = state.system.dataLogMgr;
+    dm.xCol = Number(e.target.value);
+    dm.zoomRange = null;
+    dm.selectedCols.delete(dm.xCol);
+    if (dm.selectedCols.size === 0 && dm.csv) {
+      dm.selectedCols = pickDefaultDataLogCols(dm.csv, dm.xCol);
+    }
+    buildDataLogAxisAndChips();
+    renderDataLogPlot();
+  });
+
+  document.getElementById("btn-dlog-xy-preset").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    if (!dm.csv) return;
+    const ix = dm.csv.headers.indexOf("x_t");
+    const iy = dm.csv.headers.indexOf("y_t");
+    if (ix < 0 || iy < 0) return;
+    dm.xCol = ix;
+    dm.zoomRange = null;
+    dm.selectedCols = new Set([iy]);
+    buildDataLogAxisAndChips();
+    renderDataLogPlot();
+  });
+
+  document.getElementById("btn-dlog-cols-default").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    if (!dm.csv) return;
+    dm.selectedCols = pickDefaultDataLogCols(dm.csv, dm.xCol);
+    buildDataLogAxisAndChips();
+    renderDataLogPlot();
+  });
+  document.getElementById("btn-dlog-cols-all").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    if (!dm.csv) return;
+    dm.selectedCols = new Set(dm.csv.numericCols.filter((c) => c !== dm.xCol));
+    buildDataLogAxisAndChips();
+    renderDataLogPlot();
+  });
+  document.getElementById("btn-dlog-cols-none").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    dm.selectedCols.clear();
+    buildDataLogAxisAndChips();
+    renderDataLogPlot();
+  });
+  document.getElementById("btn-dlog-reset-zoom").addEventListener("click", () => {
+    state.system.dataLogMgr.zoomRange = null;
+    renderDataLogPlot();
+  });
+
+  document.getElementById("btn-dlog-page-first").addEventListener("click", () => {
+    state.system.dataLogMgr.tablePage = 0;
+    renderDataLogTable();
+  });
+  document.getElementById("btn-dlog-page-prev").addEventListener("click", () => {
+    state.system.dataLogMgr.tablePage = Math.max(0, state.system.dataLogMgr.tablePage - 1);
+    renderDataLogTable();
+  });
+  document.getElementById("btn-dlog-page-next").addEventListener("click", () => {
+    state.system.dataLogMgr.tablePage++;
+    renderDataLogTable();
+  });
+  document.getElementById("btn-dlog-page-last").addEventListener("click", () => {
+    const dm = state.system.dataLogMgr;
+    if (dm.csv) dm.tablePage = Math.max(0, Math.ceil(dm.csv.rowCount / dm.tablePageSize) - 1);
+    renderDataLogTable();
+  });
+
+  // Plot Canvas Pointer Interactions (Hover Tooltip, Drag-to-Zoom, Wheel Zoom, DblClick Reset)
+  (() => {
+    const canvas = document.getElementById("canvas-dlog-plot");
+    const tooltip = document.getElementById("dlog-plot-tooltip");
+    if (!canvas || !tooltip) return;
+
+    canvas.addEventListener("mousedown", (e) => {
+      const dm = state.system.dataLogMgr;
+      const geom = dm._lastPlotGeom;
+      if (!geom || e.button !== 0) return;
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      if (px < geom.padL || px > geom.padL + geom.plotW) return;
+      dm.dragZoom = { startPx: px, curPx: px };
+      renderDataLogPlot();
+    });
+
+    canvas.addEventListener("mousemove", (e) => {
+      const dm = state.system.dataLogMgr;
+      const geom = dm._lastPlotGeom;
+      const csv = dm.csv;
+      if (!geom || !csv) return;
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+
+      if (dm.dragZoom) {
+        dm.dragZoom.curPx = px;
+        tooltip.classList.add("hidden");
+        renderDataLogPlot();
+        return;
+      }
+
+      if (px < geom.padL || px > geom.padL + geom.plotW || py < geom.padT || py > geom.padT + geom.plotH) {
+        dm.hoverIdx = -1;
+        tooltip.classList.add("hidden");
+        renderDataLogPlot();
+        return;
+      }
+
+      const { xMin, xMax, stats } = geom.bounds;
+      const xTarget = xMin + ((px - geom.padL) / geom.plotW) * (xMax - xMin);
+      const idx = findNearestDataLogRow(xTarget, px, py);
+      dm.hoverIdx = idx;
+      renderDataLogPlot();
+
+      if (idx >= 0 && stats.length > 0) {
+        const xLabel = dm.xCol < 0 ? "row" : csv.headers[dm.xCol];
+        const xVal = getDlogXValue(csv, dm.xCol, idx);
+        const lines = [`<div style="color:#94a3b8;margin-bottom:2px">#${idx + 1} &bull; ${xLabel}: ${dm.xCol < 0 ? idx : xVal.toFixed(4)}</div>`];
+        for (const s of stats) {
+          const yv = csv.cols[s.col][idx];
+          lines.push(
+            `<div><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${s.color};margin-right:5px"></span>${s.name}: <b>${Number.isFinite(yv) ? yv.toFixed(5) : "NaN"}</b></div>`
+          );
+        }
+        tooltip.innerHTML = lines.join("");
+        tooltip.classList.remove("hidden");
+        const tw = tooltip.offsetWidth || 160;
+        const th = tooltip.offsetHeight || 60;
+        let tx = px + 14;
+        if (tx + tw > rect.width - 8) tx = Math.max(8, px - tw - 14);
+        let ty = py - th / 2;
+        ty = Math.max(8, Math.min(rect.height - th - 8, ty));
+        tooltip.style.left = `${tx}px`;
+        tooltip.style.top = `${ty}px`;
+      } else {
+        tooltip.classList.add("hidden");
+      }
+    });
+
+    window.addEventListener("mouseup", () => {
+      const dm = state.system.dataLogMgr;
+      if (!dm.dragZoom) return;
+      const geom = dm._lastPlotGeom;
+      const { startPx, curPx } = dm.dragZoom;
+      dm.dragZoom = null;
+      if (geom && Math.abs(curPx - startPx) > 8) {
+        const x1 = Math.max(geom.padL, Math.min(geom.padL + geom.plotW, Math.min(startPx, curPx)));
+        const x2 = Math.max(geom.padL, Math.min(geom.padL + geom.plotW, Math.max(startPx, curPx)));
+        const { xMin, xMax } = geom.bounds;
+        const newMin = xMin + ((x1 - geom.padL) / geom.plotW) * (xMax - xMin);
+        const newMax = xMin + ((x2 - geom.padL) / geom.plotW) * (xMax - xMin);
+        if (newMax > newMin) {
+          dm.zoomRange = { xMin: newMin, xMax: newMax };
+        }
+      }
+      renderDataLogPlot();
+    });
+
+    canvas.addEventListener("mouseleave", () => {
+      const dm = state.system.dataLogMgr;
+      dm.hoverIdx = -1;
+      tooltip.classList.add("hidden");
+      renderDataLogPlot();
+    });
+
+    canvas.addEventListener("dblclick", () => {
+      state.system.dataLogMgr.zoomRange = null;
+      renderDataLogPlot();
+    });
+
+    canvas.addEventListener("wheel", (e) => {
+      const dm = state.system.dataLogMgr;
+      const geom = dm._lastPlotGeom;
+      if (!geom) return;
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const frac = Math.max(0, Math.min(1, (px - geom.padL) / geom.plotW));
+      const { xMin, xMax } = geom.bounds;
+      const center = xMin + frac * (xMax - xMin);
+      const factor = e.deltaY < 0 ? 0.78 : 1.28;
+      const span = (xMax - xMin) * factor;
+      dm.zoomRange = { xMin: center - frac * span, xMax: center + (1 - frac) * span };
+      renderDataLogPlot();
+    }, { passive: false });
+  })();
 
   document.querySelectorAll(".manage-subtab").forEach((btn) => {
     btn.addEventListener("click", () => activateManageSubtab(btn.dataset.subtab));

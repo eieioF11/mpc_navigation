@@ -19,6 +19,9 @@
       # rosbag のデフォルト保存ディレクトリ
       default_rosbag_dir: "~/rosbag"
 
+      # data_logger のデフォルトログディレクトリ (空文字の場合は <ws>/data_log を自動検出)
+      default_data_log_dir: ""
+
       # PC シャットダウン用コマンド (空文字の場合は systemctl poweroff / sudo -n shutdown -h now を順に試行)
       shutdown_command: ""
 

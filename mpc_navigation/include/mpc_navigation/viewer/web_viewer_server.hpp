@@ -65,6 +65,61 @@ namespace mpc_navigation {
     size_t max_log_buffer = 500;
   };
 
+  struct http_get_response_t {
+    int status = 200;
+    std::string content_type = "text/plain; charset=utf-8";
+    std::string content_disposition;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string body;
+  };
+
+  inline std::string urlDecode(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+      if (in[i] == '%' && i + 2 < in.size()) {
+        auto hex_val = [](char c) -> int {
+          if (c >= '0' && c <= '9') return c - '0';
+          if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+          if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+          return -1;
+        };
+        int hi = hex_val(in[i + 1]);
+        int lo = hex_val(in[i + 2]);
+        if (hi >= 0 && lo >= 0) {
+          out.push_back(static_cast<char>((hi << 4) | lo));
+          i += 2;
+          continue;
+        }
+      } else if (in[i] == '+') {
+        out.push_back(' ');
+        continue;
+      }
+      out.push_back(in[i]);
+    }
+    return out;
+  }
+
+  inline std::unordered_map<std::string, std::string> parseQueryString(const std::string& query) {
+    std::unordered_map<std::string, std::string> out;
+    size_t start = 0;
+    while (start <= query.size()) {
+      size_t amp = query.find('&', start);
+      std::string pair = (amp == std::string::npos) ? query.substr(start) : query.substr(start, amp - start);
+      if (!pair.empty()) {
+        size_t eq = pair.find('=');
+        if (eq == std::string::npos) {
+          out[urlDecode(pair)] = "";
+        } else {
+          out[urlDecode(pair.substr(0, eq))] = urlDecode(pair.substr(eq + 1));
+        }
+      }
+      if (amp == std::string::npos) break;
+      start = amp + 1;
+    }
+    return out;
+  }
+
   inline std::string escapeJsonString(const std::string& input) {
     std::string out;
     out.reserve(input.size() + 16);
@@ -264,6 +319,7 @@ namespace mpc_navigation {
   public:
     using ActionResponder = std::function<void(bool success, const std::string& message)>;
     using ActionHandler   = std::function<void(const std::string& raw_json, ActionResponder respond)>;
+    using HttpGetHandler  = std::function<http_get_response_t(const std::string& path, const std::unordered_map<std::string, std::string>& query)>;
     using LogCallback     = std::function<void(const std::string& msg)>;
 
     explicit WebViewerServer(const web_server_config_t& config = web_server_config_t()) : cfg_(config) {}
@@ -272,6 +328,11 @@ namespace mpc_navigation {
 
     void setInfoLogger(LogCallback cb) { info_logger_ = std::move(cb); }
     void setWarnLogger(LogCallback cb) { warn_logger_ = std::move(cb); }
+
+    void registerHttpGetHandler(const std::string& path, HttpGetHandler handler) {
+      std::lock_guard<std::mutex> lock(state_mtx_);
+      http_get_handlers_[path] = std::move(handler);
+    }
 
     void registerAction(const web_action_def_t& def, ActionHandler handler) {
       std::lock_guard<std::mutex> lock(state_mtx_);
@@ -558,9 +619,11 @@ namespace mpc_navigation {
         res->set(http::field::cache_control, "no-cache");
 
         std::string target = std::string(req_.target());
+        std::string raw_query;
         auto qpos          = target.find('?');
         if (qpos != std::string::npos) {
-          target = target.substr(0, qpos);
+          raw_query = target.substr(qpos + 1);
+          target    = target.substr(0, qpos);
         }
 
         if (req_.method() != http::verb::get && req_.method() != http::verb::head) {
@@ -578,6 +641,40 @@ namespace mpc_navigation {
           res->set(http::field::access_control_allow_origin, "*");
           res->body() = "{\"status\":\"ok\",\"app\":\"" + escapeJsonString(server_.cfg_.app_name) + "\",\"port\":" +
                         std::to_string(server_.cfg_.port) + ",\"clients\":" + std::to_string(server_.clientCount()) + "}";
+          res->prepare_payload();
+          writeResponse(res);
+          return;
+        }
+
+        HttpGetHandler custom_handler;
+        {
+          std::lock_guard<std::mutex> lock(server_.state_mtx_);
+          auto hit = server_.http_get_handlers_.find(target);
+          if (hit != server_.http_get_handlers_.end()) {
+            custom_handler = hit->second;
+          }
+        }
+        if (custom_handler) {
+          auto query = parseQueryString(raw_query);
+          http_get_response_t hres;
+          try {
+            hres = custom_handler(target, query);
+          } catch (const std::exception& e) {
+            hres.status       = 500;
+            hres.content_type = "text/plain; charset=utf-8";
+            hres.body         = std::string("Internal error: ") + e.what();
+          }
+          res->result(static_cast<http::status>(hres.status));
+          res->set(http::field::content_type, hres.content_type);
+          if (!hres.content_disposition.empty()) {
+            res->set(http::field::content_disposition, hres.content_disposition);
+          }
+          for (const auto& kv : hres.headers) {
+            res->set(kv.first, kv.second);
+          }
+          if (req_.method() == http::verb::get) {
+            res->body() = std::move(hres.body);
+          }
           res->prepare_payload();
           writeResponse(res);
           return;
@@ -647,6 +744,7 @@ namespace mpc_navigation {
     std::deque<web_log_entry_t> log_buffer_;
     std::vector<web_action_def_t> action_defs_;
     std::unordered_map<std::string, ActionHandler> action_handlers_;
+    std::unordered_map<std::string, HttpGetHandler> http_get_handlers_;
 
     LogCallback info_logger_;
     LogCallback warn_logger_;

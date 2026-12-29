@@ -85,9 +85,11 @@ namespace mpc_navigation {
         default_config_dir_ = pkg_share_dir + "/config";
       }
 
-      default_rosbag_dir_ = param<std::string>("web_viewer.default_rosbag_dir", "~/rosbag");
-      active_rosbag_dir_  = default_rosbag_dir_;
-      shutdown_command_   = param<std::string>("web_viewer.shutdown_command", "");
+      default_rosbag_dir_   = param<std::string>("web_viewer.default_rosbag_dir", "~/rosbag");
+      active_rosbag_dir_    = default_rosbag_dir_;
+      default_data_log_dir_ = resolveDefaultDataLogDir(param<std::string>("web_viewer.default_data_log_dir", ""), pkg_share_dir);
+      active_data_log_dir_  = default_data_log_dir_;
+      shutdown_command_     = param<std::string>("web_viewer.shutdown_command", "");
 
       map_frame_id_  = param<std::string>("web_viewer.map_frame_id", "map");
       odom_frame_id_ = param<std::string>("web_viewer.odom_frame_id", "odom");
@@ -191,6 +193,7 @@ namespace mpc_navigation {
 
       registerNavigationActions();
       registerSystemActions();
+      registerDataLogHttpRoutes();
 
       // Subscribers
       cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
@@ -288,6 +291,60 @@ namespace mpc_navigation {
           "/rosout", rclcpp::QoS(50), std::bind(&WebViewer::rosoutCallback, this, std::placeholders::_1));
 
       {
+        rclcpp::SubscriptionOptions dlog_sub_opts;
+        dlog_sub_opts.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
+        data_log_topic_sub_                  = this->create_subscription<std_msgs::msg::String>(
+            "/data_logger/log", rclcpp::QoS(50).reliable(),
+            [this](const std_msgs::msg::String::SharedPtr msg) {
+              const std::string& raw = msg->data;
+              auto bar1              = raw.find('|');
+              if (bar1 == std::string::npos || bar1 == 0) return;
+              auto bar2 = raw.find('|', bar1 + 1);
+              if (bar2 == std::string::npos) return;
+
+              std::string base = std::filesystem::path(raw.substr(0, bar1)).filename().string();
+              if (!isSafeChildName(base)) return;
+              std::string fname   = base + ".csv";
+              std::string headers = raw.substr(bar1 + 1, bar2 - bar1 - 1);
+              std::string data    = raw.substr(bar2 + 1);
+
+              auto now_sc   = std::chrono::steady_clock::now();
+              auto ros_now  = this->now();
+              std::lock_guard<std::mutex> lock(data_log_live_mtx_);
+              if (!data_log_stream_started_) {
+                data_log_stream_started_    = true;
+                data_log_stream_start_ros_  = ros_now;
+                data_log_stream_start_wall_ = now_sc;
+              }
+              double t_sec = 0.0;
+              if (ros_now.nanoseconds() > 0 && data_log_stream_start_ros_.nanoseconds() > 0) {
+                t_sec = (ros_now - data_log_stream_start_ros_).seconds();
+                if (t_sec < -1.0) {
+                  data_log_stream_start_ros_ = ros_now;
+                  t_sec                      = 0.0;
+                }
+              } else {
+                t_sec = std::chrono::duration<double>(now_sc - data_log_stream_start_wall_).count();
+              }
+
+              last_data_log_rx_time_        = now_sc;
+              active_data_log_files_[fname] = now_sc;
+
+              if (server_ && server_->clientCount() > 0) {
+                auto& batch   = pending_stream_batches_[fname];
+                batch.headers = "time_stamp," + headers;
+                std::ostringstream row_ss;
+                row_ss << std::fixed << std::setprecision(4) << t_sec << ',' << data;
+                if (batch.rows.size() >= 500) {
+                  batch.rows.erase(batch.rows.begin());
+                }
+                batch.rows.push_back(row_ss.str());
+              }
+            },
+            dlog_sub_opts);
+      }
+
+      {
         rclcpp::SubscriptionOptions twist_sub_opts;
         twist_sub_opts.callback_group         = twist_cb_group_;
         twist_sub_opts.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
@@ -318,6 +375,38 @@ namespace mpc_navigation {
               active_twist_source_ = msg->data;
             },
             twist_sub_opts);
+
+        auto is_nonzero_twist = [](const geometry_msgs::msg::Twist& t) {
+          constexpr double kEps = 1e-3;
+          return std::abs(t.linear.x) > kEps || std::abs(t.linear.y) > kEps || std::abs(t.linear.z) > kEps ||
+                 std::abs(t.angular.x) > kEps || std::abs(t.angular.y) > kEps || std::abs(t.angular.z) > kEps;
+        };
+
+        auto_cmd_vel_sub_ = this->create_subscription<geometry_msgs::msg::Twist>(
+            auto_cmd_vel_topic_, rclcpp::QoS(10),
+            [this, is_nonzero_twist](const geometry_msgs::msg::Twist::SharedPtr msg) {
+              std::lock_guard<std::mutex> lock(nav_mtx_);
+              last_auto_cmd_time_ = std::chrono::steady_clock::now();
+              auto_cmd_vx_        = msg->linear.x;
+              auto_cmd_vy_        = msg->linear.y;
+              auto_cmd_vz_        = msg->linear.z;
+              auto_cmd_w_         = msg->angular.z;
+              auto_cmd_nonzero_   = is_nonzero_twist(*msg);
+            },
+            twist_sub_opts);
+
+        manual_cmd_vel_sub_ = this->create_subscription<geometry_msgs::msg::Twist>(
+            manual_cmd_vel_topic_, rclcpp::QoS(10),
+            [this, is_nonzero_twist](const geometry_msgs::msg::Twist::SharedPtr msg) {
+              std::lock_guard<std::mutex> lock(nav_mtx_);
+              last_manual_rx_time_ = std::chrono::steady_clock::now();
+              manual_rx_vx_        = msg->linear.x;
+              manual_rx_vy_        = msg->linear.y;
+              manual_rx_vz_        = msg->linear.z;
+              manual_rx_w_         = msg->angular.z;
+              manual_rx_nonzero_   = is_nonzero_twist(*msg);
+            },
+            twist_sub_opts);
       }
 
       viewer_registry_pub_ = this->create_publisher<std_msgs::msg::String>("/web_viewer/registry", rclcpp::QoS(10));
@@ -337,9 +426,10 @@ namespace mpc_navigation {
             peer_viewers_[id] = std::move(info);
           });
 
-      auto pose_period = std::chrono::milliseconds(static_cast<int>(1000.0 / std::max(1.0, pose_rate_hz)));
-      pose_timer_      = this->create_wall_timer(pose_period, std::bind(&WebViewer::publishPoseAndStats, this));
-      system_timer_    = this->create_wall_timer(std::chrono::seconds(1), std::bind(&WebViewer::publishSystemState, this));
+      auto pose_period       = std::chrono::milliseconds(static_cast<int>(1000.0 / std::max(1.0, pose_rate_hz)));
+      pose_timer_            = this->create_wall_timer(pose_period, std::bind(&WebViewer::publishPoseAndStats, this));
+      system_timer_          = this->create_wall_timer(std::chrono::seconds(1), std::bind(&WebViewer::publishSystemState, this));
+      data_log_stream_timer_ = this->create_wall_timer(std::chrono::milliseconds(150), std::bind(&WebViewer::flushDataLogStream, this));
 
       publishSystemState();
 
@@ -398,6 +488,19 @@ namespace mpc_navigation {
     std::string default_config_dir_;
     std::string default_rosbag_dir_;
     std::string active_rosbag_dir_;
+    std::string default_data_log_dir_;
+    std::string active_data_log_dir_;
+    struct data_log_stream_batch_t {
+      std::string headers;
+      std::vector<std::string> rows;
+    };
+    std::mutex data_log_live_mtx_;
+    bool data_log_stream_started_ = false;
+    rclcpp::Time data_log_stream_start_ros_{0, 0, RCL_ROS_TIME};
+    std::chrono::steady_clock::time_point data_log_stream_start_wall_{};
+    std::chrono::steady_clock::time_point last_data_log_rx_time_{};
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> active_data_log_files_;
+    std::unordered_map<std::string, data_log_stream_batch_t> pending_stream_batches_;
     std::atomic<size_t> active_rosbag_topic_count_{0};
     std::string shutdown_command_;
 
@@ -447,6 +550,18 @@ namespace mpc_navigation {
     bool ems_active_                 = false;
     bool manual_cmd_active_          = false;
     std::chrono::steady_clock::time_point last_manual_cmd_time_{};
+    bool auto_cmd_nonzero_           = false;
+    double auto_cmd_vx_              = 0.0;
+    double auto_cmd_vy_              = 0.0;
+    double auto_cmd_vz_              = 0.0;
+    double auto_cmd_w_               = 0.0;
+    std::chrono::steady_clock::time_point last_auto_cmd_time_{};
+    bool manual_rx_nonzero_          = false;
+    double manual_rx_vx_             = 0.0;
+    double manual_rx_vy_             = 0.0;
+    double manual_rx_vz_             = 0.0;
+    double manual_rx_w_              = 0.0;
+    std::chrono::steady_clock::time_point last_manual_rx_time_{};
     Eigen::Vector3d last_robot_pos_ = Eigen::Vector3d::Zero();
     double last_robot_yaw_          = 0.0;
     bool horizon_enabled_   = false;
@@ -472,6 +587,8 @@ namespace mpc_navigation {
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr twist_switch_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr twist_ems_state_sub_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr twist_current_topic_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr auto_cmd_vel_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr manual_cmd_vel_sub_;
 
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr map_cloud_sub_;
@@ -486,10 +603,12 @@ namespace mpc_navigation {
     rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr solve_time_sub_;
     rclcpp::Subscription<mpc_msgs::msg::ControlCommand>::SharedPtr control_cmd_sub_;
     rclcpp::Subscription<rcl_interfaces::msg::Log>::SharedPtr rosout_sub_;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr data_log_topic_sub_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr viewer_registry_pub_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr viewer_registry_sub_;
     rclcpp::TimerBase::SharedPtr pose_timer_;
     rclcpp::TimerBase::SharedPtr system_timer_;
+    rclcpp::TimerBase::SharedPtr data_log_stream_timer_;
 
     std::vector<std::string> getLaunchSearchDirs() {
       std::vector<std::string> dirs;
@@ -1106,6 +1225,121 @@ namespace mpc_navigation {
                                 }).detach();
                               });
 
+      // 5.7 Data Logger セッション一覧取得
+      server_->registerAction({"data_log_list", "List Data Logs", "default", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                std::string dir = extractJsonStringField(raw_json, "dir");
+                                if (!dir.empty()) {
+                                  std::lock_guard<std::mutex> lock(sys_mtx_);
+                                  active_data_log_dir_ = dir;
+                                }
+                                publishDataLogList(dir);
+                                respond(true, "Data log list updated.");
+                              });
+
+      // 5.8 Data Logger セッション削除 (単体・複数)
+      server_->registerAction({"data_log_delete", "Delete Data Logs", "danger", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                if (!extractJsonBoolField(raw_json, "confirm", false)) {
+                                  respond(false, "Deletion requires confirmation.");
+                                  return;
+                                }
+                                std::string dir = extractJsonStringField(raw_json, "dir");
+                                auto names      = extractJsonStringArrayField(raw_json, "names");
+                                if (names.empty()) {
+                                  std::string single = extractJsonStringField(raw_json, "name");
+                                  if (!single.empty()) names.push_back(single);
+                                }
+                                if (names.empty()) {
+                                  respond(false, "No data log session selected.");
+                                  return;
+                                }
+                                std::thread([this, dir, names = std::move(names), respond]() {
+                                  std::string target_dir = dir;
+                                  if (target_dir.empty()) {
+                                    std::lock_guard<std::mutex> lock(sys_mtx_);
+                                    target_dir = active_data_log_dir_.empty() ? default_data_log_dir_ : active_data_log_dir_;
+                                  }
+                                  size_t deleted_cnt   = 0;
+                                  uint64_t total_freed = 0;
+                                  std::vector<std::string> errors;
+                                  for (const auto& name : names) {
+                                    uint64_t freed = 0;
+                                    std::string err;
+                                    if (deleteDataLogSession(target_dir, name, freed, err)) {
+                                      deleted_cnt++;
+                                      total_freed += freed;
+                                    } else {
+                                      errors.push_back(err);
+                                    }
+                                  }
+                                  if (!shutting_down_) {
+                                    {
+                                      std::lock_guard<std::mutex> lock(sys_mtx_);
+                                      last_metrics_time_ = {};
+                                    }
+                                    publishSystemState();
+                                    publishDataLogList(target_dir);
+                                  }
+                                  std::ostringstream msg;
+                                  msg << "Deleted " << deleted_cnt << " session(s) (freed ";
+                                  if (total_freed >= 1024ULL * 1024ULL) {
+                                    msg << std::fixed << std::setprecision(2) << (static_cast<double>(total_freed) / (1024.0 * 1024.0)) << " MB)";
+                                  } else {
+                                    msg << std::fixed << std::setprecision(1) << (static_cast<double>(total_freed) / 1024.0) << " KB)";
+                                  }
+                                  if (!errors.empty()) msg << ". Error: " << errors.front();
+                                  respond(deleted_cnt > 0 && errors.empty(), msg.str());
+                                }).detach();
+                              });
+
+      // 5.9 Data Logger CSV ファイル単体削除 (オプションで空になったセッションディレクトリも削除)
+      server_->registerAction({"data_log_delete_file", "Delete Data Log File", "danger", "system"},
+                              [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                if (!extractJsonBoolField(raw_json, "confirm", false)) {
+                                  respond(false, "Deletion requires confirmation.");
+                                  return;
+                                }
+                                std::string dir       = extractJsonStringField(raw_json, "dir");
+                                std::string session   = extractJsonStringField(raw_json, "session");
+                                std::string file      = extractJsonStringField(raw_json, "file");
+                                bool remove_empty_dir = extractJsonBoolField(raw_json, "remove_empty_dir", true);
+                                if (session.empty() || file.empty()) {
+                                  respond(false, "Session and file name are required.");
+                                  return;
+                                }
+                                std::thread([this, dir, session, file, remove_empty_dir, respond]() {
+                                  std::string target_dir = dir;
+                                  if (target_dir.empty()) {
+                                    std::lock_guard<std::mutex> lock(sys_mtx_);
+                                    target_dir = active_data_log_dir_.empty() ? default_data_log_dir_ : active_data_log_dir_;
+                                  }
+                                  uint64_t freed   = 0;
+                                  bool dir_removed = false;
+                                  std::string err;
+                                  bool ok = deleteDataLogFile(target_dir, session, file, freed, err, remove_empty_dir, &dir_removed);
+                                  if (!shutting_down_) {
+                                    {
+                                      std::lock_guard<std::mutex> lock(sys_mtx_);
+                                      last_metrics_time_ = {};
+                                    }
+                                    publishSystemState();
+                                    publishDataLogList(target_dir);
+                                  }
+                                  if (!ok) {
+                                    respond(false, err);
+                                    return;
+                                  }
+                                  std::ostringstream msg;
+                                  msg << "Deleted " << session << "/" << file << " (freed " << std::fixed << std::setprecision(1)
+                                      << (static_cast<double>(freed) / 1024.0) << " KB)";
+                                  if (dir_removed) {
+                                    msg << " & removed empty dir '" << session << "'";
+                                  }
+                                  respond(true, msg.str());
+                                }).detach();
+                              });
+
       // 6. ROS トピック一覧更新
       server_->registerAction({"refresh_topics", "Refresh Topics", "default", "system"},
                               [this](const std::string& /*raw_json*/, WebViewerServer::ActionResponder respond) {
@@ -1213,10 +1447,12 @@ namespace mpc_navigation {
       auto bag_st       = rosbag_proc_.getStatus();
 
       std::string bag_dir;
+      std::string data_log_dir;
       std::string current_launch_dir;
       {
         std::lock_guard<std::mutex> lock(sys_mtx_);
         bag_dir            = active_rosbag_dir_.empty() ? default_rosbag_dir_ : active_rosbag_dir_;
+        data_log_dir       = active_data_log_dir_.empty() ? default_data_log_dir_ : active_data_log_dir_;
         current_launch_dir = custom_launch_dir_.empty() ? default_launch_dir_ : custom_launch_dir_;
       }
 
@@ -1255,6 +1491,16 @@ namespace mpc_navigation {
         }
       }
 
+      bool data_log_active = false;
+      {
+        std::lock_guard<std::mutex> lock(data_log_live_mtx_);
+        if (last_data_log_rx_time_.time_since_epoch().count() > 0 &&
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - last_data_log_rx_time_).count() <= 5.0) {
+          data_log_active = true;
+        }
+      }
+      const bool data_logger_running = isDataLoggerNodeRunning();
+
       std::ostringstream ss;
       ss << "{\"type\":\"system_state\",\"launch_dir\":\"" << escapeJsonString(current_launch_dir) << "\",\"launch_files\":[";
       for (size_t i = 0; i < launch_files.size(); ++i) {
@@ -1265,7 +1511,10 @@ namespace mpc_navigation {
          << "\",\"uptime_sec\":" << nav_st.elapsed_sec << "},\"rosbag\":{\"recording\":" << (bag_st.running ? "true" : "false")
          << ",\"default_dir\":\"" << escapeJsonString(default_rosbag_dir_) << "\",\"dir\":\"" << escapeJsonString(bag_dir)
          << "\",\"output_path\":\"" << escapeJsonString(bag_st.label) << "\",\"duration_sec\":" << bag_st.elapsed_sec
-         << ",\"topic_count\":" << active_rosbag_topic_count_.load() << "},\"metrics\":{";
+         << ",\"topic_count\":" << active_rosbag_topic_count_.load() << "},\"data_log\":{\"default_dir\":\""
+         << escapeJsonString(default_data_log_dir_) << "\",\"dir\":\"" << escapeJsonString(data_log_dir)
+         << "\",\"active\":" << (data_log_active ? "true" : "false")
+         << ",\"logger_running\":" << (data_logger_running ? "true" : "false") << "},\"metrics\":{";
       ss << std::fixed << std::setprecision(1);
       ss << "\"cpu\":" << metrics.cpu_percent << ",\"cores\":[";
       for (size_t i = 0; i < metrics.cpu_cores.size(); ++i) {
@@ -1334,6 +1583,259 @@ namespace mpc_navigation {
         ss << "{\"name\":\"" << escapeJsonString(b.name) << "\",\"storage\":\"" << escapeJsonString(b.storage_type) << "\",\"modified\":\""
            << escapeJsonString(b.modified_str) << "\",\"size_bytes\":" << b.size_bytes << ",\"file_count\":" << b.file_count
            << ",\"has_metadata\":" << (b.has_metadata ? "true" : "false") << ",\"is_recording\":" << (b.is_recording ? "true" : "false") << "}";
+      }
+      ss << "]}";
+      server_->broadcastJson(ss.str());
+    }
+
+    void registerDataLogHttpRoutes() {
+      server_->registerHttpGetHandler(
+          "/api/data_log/csv", [this](const std::string& /*path*/, const std::unordered_map<std::string, std::string>& query) -> http_get_response_t {
+            http_get_response_t resp;
+            auto get_q = [&](const std::string& k) -> std::string {
+              auto it = query.find(k);
+              return (it != query.end()) ? it->second : "";
+            };
+
+            std::string dir        = get_q("dir");
+            std::string session    = get_q("session");
+            std::string file       = get_q("file");
+            std::string dl         = get_q("download");
+            std::string offset_str = get_q("offset");
+
+            if (dir.empty()) {
+              std::lock_guard<std::mutex> lock(sys_mtx_);
+              dir = active_data_log_dir_.empty() ? default_data_log_dir_ : active_data_log_dir_;
+            }
+
+            std::filesystem::path full_path;
+            std::string err;
+            if (!resolveDataLogFilePath(dir, session, file, full_path, err)) {
+              resp.status = 404;
+              resp.body   = err;
+              return resp;
+            }
+
+            std::error_code ec;
+            uint64_t sz = std::filesystem::file_size(full_path, ec);
+            if (ec) {
+              resp.status = 500;
+              resp.body   = "Failed to stat CSV file.";
+              return resp;
+            }
+
+            const bool is_download = (dl == "1" || dl == "true");
+            uint64_t offset        = 0;
+            bool has_offset        = false;
+            if (!is_download && !offset_str.empty()) {
+              char* end_ptr = nullptr;
+              unsigned long long parsed = std::strtoull(offset_str.c_str(), &end_ptr, 10);
+              if (end_ptr != offset_str.c_str() && *end_ptr == '\0') {
+                offset     = static_cast<uint64_t>(parsed);
+                has_offset = true;
+              }
+            }
+
+            resp.status       = 200;
+            resp.content_type = "text/csv; charset=utf-8";
+
+            if (has_offset && offset > sz) {
+              resp.headers.emplace_back("X-Truncated", "1");
+              resp.headers.emplace_back("X-File-Size", "0");
+              resp.headers.emplace_back("X-File-Total-Size", std::to_string(sz));
+              return resp;
+            }
+            if (has_offset && offset == sz) {
+              resp.headers.emplace_back("X-File-Size", std::to_string(offset));
+              resp.headers.emplace_back("X-File-Total-Size", std::to_string(sz));
+              resp.headers.emplace_back("X-More", "0");
+              return resp;
+            }
+
+            constexpr uint64_t kMaxFullBytes  = 64ULL * 1024ULL * 1024ULL;
+            constexpr uint64_t kMaxChunkBytes = 8ULL * 1024ULL * 1024ULL;
+            if (is_download && sz > kMaxFullBytes) {
+              resp.status = 413;
+              resp.body   = "CSV file exceeds 64 MB limit.";
+              return resp;
+            }
+            if (!has_offset && sz > kMaxFullBytes) {
+              resp.status = 413;
+              resp.body   = "CSV file exceeds 64 MB limit.";
+              return resp;
+            }
+
+            std::ifstream ifs(full_path, std::ios::binary);
+            if (!ifs) {
+              resp.status = 500;
+              resp.body   = "Failed to open CSV file.";
+              return resp;
+            }
+
+            if (is_download) {
+              std::ostringstream ss;
+              ss << ifs.rdbuf();
+              std::string safe_dl      = sanitizeBagPrefix(session) + "_" + file;
+              resp.content_disposition = "attachment; filename=\"" + safe_dl + "\"";
+              resp.body                = ss.str();
+              return resp;
+            }
+
+            if (offset > 0) {
+              ifs.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+            }
+            const uint64_t avail   = (sz > offset) ? (sz - offset) : 0;
+            const uint64_t to_read = has_offset ? std::min(avail, kMaxChunkBytes) : avail;
+
+            std::string chunk(static_cast<size_t>(to_read), '\0');
+            if (to_read > 0) {
+              ifs.read(chunk.data(), static_cast<std::streamsize>(to_read));
+              chunk.resize(static_cast<size_t>(ifs.gcount()));
+            }
+
+            // Trim to last complete newline so live-tailing never delivers a half-written row
+            size_t last_nl = chunk.rfind('\n');
+            if (last_nl != std::string::npos) {
+              chunk.resize(last_nl + 1);
+            } else if (has_offset) {
+              chunk.clear();
+            }
+
+            const uint64_t new_offset = offset + static_cast<uint64_t>(chunk.size());
+            resp.headers.emplace_back("X-File-Size", std::to_string(new_offset));
+            resp.headers.emplace_back("X-File-Total-Size", std::to_string(sz));
+            resp.headers.emplace_back("X-More", (new_offset < sz && !chunk.empty()) ? "1" : "0");
+            resp.body = std::move(chunk);
+            return resp;
+          });
+    }
+
+    bool isDataLoggerNodeRunning() const {
+      try {
+        auto names = this->get_node_names();
+        for (const auto& n : names) {
+          if (n.find("data_logger") != std::string::npos) return true;
+        }
+      } catch (...) {
+      }
+      return false;
+    }
+
+    void flushDataLogStream() {
+      if (shutting_down_ || !server_ || server_->clientCount() == 0) return;
+      std::unordered_map<std::string, data_log_stream_batch_t> batches;
+      {
+        std::lock_guard<std::mutex> lock(data_log_live_mtx_);
+        if (pending_stream_batches_.empty()) return;
+        batches.swap(pending_stream_batches_);
+      }
+
+      std::ostringstream ss;
+      ss << "{\"type\":\"data_log_stream\",\"streams\":[";
+      bool first_s = true;
+      for (const auto& kv : batches) {
+        if (kv.second.rows.empty()) continue;
+        if (!first_s) ss << ",";
+        first_s = false;
+        ss << "{\"file\":\"" << escapeJsonString(kv.first) << "\",\"headers\":\"" << escapeJsonString(kv.second.headers) << "\",\"rows\":[";
+        for (size_t i = 0; i < kv.second.rows.size(); ++i) {
+          if (i > 0) ss << ",";
+          ss << "\"" << escapeJsonString(kv.second.rows[i]) << "\"";
+        }
+        ss << "]}";
+      }
+      ss << "]}";
+      if (!first_s) {
+        server_->broadcastJson(ss.str());
+      }
+    }
+
+    void publishDataLogList(const std::string& dir_override = "") {
+      std::string target_dir = dir_override;
+      if (target_dir.empty()) {
+        std::lock_guard<std::mutex> lock(sys_mtx_);
+        target_dir = active_data_log_dir_.empty() ? default_data_log_dir_ : active_data_log_dir_;
+      }
+
+      auto sessions        = scanDataLogs(target_dir);
+      std::string expanded = expandHomePath(target_dir);
+      std::error_code ec;
+      bool dir_exists      = std::filesystem::exists(expanded, ec) && std::filesystem::is_directory(expanded, ec);
+      uint64_t total_bytes = 0;
+      size_t total_csvs    = 0;
+      size_t empty_count   = 0;
+      for (const auto& s : sessions) {
+        total_bytes += s.size_bytes;
+        total_csvs += s.files.size();
+        if (s.files.empty() && s.other_entries == 0) empty_count++;
+      }
+
+      const int64_t now_epoch        = static_cast<int64_t>(std::time(nullptr));
+      const bool data_logger_running = isDataLoggerNodeRunning();
+      bool rx_active                 = false;
+      std::set<std::string> live_rx_files;
+      {
+        std::lock_guard<std::mutex> lock(data_log_live_mtx_);
+        auto now_sc = std::chrono::steady_clock::now();
+        if (last_data_log_rx_time_.time_since_epoch().count() > 0 &&
+            std::chrono::duration<double>(now_sc - last_data_log_rx_time_).count() <= 5.0) {
+          rx_active = true;
+        }
+        for (auto it = active_data_log_files_.begin(); it != active_data_log_files_.end();) {
+          if (std::chrono::duration<double>(now_sc - it->second).count() <= 15.0) {
+            live_rx_files.insert(it->first);
+            ++it;
+          } else {
+            it = active_data_log_files_.erase(it);
+          }
+        }
+      }
+
+      std::filesystem::path sp_target(expanded);
+      while (!sp_target.empty() && !std::filesystem::exists(sp_target, ec)) {
+        auto parent = sp_target.parent_path();
+        if (parent == sp_target) break;
+        sp_target = parent;
+      }
+      if (sp_target.empty() || !std::filesystem::exists(sp_target, ec)) sp_target = "/";
+      auto si              = std::filesystem::space(sp_target, ec);
+      double disk_free_gb  = (!ec && si.capacity > 0) ? (static_cast<double>(si.available) / (1024.0 * 1024.0 * 1024.0)) : 0.0;
+      double disk_total_gb = (!ec && si.capacity > 0) ? (static_cast<double>(si.capacity) / (1024.0 * 1024.0 * 1024.0)) : 0.0;
+
+      std::ostringstream ss;
+      ss << "{\"type\":\"data_log_list\",\"dir\":\"" << escapeJsonString(target_dir) << "\",\"resolved_dir\":\""
+         << escapeJsonString(expanded) << "\",\"exists\":" << (dir_exists ? "true" : "false") << ",\"total_bytes\":" << total_bytes
+         << ",\"total_csvs\":" << total_csvs << ",\"empty_count\":" << empty_count
+         << ",\"logging_active\":" << (rx_active ? "true" : "false")
+         << ",\"logger_running\":" << (data_logger_running ? "true" : "false");
+      ss << std::fixed << std::setprecision(1) << ",\"disk_free_gb\":" << disk_free_gb << ",\"disk_total_gb\":" << disk_total_gb
+         << ",\"sessions\":[";
+      for (size_t i = 0; i < sessions.size(); ++i) {
+        if (i > 0) ss << ",";
+        const auto& s          = sessions[i];
+        bool sess_recent_mtime = (s.mtime_epoch > 0 && (now_epoch - s.mtime_epoch) <= 15);
+        bool sess_is_current   = (i == 0 && (data_logger_running || rx_active));
+        bool sess_is_live      = sess_recent_mtime || (i == 0 && rx_active);
+        for (const auto& f : s.files) {
+          if ((f.mtime_epoch > 0 && (now_epoch - f.mtime_epoch) <= 15) || (i == 0 && live_rx_files.count(f.name) > 0)) {
+            sess_is_live = true;
+            break;
+          }
+        }
+        ss << "{\"name\":\"" << escapeJsonString(s.name) << "\",\"modified\":\"" << escapeJsonString(s.modified_str)
+           << "\",\"size_bytes\":" << s.size_bytes << ",\"csv_count\":" << s.files.size()
+           << ",\"other_count\":" << s.other_entries
+           << ",\"empty\":" << ((s.files.empty() && s.other_entries == 0) ? "true" : "false")
+           << ",\"is_live\":" << (sess_is_live ? "true" : "false")
+           << ",\"is_current\":" << (sess_is_current ? "true" : "false") << ",\"files\":[";
+        for (size_t j = 0; j < s.files.size(); ++j) {
+          if (j > 0) ss << ",";
+          const auto& f     = s.files[j];
+          bool file_is_live = (f.mtime_epoch > 0 && (now_epoch - f.mtime_epoch) <= 15) || (i == 0 && live_rx_files.count(f.name) > 0);
+          ss << "{\"name\":\"" << escapeJsonString(f.name) << "\",\"size_bytes\":" << f.size_bytes << ",\"modified\":\""
+             << escapeJsonString(f.modified_str) << "\",\"is_live\":" << (file_is_live ? "true" : "false") << "}";
+        }
+        ss << "]}";
       }
       ss << "]}";
       server_->broadcastJson(ss.str());
@@ -1659,10 +2161,15 @@ namespace mpc_navigation {
       double vx = 0.0, vy = 0.0, w = 0.0;
       std::string status_copy, planner_copy, twist_src_copy;
       bool ems_copy = false;
+      bool auto_cmd_active_copy = false, manual_cmd_active_copy = false;
+      double a_vx = 0.0, a_vy = 0.0, a_vz = 0.0, a_w = 0.0;
+      double m_vx = 0.0, m_vy = 0.0, m_vz = 0.0, m_w = 0.0;
       bool h_enabled = false, h_holonomic = false;
       double h_dt = 0.1;
       std::vector<float> h_vx, h_vy, h_w;
       {
+        const auto now_sc = std::chrono::steady_clock::now();
+        constexpr double kCmdActiveTimeoutSec = 1.0;
         std::lock_guard<std::mutex> lock(nav_mtx_);
         goal_copy      = goal_pose_;
         sub_goal_copy  = sub_goal_pose_;
@@ -1673,6 +2180,22 @@ namespace mpc_navigation {
         planner_copy   = active_planner_;
         twist_src_copy = active_twist_source_;
         ems_copy       = ems_active_;
+        if (auto_cmd_nonzero_ && last_auto_cmd_time_.time_since_epoch().count() > 0 &&
+            std::chrono::duration<double>(now_sc - last_auto_cmd_time_).count() <= kCmdActiveTimeoutSec) {
+          auto_cmd_active_copy = true;
+          a_vx                 = auto_cmd_vx_;
+          a_vy                 = auto_cmd_vy_;
+          a_vz                 = auto_cmd_vz_;
+          a_w                  = auto_cmd_w_;
+        }
+        if (manual_rx_nonzero_ && last_manual_rx_time_.time_since_epoch().count() > 0 &&
+            std::chrono::duration<double>(now_sc - last_manual_rx_time_).count() <= kCmdActiveTimeoutSec) {
+          manual_cmd_active_copy = true;
+          m_vx                   = manual_rx_vx_;
+          m_vy                   = manual_rx_vy_;
+          m_vz                   = manual_rx_vz_;
+          m_w                    = manual_rx_w_;
+        }
         h_enabled      = horizon_enabled_;
         h_holonomic    = horizon_holonomic_;
         h_dt           = horizon_dt_;
@@ -1732,6 +2255,10 @@ namespace mpc_navigation {
          << "\",\"auto_topic\":\"" << escapeJsonString(auto_cmd_vel_topic_) << "\",\"manual_topic\":\""
          << escapeJsonString(manual_cmd_vel_topic_) << "\",\"ems\":" << (ems_copy ? "true" : "false")
          << ",\"ems_available\":" << (ems_available ? "true" : "false")
+         << ",\"auto_cmd_active\":" << (auto_cmd_active_copy ? "true" : "false")
+         << ",\"auto_cmd\":{\"vx\":" << a_vx << ",\"vy\":" << a_vy << ",\"vz\":" << a_vz << ",\"w\":" << a_w << "}"
+         << ",\"manual_cmd_active\":" << (manual_cmd_active_copy ? "true" : "false")
+         << ",\"manual_cmd\":{\"vx\":" << m_vx << ",\"vy\":" << m_vy << ",\"vz\":" << m_vz << ",\"w\":" << m_w << "}"
          << ",\"holonomic\":" << (manual_holonomic_ ? "true" : "false")
          << ",\"max_vx\":" << manual_max_vx_ << ",\"max_vy\":" << manual_max_vy_
          << ",\"max_vz\":" << manual_max_vz_ << ",\"max_w\":" << manual_max_w_

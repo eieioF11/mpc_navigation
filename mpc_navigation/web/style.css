@@ -1780,6 +1780,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
   padding: 10px 12px;
   background: var(--bg-panel);
   border: 1px solid var(--border);
@@ -2834,6 +2835,76 @@ canvas.goal-cursor {
   background: rgba(255, 255, 255, 0.28);
 }
 
+/* Twist Mode Conflict Warning Banner (MANUAL w/ /auto/cmd_vel, or AUTO w/ /manual/cmd_vel) */
+.twist-warn-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 39;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: rgba(180, 83, 9, 0.95);
+  border: 1px solid #fde68a;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 18px rgba(245, 158, 11, 0.45);
+  backdrop-filter: blur(6px);
+  max-width: calc(100vw - 24px);
+  animation: twist-warn-pulse 1.3s ease-in-out infinite;
+}
+
+.twist-warn-banner.below-estop {
+  top: 52px;
+}
+
+.twist-warn-banner.hidden {
+  display: none;
+}
+
+.twist-warn-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.twist-warn-action-btn {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(254, 243, 199, 0.6);
+  color: #ffffff;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.twist-warn-action-btn:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.twist-switch-seg button.warn-pulse {
+  box-shadow: inset 0 0 0 1.5px #fbbf24, 0 0 10px rgba(245, 158, 11, 0.7);
+  color: #fde68a;
+  animation: twist-btn-warn 1.1s ease-in-out infinite;
+}
+
+.twist-switch-seg button.warn-pulse .twist-seg-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 6px #f59e0b;
+}
+
+@keyframes twist-warn-pulse {
+  0%, 100% { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 12px rgba(245, 158, 11, 0.4); }
+  50%      { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 24px rgba(251, 191, 36, 0.85); }
+}
+
+@keyframes twist-btn-warn {
+  0%, 100% { background: rgba(245, 158, 11, 0.14); }
+  50%      { background: rgba(245, 158, 11, 0.34); }
+}
+
 /* Floating Draggable Modern Virtual Joystick */
 .joystick-overlay {
   position: absolute;
@@ -3224,4 +3295,661 @@ canvas.goal-cursor {
     margin-left: -20px;
     margin-top: -20px;
   }
+}
+
+/* ================= Data Logger Manager & CSV Viewer ================= */
+.dlog-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--bg-main);
+  overflow: hidden;
+}
+
+.dlog-sidebar {
+  flex: 0 0 360px;
+  width: 360px;
+  min-width: 240px;
+  max-width: 65%;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-main);
+}
+
+.dlog-splitter {
+  flex: 0 0 5px;
+  cursor: col-resize;
+  background: transparent;
+  border-right: 1px solid var(--border);
+  transition: background 0.15s;
+}
+
+.dlog-splitter:hover,
+.dlog-splitter.dragging {
+  background: rgba(59, 130, 246, 0.45);
+}
+
+.dlog-session-card {
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.dlog-session-card:hover {
+  border-color: #3d4c66;
+}
+
+.dlog-session-card.selected {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.dlog-session-card.active-session {
+  border-color: rgba(25, 216, 204, 0.65);
+}
+
+.dlog-session-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.dlog-session-head input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.dlog-session-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dlog-session-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dlog-session-name {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-main);
+  word-break: break-all;
+}
+
+.dlog-caret {
+  font-size: 10px;
+  color: var(--text-dim);
+  width: 11px;
+  display: inline-block;
+  text-align: center;
+  transition: transform 0.15s;
+}
+
+.dlog-session-card.expanded .dlog-caret {
+  transform: rotate(90deg);
+}
+
+.dlog-files-list {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(11, 15, 23, 0.55);
+  padding: 5px 8px 6px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.dlog-files-list.hidden {
+  display: none;
+}
+
+.dlog-file-row {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.dlog-file-row:hover {
+  background: rgba(59, 130, 246, 0.12);
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+.dlog-file-row.active {
+  background: rgba(25, 216, 204, 0.16);
+  border-color: rgba(25, 216, 204, 0.65);
+}
+
+.dlog-file-name {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dlog-file-size {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #19d8cc;
+  flex-shrink: 0;
+}
+
+.dlog-file-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  border-radius: 4px;
+  padding: 2px 5px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  cursor: pointer;
+  text-decoration: none;
+  flex-shrink: 0;
+}
+
+.dlog-file-btn:hover {
+  color: #fff;
+  border-color: var(--accent);
+}
+
+.dlog-file-btn.danger:hover {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.dlog-viewer {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-main);
+}
+
+.dlog-empty-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-dim);
+}
+
+.dlog-empty-state.hidden {
+  display: none;
+}
+
+.dlog-empty-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.dlog-empty-sub {
+  max-width: 440px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.dlog-viewer-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dlog-viewer-content.hidden {
+  display: none;
+}
+
+.dlog-viewer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.dlog-file-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dlog-file-title {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+  word-break: break-all;
+}
+
+.dlog-file-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.dlog-viewer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dlog-dl-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.dlog-mode-pill {
+  display: inline-flex;
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.dlog-mode-pill button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dlog-mode-pill button.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.dlog-plot-section {
+  flex: 1;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dlog-plot-section.hidden {
+  display: none;
+}
+
+.dlog-plot-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 12px;
+  background: rgba(22, 27, 36, 0.7);
+  border-bottom: 1px solid var(--border);
+}
+
+.dlog-x-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.dlog-x-select {
+  background: var(--bg-main);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.dlog-plot-hint {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.dlog-series-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 12px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  max-height: 86px;
+  overflow-y: auto;
+}
+
+.dlog-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+
+.dlog-chip:hover {
+  color: var(--text-main);
+  border-color: #4b5d7a;
+}
+
+.dlog-chip.active {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--chip-color, var(--accent));
+}
+
+.dlog-chip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--chip-color, var(--accent));
+  opacity: 0.35;
+}
+
+.dlog-chip.active .dlog-chip-dot {
+  opacity: 1;
+}
+
+.dlog-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 180px;
+  background: #0d1118;
+  overflow: hidden;
+  cursor: crosshair;
+}
+
+#canvas-dlog-plot {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.dlog-plot-tooltip {
+  position: absolute;
+  pointer-events: none;
+  z-index: 10;
+  background: rgba(15, 20, 30, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: #e2e8f0;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  white-space: nowrap;
+}
+
+.dlog-plot-tooltip.hidden {
+  display: none;
+}
+
+.dlog-stats-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  max-height: 74px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.dlog-stat-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+
+.dlog-stat-name {
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.dlog-table-section {
+  flex: 1;
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.dlog-table-section.hidden {
+  display: none;
+}
+
+.dlog-table-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.dlog-page-label {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-main);
+  padding: 0 4px;
+}
+
+.dlog-table-wrap {
+  flex: 1;
+  overflow: auto;
+  background: var(--bg-main);
+}
+
+.dlog-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.dlog-table th,
+.dlog-table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-right: 1px solid rgba(255, 255, 255, 0.04);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.dlog-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-panel);
+  color: #93c5fd;
+  font-weight: 700;
+  border-bottom: 1px solid var(--border);
+}
+
+.dlog-table td:first-child,
+.dlog-table th:first-child {
+  text-align: left;
+  color: var(--text-dim);
+}
+
+.dlog-table tbody tr:hover {
+  background: rgba(59, 130, 246, 0.1);
+}
+
+@media (max-width: 960px) {
+  .dlog-split {
+    flex-direction: column;
+  }
+  .dlog-sidebar {
+    flex: 0 0 auto;
+    width: 100% !important;
+    max-width: none;
+    max-height: 38%;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .dlog-splitter {
+    display: none;
+  }
+  .dlog-plot-hint {
+    display: none;
+  }
+}
+
+/* Data Logger Live Indicators */
+.bag-badge.live {
+  background: rgba(34, 197, 94, 0.2);
+  border-color: rgba(34, 197, 94, 0.6);
+  color: #4ade80;
+}
+
+.bag-badge.current {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #7dd3fc;
+}
+
+.dlog-tab-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-left: 4px;
+  vertical-align: middle;
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.9);
+  animation: dlog-pulse 1.4s ease-in-out infinite;
+}
+
+.dlog-tab-live-dot.hidden {
+  display: none;
+}
+
+.dlog-stream-card {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.06);
+}
+
+.dlog-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #64748b;
+  flex-shrink: 0;
+}
+
+.dlog-file-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.85);
+  flex-shrink: 0;
+  animation: dlog-pulse 1.4s ease-in-out infinite;
+}
+
+.dlog-live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dlog-live-btn.active {
+  background: rgba(34, 197, 94, 0.2);
+  border-color: rgba(34, 197, 94, 0.65);
+  color: #86efac;
+}
+
+.dlog-live-btn.active .dlog-live-dot {
+  background: #22c55e;
+  box-shadow: 0 0 7px rgba(34, 197, 94, 0.9);
+  animation: dlog-pulse 1.4s ease-in-out infinite;
+}
+
+.dlog-open-live-btn:not(:disabled) {
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(34, 197, 94, 0.55);
+  color: #86efac;
+}
+
+.dlog-open-live-btn:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.32);
+  color: #fff;
+}
+
+@keyframes dlog-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
 }

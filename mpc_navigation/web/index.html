@@ -239,6 +239,29 @@
       </div>
     </div>
 
+    <!-- Delete Data Logger Confirmation Modal -->
+    <div class="modal-backdrop hidden" id="modal-delete-datalogs" role="dialog" aria-modal="true">
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <span>Data Logger 削除の確認</span>
+          <button class="icon-btn" id="btn-deldlog-close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-warn" id="deldlog-warn-text">選択したログを削除します。よろしいですか？</p>
+          <p class="modal-note">この操作は元に戻せません。</p>
+          <label class="ctrl-check hidden" id="deldlog-remove-empty-wrap" style="margin-bottom:8px;">
+            <input type="checkbox" id="deldlog-remove-empty-dir" checked />
+            削除後にセッションディレクトリが空になったらディレクトリも削除する
+          </label>
+          <div class="modal-status-box delbag-target-list" id="deldlog-target-list"></div>
+        </div>
+        <div class="modal-footer">
+          <button class="solid-btn" id="btn-deldlog-cancel">キャンセル</button>
+          <button class="solid-btn danger" id="btn-deldlog-confirm">削除を実行</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Main Workspace -->
     <main class="workspace">
       <!-- Top-Left Twist Source Switcher + Round E-STOP (above PC Status JSK gauges) -->
@@ -264,6 +287,12 @@
       <div class="estop-banner hidden" id="estop-banner" role="alert">
         <span class="estop-banner-text">&#x26A0; EMERGENCY STOP ACTIVE &mdash; 非常停止中 (/twist_bridge/ems)</span>
         <button type="button" class="mini-btn estop-release-btn" id="btn-estop-release">解除 (Release)</button>
+      </div>
+
+      <!-- Twist Mode Conflict Warning Banner (MANUAL w/ /auto/cmd_vel active, or AUTO w/ /manual/cmd_vel active) -->
+      <div class="twist-warn-banner hidden" id="twist-warn-banner" role="alert">
+        <span class="twist-warn-text" id="twist-warn-text"></span>
+        <button type="button" class="mini-btn twist-warn-action-btn" id="btn-twist-warn-action"></button>
       </div>
 
       <!-- Goal Mode Banner -->
@@ -450,10 +479,11 @@
         <div class="log-list" id="log-list-full"></div>
       </section>
 
-      <!-- Unified Management Tab (Rosbags + YAML Parameters) -->
+      <!-- Unified Management Tab (Rosbags + Data Logger + YAML Parameters) -->
       <section class="view-pane" id="pane-manage">
         <div class="manage-subtabs" role="tablist">
           <button class="manage-subtab active" id="subtab-bags" data-subtab="bags">Rosbags 管理</button>
+          <button class="manage-subtab" id="subtab-datalog" data-subtab="datalog">Data Logger <span class="dlog-tab-live-dot hidden" id="dlog-tab-live-dot" title="Receiving /data_logger/log"></span></button>
           <button class="manage-subtab" id="subtab-params" data-subtab="params">Parameters (YAML)</button>
         </div>
 
@@ -476,6 +506,107 @@
           </div>
           <div class="bagmgr-list" id="bagmgr-list">
             <div class="topic-empty">Manage タブを開くとディレクトリを読み込みます...</div>
+          </div>
+        </div>
+
+        <div class="manage-subpane" id="manage-panel-datalog">
+          <div class="bagmgr-toolbar">
+            <div class="bagmgr-dir-row">
+              <label for="dlog-dir-input">Dir</label>
+              <input type="text" id="dlog-dir-input" value="" placeholder="auto (<ws>/data_log)" />
+              <button class="mini-btn" id="btn-dlog-refresh">&#x21bb; Reload</button>
+            </div>
+            <div class="bagmgr-actions-row">
+              <input type="text" id="dlog-search" class="log-search" placeholder="Filter session or CSV name..." />
+              <label class="ctrl-check inline"><input type="checkbox" id="dlog-hide-empty" /> Hide Empty</label>
+              <div class="bagmgr-btn-group">
+                <button class="mini-btn dlog-open-live-btn" id="btn-dlog-open-live" title="Jump to currently recording log" disabled>&#x25CF; Open Live</button>
+                <button class="mini-btn" id="btn-dlog-select-all">Select All</button>
+                <button class="mini-btn" id="btn-dlog-select-empty" title="Select all empty session directories">Select Empty</button>
+                <button class="mini-btn danger" id="btn-dlog-delete-empty" title="Delete all empty session directories" disabled>Delete Empty Dirs</button>
+                <button class="mini-btn" id="btn-dlog-clear-sel">Clear</button>
+                <button class="mini-btn danger" id="btn-dlog-delete-selected" disabled>Delete Selected Dirs (0)</button>
+              </div>
+            </div>
+            <div class="bagmgr-summary" id="dlog-summary">Loading...</div>
+          </div>
+
+          <div class="dlog-split" id="dlog-split">
+            <div class="dlog-sidebar" id="dlog-session-list">
+              <div class="topic-empty">Data Logger タブを開くとログを読み込みます...</div>
+            </div>
+            <div class="dlog-splitter" id="dlog-splitter" title="Drag to resize file list"></div>
+
+            <div class="dlog-viewer" id="dlog-viewer">
+              <div class="dlog-empty-state" id="dlog-empty-state">
+                <div class="dlog-empty-title">Data Logger CSV Viewer</div>
+                <div class="dlog-empty-sub">左の一覧からセッション内の CSV ファイルを選択すると、時系列グラフ・XY軌跡・データテーブルを閲覧できます。</div>
+              </div>
+
+              <div class="dlog-viewer-content hidden" id="dlog-viewer-content">
+                <div class="dlog-viewer-header">
+                  <div class="dlog-file-heading">
+                    <span class="dlog-file-title" id="dlog-active-title">-</span>
+                    <span class="dlog-file-meta" id="dlog-active-meta"></span>
+                  </div>
+                  <div class="dlog-viewer-actions">
+                    <button type="button" class="mini-btn dlog-live-btn" id="btn-dlog-live-toggle" title="Auto-update plot &amp; table in real time">
+                      <span class="dlog-live-dot"></span><span>LIVE</span>
+                    </button>
+                    <select id="dlog-live-window" class="dlog-x-select" title="Rolling time window in LIVE mode">
+                      <option value="0">Win: All</option>
+                      <option value="10">Win: 10s</option>
+                      <option value="30" selected>Win: 30s</option>
+                      <option value="60">Win: 60s</option>
+                      <option value="120">Win: 120s</option>
+                    </select>
+                    <div class="dlog-mode-pill" id="dlog-mode-pill">
+                      <button type="button" class="active" data-dlog-mode="plot">Plot</button>
+                      <button type="button" data-dlog-mode="table">Table</button>
+                      <button type="button" data-dlog-mode="both">Both</button>
+                    </div>
+                    <button type="button" class="mini-btn" id="btn-dlog-reload-csv" title="Reload current CSV">&#x21bb;</button>
+                    <a class="mini-btn primary dlog-dl-link" id="btn-dlog-download-csv" href="#" download>CSV DL</a>
+                    <button type="button" class="mini-btn danger" id="btn-dlog-delete-active-csv" title="Delete this CSV file only">Delete CSV</button>
+                    <button type="button" class="mini-btn danger" id="btn-dlog-delete-active-session" title="Delete entire session directory">Delete Dir</button>
+                  </div>
+                </div>
+
+                <div class="dlog-plot-section" id="dlog-plot-section">
+                  <div class="dlog-plot-controls">
+                    <label class="dlog-x-label">X Axis
+                      <select id="dlog-x-select" class="dlog-x-select"></select>
+                    </label>
+                    <button type="button" class="mini-btn hidden" id="btn-dlog-xy-preset" title="Plot 2D trajectory (x_t vs y_t)">XY Path</button>
+                    <button type="button" class="mini-btn" id="btn-dlog-cols-default">Default</button>
+                    <button type="button" class="mini-btn" id="btn-dlog-cols-all">All</button>
+                    <button type="button" class="mini-btn" id="btn-dlog-cols-none">None</button>
+                    <button type="button" class="mini-btn" id="btn-dlog-reset-zoom" disabled>Reset Zoom</button>
+                    <span class="dlog-plot-hint">Drag: Zoom X &bull; Wheel: Zoom &bull; DblClick: Reset</span>
+                  </div>
+                  <div class="dlog-series-chips" id="dlog-series-chips"></div>
+                  <div class="dlog-canvas-wrap" id="dlog-canvas-wrap">
+                    <canvas id="canvas-dlog-plot"></canvas>
+                    <div class="dlog-plot-tooltip hidden" id="dlog-plot-tooltip"></div>
+                  </div>
+                  <div class="dlog-stats-strip" id="dlog-stats-strip"></div>
+                </div>
+
+                <div class="dlog-table-section hidden" id="dlog-table-section">
+                  <div class="dlog-table-bar">
+                    <span class="dlog-table-info" id="dlog-table-info">0 rows</span>
+                    <div class="bagmgr-btn-group">
+                      <button type="button" class="mini-btn" id="btn-dlog-page-first">&laquo;</button>
+                      <button type="button" class="mini-btn" id="btn-dlog-page-prev">&lsaquo; Prev</button>
+                      <span class="dlog-page-label" id="dlog-page-label">1 / 1</span>
+                      <button type="button" class="mini-btn" id="btn-dlog-page-next">Next &rsaquo;</button>
+                      <button type="button" class="mini-btn" id="btn-dlog-page-last">&raquo;</button>
+                    </div>
+                  </div>
+                  <div class="dlog-table-wrap" id="dlog-table-wrap"></div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
