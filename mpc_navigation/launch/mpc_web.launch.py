@@ -20,6 +20,7 @@ def launch_setup(context, *args, **kwargs):
     web_host = LaunchConfiguration('web_host').perform(context)
     launch_dir = LaunchConfiguration('launch_dir').perform(context)
     rosbag_dir = LaunchConfiguration('rosbag_dir').perform(context)
+    data_log_dir = LaunchConfiguration('data_log_dir').perform(context)
 
     if use_3d:
         return [
@@ -37,6 +38,7 @@ def launch_setup(context, *args, **kwargs):
                     'web_host': web_host,
                     'launch_dir': launch_dir,
                     'rosbag_dir': rosbag_dir,
+                    'data_log_dir': data_log_dir,
                 }.items(),
             )
         ]
@@ -52,6 +54,7 @@ def launch_setup(context, *args, **kwargs):
                 'web_host': web_host,
                 'launch_dir': launch_dir,
                 'rosbag_dir': rosbag_dir,
+                'data_log_dir': data_log_dir,
             }.items(),
         )
     ]
@@ -90,5 +93,6 @@ def generate_launch_description():
         DeclareLaunchArgument('web_host', default_value='0.0.0.0'),
         DeclareLaunchArgument('launch_dir', default_value=''),
         DeclareLaunchArgument('rosbag_dir', default_value='~/rosbag'),
+        DeclareLaunchArgument('data_log_dir', default_value=''),
         OpaqueFunction(function=launch_setup),
     ])

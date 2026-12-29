@@ -3,7 +3,7 @@
 <package format="3">
   <name>mpc_terrain</name>
   <version>0.0.0</version>
-  <description>2.5D terrain elevation and 3D obstacle traversability map from PointCloud2</description>
+  <description>ROS 2 message and parameter adapters for mpc_navigation_core 2.5D terrain map</description>
   <maintainer email="eieioeiji0501@gmail.com">f11</maintainer>
   <license>Apache License 2.0</license>
 
@@ -13,7 +13,7 @@
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>sensor_msgs</depend>
-  <depend>common_utils</depend>
+  <depend>mpc_navigation</depend>
 
   <export>
     <build_type>ament_cmake</build_type>

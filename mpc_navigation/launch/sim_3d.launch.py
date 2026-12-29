@@ -1,7 +1,7 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction, SetEnvironmentVariable
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -54,6 +54,13 @@ def launch_setup(context, *args, **kwargs):
     world_file = os.path.join(pkg_dir, 'worlds', spec['world'])
 
     headless = LaunchConfiguration('headless').perform(context).lower() in ('true', '1', 'yes')
+    use_nvidia_gpu_arg = LaunchConfiguration('use_nvidia_gpu').perform(context).strip().lower()
+    nv_egl_json = '/usr/share/glvnd/egl_vendor.d/10_nvidia.json'
+    has_nvidia_gpu = os.path.exists('/dev/nvidiactl') and os.path.exists(nv_egl_json)
+    use_nvidia_gpu = (
+        has_nvidia_gpu if use_nvidia_gpu_arg == 'auto'
+        else (use_nvidia_gpu_arg in ('true', '1', 'yes'))
+    )
     publish_gt_tf = LaunchConfiguration('publish_gt_tf').perform(context).lower() in ('true', '1', 'yes')
     publish_sim_map = LaunchConfiguration('publish_sim_map').perform(context).lower() in ('true', '1', 'yes')
     launch_nav = LaunchConfiguration('launch_nav').perform(context).lower() in ('true', '1', 'yes')
@@ -64,12 +71,23 @@ def launch_setup(context, *args, **kwargs):
     lidar_topic = LaunchConfiguration('lidar_topic').perform(context)
     map_pointcloud_topic = LaunchConfiguration('map_pointcloud_topic').perform(context)
 
-    gz_args = f'-r -s {world_file}' if headless else f'-r {world_file}'
+    gz_args = f'-r -s --headless-rendering {world_file}' if headless else f'-r {world_file}'
 
-    gz_sim = IncludeLaunchDescription(
+    gz_sim_include = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(ros_gz_sim_dir, 'launch', 'gz_sim.launch.py')),
         launch_arguments={'gz_args': gz_args}.items(),
     )
+    if use_nvidia_gpu:
+        gz_env_actions = [
+            SetEnvironmentVariable('__NV_PRIME_RENDER_OFFLOAD', '1'),
+            SetEnvironmentVariable('__GLX_VENDOR_LIBRARY_NAME', 'nvidia'),
+            SetEnvironmentVariable('__VK_LAYER_NV_optimus', 'NVIDIA_only'),
+        ]
+        if os.path.exists(nv_egl_json):
+            gz_env_actions.append(SetEnvironmentVariable('__EGL_VENDOR_LIBRARY_FILENAMES', nv_egl_json))
+        gz_sim = GroupAction(gz_env_actions + [gz_sim_include])
+    else:
+        gz_sim = gz_sim_include
 
     bridge_args = [
         '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
@@ -205,7 +223,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'headless',
             default_value='false',
-            description='Run Gazebo server-only (-s) without GUI.',
+            description='Run Gazebo server-only (-s --headless-rendering) without GUI.',
+        ),
+        DeclareLaunchArgument(
+            'use_nvidia_gpu',
+            default_value='auto',
+            description='Offload Gazebo rendering & gpu_lidar to discrete NVIDIA GPU (auto, true, or false).',
         ),
         DeclareLaunchArgument(
             'publish_gt_tf',

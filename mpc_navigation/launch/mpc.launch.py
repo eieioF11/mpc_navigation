@@ -20,6 +20,7 @@ def launch_setup(context, *args, **kwargs):
     web_host = LaunchConfiguration('web_host').perform(context)
     launch_dir = LaunchConfiguration('launch_dir').perform(context)
     rosbag_dir = LaunchConfiguration('rosbag_dir').perform(context)
+    data_log_dir = LaunchConfiguration('data_log_dir').perform(context) or os.path.join(ws_dir, 'data_log')
 
     mpc_override = {'use_sim_time': use_sim_time}
     if planner_type:
@@ -72,6 +73,13 @@ def launch_setup(context, *args, **kwargs):
             parameters=[os.path.join(config_dir, 'control_param.yaml'), {'use_sim_time': use_sim_time}],
             extra_arguments=[{'use_intra_process_comms': True}],
         ),
+        ComposableNode(
+            package='twist_switcher',
+            plugin='TwistSwitcher',
+            name='twist_bridge_node',
+            parameters=[os.path.join(config_dir, 'twist_switcher_param.yaml'), {'use_sim_time': use_sim_time}],
+            extra_arguments=[{'use_intra_process_comms': True}],
+        ),
     ]
 
     if launch_web:
@@ -86,6 +94,7 @@ def launch_setup(context, *args, **kwargs):
                         'use_sim_time': use_sim_time,
                         'web_viewer.host': web_host,
                         'web_viewer.port': web_port,
+                        'web_viewer.default_data_log_dir': data_log_dir,
                         'web_viewer.launch_dir': launch_dir,
                         'web_viewer.default_rosbag_dir': rosbag_dir,
                         'web_viewer.terrain.enable': False,
@@ -111,7 +120,7 @@ def launch_setup(context, *args, **kwargs):
             package='data_logger',
             executable='data_logger',
             namespace='',
-            parameters=[{'log_dir': os.path.join(ws_dir, 'data_log'), 'use_sim_time': use_sim_time}],
+            parameters=[{'log_dir': data_log_dir, 'use_sim_time': use_sim_time}],
             respawn=True,
         ),
         container,
@@ -139,5 +148,6 @@ def generate_launch_description():
         DeclareLaunchArgument('web_host', default_value='0.0.0.0'),
         DeclareLaunchArgument('launch_dir', default_value=''),
         DeclareLaunchArgument('rosbag_dir', default_value='~/rosbag'),
+        DeclareLaunchArgument('data_log_dir', default_value=''),
         OpaqueFunction(function=launch_setup),
     ])

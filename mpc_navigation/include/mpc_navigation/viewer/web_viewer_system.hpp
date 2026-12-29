@@ -769,6 +769,261 @@ namespace mpc_navigation {
   }
 
   // =========================================================================
+  // Data Logger (CSV) Scanner & Safe Deletion
+  // =========================================================================
+  struct data_log_file_t {
+    std::string name;
+    std::string modified_str;
+    int64_t mtime_epoch = 0;
+    uint64_t size_bytes = 0;
+  };
+
+  struct data_log_session_t {
+    std::string name;
+    std::string path;
+    std::string modified_str;
+    int64_t mtime_epoch = 0;
+    uint64_t size_bytes = 0;
+    size_t other_entries = 0;
+    std::vector<data_log_file_t> files;
+  };
+
+  inline bool isSafeChildName(const std::string& name) {
+    if (name.empty() || name == "." || name == ".." || name[0] == '.') return false;
+    if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
+        name.find("..") != std::string::npos || name.find('\0') != std::string::npos) {
+      return false;
+    }
+    return true;
+  }
+
+  inline bool isCsvFilename(const std::string& name) {
+    if (name.size() <= 4) return false;
+    std::string ext = name.substr(name.size() - 4);
+    for (char& c : ext) {
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return ext == ".csv";
+  }
+
+  inline std::string resolveDefaultDataLogDir(const std::string& configured_dir, const std::string& pkg_share_dir = "") {
+    if (!configured_dir.empty()) return configured_dir;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+
+    // Match mpc_3d.launch.py / mpc.launch.py workspace layout: <ws>/data_log
+    if (!pkg_share_dir.empty()) {
+      const std::string marker = "/install/mpc_navigation/share/mpc_navigation";
+      size_t idx               = pkg_share_dir.find(marker);
+      if (idx != std::string::npos) {
+        fs::path ws_data_log = fs::path(pkg_share_dir.substr(0, idx)) / "data_log";
+        if (fs::exists(ws_data_log, ec) || fs::exists(ws_data_log.parent_path(), ec)) {
+          return ws_data_log.string();
+        }
+      }
+    }
+
+    auto check_env_ws = [&](const char* env_name) -> std::string {
+      const char* ws = std::getenv(env_name);
+      if (!ws || ws[0] == '\0') return "";
+      fs::path p = fs::path(ws) / "data_log";
+      if (fs::exists(p, ec)) return p.string();
+      return "";
+    };
+    if (std::string p = check_env_ws("ROS_WORKSPACE"); !p.empty()) return p;
+    if (std::string p = check_env_ws("ROS_WS"); !p.empty()) return p;
+
+    fs::path ros2_ws_log(expandHomePath("~/ros2_ws/data_log"));
+    if (fs::exists(ros2_ws_log, ec)) return ros2_ws_log.string();
+
+    return "~/data_log";
+  }
+
+  inline std::vector<data_log_session_t> scanDataLogs(const std::string& dir_raw) {
+    namespace fs = std::filesystem;
+    std::vector<data_log_session_t> out;
+
+    fs::path base(expandHomePath(dir_raw.empty() ? "~/data_log" : dir_raw));
+    std::error_code ec;
+    if (!fs::exists(base, ec) || !fs::is_directory(base, ec)) {
+      return out;
+    }
+
+    for (const auto& entry : fs::directory_iterator(base, ec)) {
+      std::error_code item_ec;
+      if (!entry.is_directory(item_ec)) continue;
+
+      data_log_session_t sess;
+      sess.name = entry.path().filename().string();
+      if (!isSafeChildName(sess.name)) continue;
+      sess.path = fs::weakly_canonical(entry.path(), item_ec).string();
+
+      auto dir_lwt = fs::last_write_time(entry.path(), item_ec);
+      if (!item_ec) {
+        sess.modified_str = formatFileTime(dir_lwt, sess.mtime_epoch);
+      }
+
+      for (const auto& fentry : fs::directory_iterator(entry.path(), fs::directory_options::skip_permission_denied, item_ec)) {
+        std::error_code f_ec;
+        std::string fname = fentry.path().filename().string();
+        if (fentry.is_regular_file(f_ec) && isSafeChildName(fname) && isCsvFilename(fname)) {
+          data_log_file_t fi;
+          fi.name       = fname;
+          fi.size_bytes = fentry.file_size(f_ec);
+          if (f_ec) fi.size_bytes = 0;
+
+          auto flwt = fs::last_write_time(fentry.path(), f_ec);
+          if (!f_ec) {
+            fi.modified_str = formatFileTime(flwt, fi.mtime_epoch);
+            if (fi.mtime_epoch > sess.mtime_epoch) {
+              sess.mtime_epoch  = fi.mtime_epoch;
+              sess.modified_str = fi.modified_str;
+            }
+          }
+          sess.size_bytes += fi.size_bytes;
+          sess.files.push_back(std::move(fi));
+        } else {
+          sess.other_entries++;
+          if (fentry.is_regular_file(f_ec)) {
+            uint64_t sz = fentry.file_size(f_ec);
+            if (!f_ec) sess.size_bytes += sz;
+          } else if (fentry.is_directory(f_ec)) {
+            for (const auto& sub : fs::recursive_directory_iterator(fentry.path(), fs::directory_options::skip_permission_denied, f_ec)) {
+              std::error_code sub_ec;
+              if (sub.is_regular_file(sub_ec)) {
+                uint64_t sz = sub.file_size(sub_ec);
+                if (!sub_ec) sess.size_bytes += sz;
+              }
+            }
+          }
+        }
+      }
+
+      std::sort(sess.files.begin(), sess.files.end(),
+                [](const data_log_file_t& a, const data_log_file_t& b) { return a.name < b.name; });
+      out.push_back(std::move(sess));
+    }
+
+    std::sort(out.begin(), out.end(), [](const data_log_session_t& a, const data_log_session_t& b) {
+      if (a.mtime_epoch != b.mtime_epoch) return a.mtime_epoch > b.mtime_epoch;
+      return a.name > b.name;
+    });
+    return out;
+  }
+
+  inline bool resolveDataLogFilePath(const std::string& base_dir_raw, const std::string& session_name, const std::string& file_name,
+                                     std::filesystem::path& out_path, std::string& err_msg) {
+    namespace fs = std::filesystem;
+    if (!isSafeChildName(session_name)) {
+      err_msg = "Invalid session name: " + session_name;
+      return false;
+    }
+    if (!isSafeChildName(file_name) || !isCsvFilename(file_name)) {
+      err_msg = "Invalid CSV file name: " + file_name;
+      return false;
+    }
+
+    std::error_code ec;
+    fs::path base_canon = fs::weakly_canonical(fs::path(expandHomePath(base_dir_raw.empty() ? "~/data_log" : base_dir_raw)), ec);
+    if (ec || !fs::exists(base_canon, ec) || !fs::is_directory(base_canon, ec)) {
+      err_msg = "Data log directory does not exist: " + base_dir_raw;
+      return false;
+    }
+
+    fs::path sess_canon = fs::weakly_canonical(base_canon / session_name, ec);
+    if (ec || !fs::exists(sess_canon, ec) || !fs::is_directory(sess_canon, ec) || sess_canon.parent_path() != base_canon) {
+      err_msg = "Data log session not found: " + session_name;
+      return false;
+    }
+
+    fs::path file_canon = fs::weakly_canonical(sess_canon / file_name, ec);
+    if (ec || !fs::exists(file_canon, ec) || !fs::is_regular_file(file_canon, ec) || file_canon.parent_path() != sess_canon) {
+      err_msg = "CSV file not found: " + session_name + "/" + file_name;
+      return false;
+    }
+
+    out_path = file_canon;
+    return true;
+  }
+
+  inline bool deleteDataLogSession(const std::string& base_dir_raw, const std::string& session_name, uint64_t& freed_bytes,
+                                   std::string& err_msg) {
+    namespace fs = std::filesystem;
+    freed_bytes  = 0;
+
+    if (!isSafeChildName(session_name)) {
+      err_msg = "Invalid session name: " + session_name;
+      return false;
+    }
+
+    std::error_code ec;
+    fs::path base_canon = fs::weakly_canonical(fs::path(expandHomePath(base_dir_raw.empty() ? "~/data_log" : base_dir_raw)), ec);
+    if (ec || !fs::exists(base_canon, ec) || !fs::is_directory(base_canon, ec)) {
+      err_msg = "Data log directory does not exist: " + base_dir_raw;
+      return false;
+    }
+
+    fs::path target = fs::weakly_canonical(base_canon / session_name, ec);
+    if (ec || !fs::exists(target, ec) || !fs::is_directory(target, ec)) {
+      err_msg = "Data log session not found: " + session_name;
+      return false;
+    }
+    if (target.parent_path() != base_canon) {
+      err_msg = "Refused to delete path outside data_log directory: " + session_name;
+      return false;
+    }
+
+    for (const auto& sub : fs::recursive_directory_iterator(target, fs::directory_options::skip_permission_denied, ec)) {
+      std::error_code f_ec;
+      if (sub.is_regular_file(f_ec)) {
+        uint64_t sz = sub.file_size(f_ec);
+        if (!f_ec) freed_bytes += sz;
+      }
+    }
+
+    fs::remove_all(target, ec);
+    if (ec) {
+      err_msg = "Failed to delete session '" + session_name + "': " + ec.message();
+      return false;
+    }
+    return true;
+  }
+
+  inline bool deleteDataLogFile(const std::string& base_dir_raw, const std::string& session_name, const std::string& file_name,
+                                uint64_t& freed_bytes, std::string& err_msg, bool remove_empty_dir = false, bool* out_dir_removed = nullptr) {
+    namespace fs = std::filesystem;
+    freed_bytes  = 0;
+    if (out_dir_removed) *out_dir_removed = false;
+
+    fs::path target;
+    if (!resolveDataLogFilePath(base_dir_raw, session_name, file_name, target, err_msg)) {
+      return false;
+    }
+
+    std::error_code ec;
+    uint64_t sz = fs::file_size(target, ec);
+    if (!ec) freed_bytes = sz;
+
+    fs::path parent_dir = target.parent_path();
+    fs::remove(target, ec);
+    if (ec) {
+      err_msg = "Failed to delete file '" + session_name + "/" + file_name + "': " + ec.message();
+      return false;
+    }
+
+    if (remove_empty_dir && !parent_dir.empty()) {
+      std::error_code emp_ec;
+      if (fs::is_empty(parent_dir, emp_ec) && !emp_ec) {
+        fs::remove(parent_dir, emp_ec);
+        if (!emp_ec && out_dir_removed) {
+          *out_dir_removed = true;
+        }
+      }
+    }
+    return true;
+  }
+
+  // =========================================================================
   // YAML Parameter Config Scanner, Parser & Comment-Preserving In-Place Updater
   // =========================================================================
   struct config_file_info_t {

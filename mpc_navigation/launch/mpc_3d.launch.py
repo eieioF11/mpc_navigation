@@ -1,7 +1,7 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, OpaqueFunction, SetEnvironmentVariable
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import ComposableNodeContainer, Node, SetParameter
 from launch_ros.descriptions import ComposableNode
@@ -31,6 +31,7 @@ def launch_setup(context, *args, **kwargs):
     web_host = LaunchConfiguration('web_host').perform(context)
     launch_dir = LaunchConfiguration('launch_dir').perform(context)
     rosbag_dir = LaunchConfiguration('rosbag_dir').perform(context)
+    data_log_dir = LaunchConfiguration('data_log_dir').perform(context) or os.path.join(ws_dir, 'data_log')
 
     mpc_override = {
         'use_sim_time': use_sim_time,
@@ -64,6 +65,7 @@ def launch_setup(context, *args, **kwargs):
         'web_viewer.port': web_port,
         'web_viewer.launch_dir': launch_dir,
         'web_viewer.default_rosbag_dir': rosbag_dir,
+        'web_viewer.default_data_log_dir': data_log_dir,
         'web_viewer.topic_name.pointcloud': pointcloud_topic,
         'web_viewer.topic_name.map_pointcloud': map_pointcloud_topic,
         'web_viewer.terrain.enable': True,
@@ -78,7 +80,7 @@ def launch_setup(context, *args, **kwargs):
             'mpc_path_planner.mpc.weight.state': [25.0, 25.0, 10.0, 200.0, 200.0, 60.0],
             'mpc_path_planner.mpc.weight.control': [8.0, 10.0, 10.0],
             'mpc_path_planner.mpc.weight.terminal': [20.0, 20.0, 10.0, 600.0, 600.0, 100.0],
-            'mpc_path_planner.mppi.sigma': [0.45, 0.35, 2.0],
+            'mpc_path_planner.mppi.sigma': [0.09, 0.06, 0.49],
             'mpc_path_planner.terrain.max_slope_deg': 32.0,
             'mpc_path_planner.terrain.max_step_height': 0.20,
             'mpc_path_planner.robot_footprint.shape': 'polygon',
@@ -99,6 +101,10 @@ def launch_setup(context, *args, **kwargs):
             'web_viewer.terrain.max_step_height': 0.20,
             'web_viewer.robot_footprint.shape': 'polygon',
             'web_viewer.robot_footprint.points': QUADRUPED_FOOTPRINT,
+            'web_viewer.manual_control.holonomic': True,
+            'web_viewer.manual_control.max_vx': 0.55,
+            'web_viewer.manual_control.max_vy': 0.35,
+            'web_viewer.manual_control.max_w': 1.2,
         })
     elif robot_type == 'drone':
         mpc_override.update({
@@ -109,7 +115,7 @@ def launch_setup(context, *args, **kwargs):
             'mpc_path_planner.mpc.weight.state': [20.0, 20.0, 10.0, 200.0, 200.0, 50.0],
             'mpc_path_planner.mpc.weight.control': [8.0, 8.0, 10.0],
             'mpc_path_planner.mpc.weight.terminal': [15.0, 15.0, 10.0, 600.0, 600.0, 100.0],
-            'mpc_path_planner.mppi.sigma': [0.5, 0.5, 2.0],
+            'mpc_path_planner.mppi.sigma': [0.12, 0.12, 0.49],
             'mpc_path_planner.terrain.aerial_mode': True,
             'mpc_path_planner.terrain.aerial_clearance_below': 0.35,
             'mpc_path_planner.terrain.aerial_clearance_above': 0.35,
@@ -134,6 +140,8 @@ def launch_setup(context, *args, **kwargs):
         })
         sub_goal_override.update({
             'sub_goal_generator.target_distance': 1.5,
+            'sub_goal_generator.adaptive.min_distance': 0.8,
+            'sub_goal_generator.adaptive.max_distance': 2.2,
         })
         web_override.update({
             'web_viewer.terrain.aerial_mode': True,
@@ -142,6 +150,11 @@ def launch_setup(context, *args, **kwargs):
             'web_viewer.terrain.inflation_radius': 0.45,
             'web_viewer.robot_footprint.shape': 'circle',
             'web_viewer.robot_footprint.radius': 0.42,
+            'web_viewer.manual_control.holonomic': True,
+            'web_viewer.manual_control.max_vx': 0.6,
+            'web_viewer.manual_control.max_vy': 0.6,
+            'web_viewer.manual_control.max_vz': 0.6,
+            'web_viewer.manual_control.max_w': 1.2,
         })
     elif robot_type == 'ackermann':
         mpc_override.update({
@@ -157,7 +170,7 @@ def launch_setup(context, *args, **kwargs):
             'mpc_path_planner.mpc.weight.state': [15.0, 0.0, 8.0, 200.0, 200.0, 90.0],
             'mpc_path_planner.mpc.weight.control': [8.0, 1.0, 12.0],
             'mpc_path_planner.mpc.weight.terminal': [15.0, 0.0, 10.0, 600.0, 600.0, 350.0],
-            'mpc_path_planner.mppi.sigma': [0.45, 0.0001, 0.45],
+            'mpc_path_planner.mppi.sigma': [0.12, 0.0001, 0.12],
             'mpc_path_planner.ilqr.u_diff_weight': 25.0,
             'mpc_path_planner.ilqr.yaw_stop_tol': 0.15,
             'mpc_path_planner.terrain.inflation_radius': 0.40,
@@ -171,6 +184,8 @@ def launch_setup(context, *args, **kwargs):
         })
         sub_goal_override.update({
             'sub_goal_generator.target_distance': 1.8,
+            'sub_goal_generator.adaptive.min_distance': 1.0,
+            'sub_goal_generator.adaptive.max_distance': 2.4,
         })
         control_override.update({
             'control.min_vel': [-0.40, 0.0, -1.2],
@@ -225,6 +240,16 @@ def launch_setup(context, *args, **kwargs):
             ],
             extra_arguments=[{'use_intra_process_comms': True}],
         ),
+        ComposableNode(
+            package='twist_switcher',
+            plugin='TwistSwitcher',
+            name='twist_bridge_node',
+            parameters=[
+                os.path.join(config_dir, 'twist_switcher_param.yaml'),
+                {'use_sim_time': use_sim_time},
+            ],
+            extra_arguments=[{'use_intra_process_comms': True}],
+        ),
     ]
 
     if launch_web:
@@ -241,23 +266,29 @@ def launch_setup(context, *args, **kwargs):
             )
         )
 
+    ros_distro = os.environ.get('ROS_DISTRO', '')
+    events_cbg_bin = f'/opt/ros/{ros_distro}/lib/rclcpp_components/component_container_events_cbg'
+    container_exec = 'component_container_events_cbg' if os.path.exists(events_cbg_bin) else 'component_container_mt'
+
     container = ComposableNodeContainer(
         name='mpc_navigation_container',
         namespace='',
         package='rclcpp_components',
-        executable='component_container_mt',
+        executable=container_exec,
         parameters=[{'use_sim_time': use_sim_time}],
         composable_node_descriptions=composable_nodes,
         output='screen',
     )
 
     return [
+        SetEnvironmentVariable('OMP_WAIT_POLICY', 'PASSIVE'),
+        SetEnvironmentVariable('GOMP_SPINCOUNT', '0'),
         SetParameter(name='use_sim_time', value=use_sim_time),
         Node(
             package='data_logger',
             executable='data_logger',
             namespace='',
-            parameters=[{'log_dir': os.path.join(ws_dir, 'data_log'), 'use_sim_time': use_sim_time}],
+            parameters=[{'log_dir': data_log_dir, 'use_sim_time': use_sim_time}],
             respawn=True,
         ),
         container,
@@ -305,5 +336,6 @@ def generate_launch_description():
         DeclareLaunchArgument('web_host', default_value='0.0.0.0'),
         DeclareLaunchArgument('launch_dir', default_value=''),
         DeclareLaunchArgument('rosbag_dir', default_value='~/rosbag'),
+        DeclareLaunchArgument('data_log_dir', default_value=''),
         OpaqueFunction(function=launch_setup),
     ])

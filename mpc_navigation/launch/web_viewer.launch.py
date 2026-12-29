@@ -21,6 +21,7 @@ def launch_setup(context, *args, **kwargs):
     web_host = LaunchConfiguration('web_host').perform(context)
     launch_dir = LaunchConfiguration('launch_dir').perform(context)
     rosbag_dir = LaunchConfiguration('rosbag_dir').perform(context)
+    data_log_dir = LaunchConfiguration('data_log_dir').perform(context)
     pointcloud_topic = LaunchConfiguration('pointcloud_topic').perform(context)
     map_pointcloud_topic = LaunchConfiguration('map_pointcloud_topic').perform(context)
 
@@ -30,6 +31,7 @@ def launch_setup(context, *args, **kwargs):
         'web_viewer.port': web_port,
         'web_viewer.launch_dir': launch_dir,
         'web_viewer.default_rosbag_dir': rosbag_dir,
+        'web_viewer.default_data_log_dir': data_log_dir,
         'web_viewer.topic_name.pointcloud': pointcloud_topic,
         'web_viewer.topic_name.map_pointcloud': map_pointcloud_topic,
     }
@@ -40,6 +42,10 @@ def launch_setup(context, *args, **kwargs):
             'web_viewer.terrain.max_step_height': 0.20,
             'web_viewer.robot_footprint.shape': 'polygon',
             'web_viewer.robot_footprint.points': QUADRUPED_FOOTPRINT,
+            'web_viewer.manual_control.holonomic': True,
+            'web_viewer.manual_control.max_vx': 0.55,
+            'web_viewer.manual_control.max_vy': 0.35,
+            'web_viewer.manual_control.max_w': 1.2,
         })
     elif robot_type == 'drone':
         overrides.update({
@@ -49,6 +55,11 @@ def launch_setup(context, *args, **kwargs):
             'web_viewer.terrain.inflation_radius': 0.45,
             'web_viewer.robot_footprint.shape': 'circle',
             'web_viewer.robot_footprint.radius': 0.42,
+            'web_viewer.manual_control.holonomic': True,
+            'web_viewer.manual_control.max_vx': 0.6,
+            'web_viewer.manual_control.max_vy': 0.6,
+            'web_viewer.manual_control.max_vz': 0.6,
+            'web_viewer.manual_control.max_w': 1.2,
         })
     elif robot_type == 'ackermann':
         overrides.update({
@@ -86,6 +97,7 @@ def generate_launch_description():
         DeclareLaunchArgument('web_host', default_value='0.0.0.0'),
         DeclareLaunchArgument('launch_dir', default_value=''),
         DeclareLaunchArgument('rosbag_dir', default_value='~/rosbag'),
+        DeclareLaunchArgument('data_log_dir', default_value=''),
         DeclareLaunchArgument('pointcloud_topic', default_value='/scan_matcher/out_points'),
         DeclareLaunchArgument('map_pointcloud_topic', default_value='/map_builder/global_map'),
         OpaqueFunction(function=launch_setup),

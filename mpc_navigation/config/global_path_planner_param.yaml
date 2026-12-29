@@ -35,6 +35,7 @@ global_path_planner_node:
         resolution: 0.15
         width: 0.0 # 0.0 以下で点群範囲から自動設定
         height: 0.0
+        update_period: 0.5 # [s] グローバル2.5Dマップ再構築の最小間隔 (2 Hz)
         robot_height: 0.8
         ground_clearance: 0.12
         max_step_height: 0.15
@@ -49,4 +50,4 @@ global_path_planner_node:
         aerial_clearance_above: 0.35
         cost_weight: 5.0
         slope_weight: 0.5
-      log_level: "DEBUG" # TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE
+      log_level: "INFO" # TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE

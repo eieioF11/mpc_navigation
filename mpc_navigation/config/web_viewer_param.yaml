@@ -19,6 +19,9 @@
       # rosbag のデフォルト保存ディレクトリ
       default_rosbag_dir: "~/rosbag"
 
+      # data_logger のデフォルトログディレクトリ (空文字の場合は <ws>/data_log を自動検出)
+      default_data_log_dir: ""
+
       # PC シャットダウン用コマンド (空文字の場合は systemctl poweroff / sudo -n shutdown -h now を順に試行)
       shutdown_command: ""
 
@@ -41,6 +44,19 @@
         nav_status: "/mpc_nav/nav_status"
         solve_time: "/mpc_nav/solve_time"
         control_command: "/mpc_nav/control_command"
+        auto_cmd_vel: "/auto/cmd_vel"
+        manual_cmd_vel: "/manual/cmd_vel"
+        twist_switch: "/twist_bridge/switch"
+        twist_ems: "/twist_bridge/ems"
+
+      # 手動操作ジョイスティック設定 (/manual/cmd_vel)
+      manual_control:
+        max_vx: 0.6     # [m/s] 前後最大速度
+        max_vy: 0.4     # [m/s] 左右並進最大速度 (holonomic 時)
+        max_vz: 0.6     # [m/s] 上下最大速度 (drone / aerial_mode 時)
+        max_w: 1.2      # [rad/s] 最大角速度
+        holonomic: false # true で左右並進 (vy) 操作を有効化
+        timeout_sec: 0.5 # 入力途絶時の安全停止タイムアウト [s]
 
       # 3D TerrainMap25D 表示設定 (PointCloud2 から 2.5D 標高・走行コストマップを生成して 3D メッシュ表示)
       terrain:
@@ -70,11 +86,11 @@
         points: "[[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]]" # 頂点リスト [[x, y], ...]
 
       # ネットワーク転送用の最大数 (上限を超える場合は均等間引き)
-      max_cloud_points: 100000
-      max_sample_paths: 250
+      max_cloud_points: 50000
+      max_sample_paths: 200
 
       # 送信レート [Hz]
-      pose_publish_rate: 20.0
-      cloud_rate: 5.0
-      terrain_rate: 2.0
-      sample_path_rate: 10.0
+      pose_publish_rate: 15.0
+      cloud_rate: 3.0
+      terrain_rate: 1.0
+      sample_path_rate: 5.0

@@ -7,6 +7,14 @@ It features a dynamically switchable **iLQR / MPPI** local planner, real-time 2.
 
 ---
 
+## Demo
+
+[![mpc_navigation Demo](https://img.youtube.com/vi/7eHe8_0JnOk/hqdefault.jpg)](https://youtu.be/7eHe8_0JnOk)
+
+- YouTube: https://youtu.be/7eHe8_0JnOk
+
+---
+
 ## Features
 
 - **Switchable Local MPC Planners (`mpc_path_planner`)**
@@ -131,7 +139,7 @@ ros2 launch mpc_navigation sim_3d.launch.py robot_type:=drone
 ### Additional Launch Examples
 
 ```bash
-# Run with MPPI planner and headless Gazebo server (-s)
+# Run with MPPI planner and headless Gazebo server (-s --headless-rendering)
 ros2 launch mpc_navigation sim_3d.launch.py robot_type:=quadruped planner_type:=mppi headless:=true
 
 # Integrate with an external SLAM stack (e.g. simple_slam) by disabling GT TF and SDF map publisher
@@ -144,7 +152,8 @@ ros2 launch mpc_navigation sim_3d.launch.py publish_gt_tf:=false publish_sim_map
 |---|---|---|
 | `robot_type` | `ugv` | `ugv` (4WD skid-steer), `ackermann` (4-wheel Ackermann car), `quadruped` (holonomic 4-leg), or `drone` (quadrotor UAV) |
 | `planner_type` | `""` | Override MPC planner (`ilqr` or `mppi`). Empty uses YAML default |
-| `headless` | `false` | Run Gazebo server-only (`-s`) without GUI |
+| `headless` | `false` | Run Gazebo server-only (`-s --headless-rendering`) without GUI (`gpu_lidar` supported without X11/Wayland) |
+| `use_nvidia_gpu` | `auto` | Offload Gazebo rendering & `gpu_lidar` to a discrete NVIDIA GPU via PRIME/EGL (`auto`, `true`, or `false`) |
 | `publish_gt_tf` | `true` | Publish 3D ground-truth TF (`map -> base_link`) from Gazebo |
 | `publish_sim_map` | `true` | Publish static 3D map `PointCloud2` sampled from the SDF world to `/map_builder/global_map` |
 | `launch_nav` | `true` | Also launch `mpc_3d.launch.py` |
@@ -152,6 +161,60 @@ ros2 launch mpc_navigation sim_3d.launch.py publish_gt_tf:=false publish_sim_map
 | `web_port` / `web_host` | `8081` / `0.0.0.0` | Web Viewer HTTP/WebSocket port and bind host |
 | `lidar_topic` | `/scan_matcher/out_points` | Live 3D LiDAR `PointCloud2` topic |
 | `map_pointcloud_topic` | `/map_builder/global_map` | Static/SLAM map `PointCloud2` topic fused with live scans |
+
+### 5. Integrated 3D SLAM + Navigation Simulation (`sim_3d_slam.launch.py`)
+
+`sim_3d_slam.launch.py` runs **Gazebo Harmonic**, **`simple_slam`** (3D LIO-SLAM: `lio_odometry`, `pose_graph_optimizer`, `map_builder`, `loop_closure`, and SLAM Web Viewer on port `8080`), and **`mpc_navigation`** (3D navigation + `twist_switcher` + Nav Web Viewer on port `8081`) together using the SLAM parameters under `mpc_navigation/config/slam3D/`.
+
+```bash
+# Recommended: lightweight headless Gazebo (-s --headless-rendering) + SLAM + 3D Navigation + Web Viewers
+ros2 launch mpc_navigation sim_3d_slam.launch.py headless:=true
+
+# With Gazebo GUI enabled
+ros2 launch mpc_navigation sim_3d_slam.launch.py headless:=false
+
+# Select robot platform and MPC planner
+ros2 launch mpc_navigation sim_3d_slam.launch.py headless:=true robot_type:=ugv planner_type:=ilqr
+
+# SLAM-only simulation test (without navigation stack)
+ros2 launch mpc_navigation sim_3d_slam.launch.py headless:=true launch_nav:=false
+```
+
+Open the Web Viewers in your browser (switchable via the top-left dropdown):
+- **mpc_navigation**: `http://localhost:8081`
+- **simple_slam**: `http://localhost:8080`
+
+#### `sim_3d_slam.launch.py` Arguments
+
+| Argument | Default | Description |
+|---|---|---|
+| `robot_type` | `ugv` | `ugv`, `ackermann`, `quadruped`, or `drone` (auto-applies `T_lidar_imu` extrinsics) |
+| `planner_type` | `""` | Override MPC planner (`ilqr` or `mppi`). Empty uses YAML default |
+| `headless` | `false` | Run Gazebo server-only (`-s --headless-rendering`) without GUI |
+| `use_nvidia_gpu` | `auto` | Offload Gazebo rendering & `gpu_lidar` to a discrete NVIDIA GPU (`auto`, `true`, or `false`) |
+| `launch_nav` | `true` | Launch the `mpc_3d` navigation stack |
+| `launch_slam_web` / `launch_nav_web` | `true` / `true` | Launch `simple_slam` / `mpc_navigation` Web Viewers |
+| `slam_web_port` / `nav_web_port` | `8080` / `8081` | Web Viewer HTTP/WebSocket ports |
+| `launch_iridescence` | `false` | Also launch desktop `IridescenceViewer` for `simple_slam` |
+
+### CLI Test Commands
+
+```bash
+# Send a goal pose (x=3.0, y=0.0, yaw=0.0)
+ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \
+  "{header: {frame_id: 'map'}, pose: {position: {x: 3.0, y: 0.0, z: 0.0}, orientation: {w: 1.0}}}"
+
+# Switch between Auto (/auto/cmd_vel) and Manual (/manual/cmd_vel) via twist_switcher
+ros2 topic pub --once /twist_bridge/switch std_msgs/msg/String "{data: '/manual/cmd_vel'}"
+ros2 topic pub --once /twist_bridge/switch std_msgs/msg/String "{data: '/auto/cmd_vel'}"
+
+# Emergency stop (E-STOP) ON / OFF
+ros2 service call /twist_bridge/ems std_srvs/srv/SetBool "{data: true}"
+ros2 service call /twist_bridge/ems std_srvs/srv/SetBool "{data: false}"
+
+# Save 3D PCD + 2D PGM/YAML map (when running with simple_slam)
+ros2 service call /save_map std_srvs/srv/Trigger "{}"
+```
 
 ### 3D Test Arena Layout
 

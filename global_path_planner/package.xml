@@ -3,7 +3,7 @@
 <package format="3">
   <name>global_path_planner</name>
   <version>0.0.0</version>
-  <description>global path planner node</description>
+  <description>ROS 2 adapter node for mpc_navigation_core global path planning</description>
   <maintainer email="eieioeiji0501@gmail.com">f11</maintainer>
   <license>Apache License 2.0</license>
 
@@ -18,13 +18,10 @@
   <depend>tf2_ros</depend>
   <depend>tf2</depend>
   <depend>tf2_geometry_msgs</depend>
-
   <depend>eigen</depend>
-  <depend>tbb</depend>
-
+  <depend>mpc_navigation</depend>
   <depend>common_utils</depend>
   <depend>extension_node</depend>
-  <depend>mpc_terrain</depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>

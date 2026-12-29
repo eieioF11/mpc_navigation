@@ -6,7 +6,7 @@ mpc_path_planner_node:
       # planner_type: "mppi"
       use_3d_map: false # true で PointCloud2 ベースの 2.5D 地形・3D 障害物プランニングを有効化
       planning_period: 0.1
-      log_level: "DEBUG" # DEBUG, INFO, WARN, ERROR, NONE
+      log_level: "INFO" # DEBUG, INFO, WARN, ERROR, NONE
       use_sub_goal: true
       holonomic: false # 対向二輪のため false（motion_model が空のときのフォールバック）
       motion_model: "" # "", "diff_drive", "holonomic", "ackermann"（空文字時は holonomic に従う）
@@ -54,6 +54,7 @@ mpc_path_planner_node:
         resolution: 0.1
         width: 15.0
         height: 15.0
+        update_period: 0.2 # [s] ローカル2.5Dマップ再構築の最小間隔 (5 Hz)
         robot_height: 0.8
         ground_clearance: 0.12
         max_step_height: 0.15
@@ -89,7 +90,7 @@ mpc_path_planner_node:
         alpha: 0.2
         window_size: 5.0
         lambda_auto_tuning: true
-        sigma: [0.5, 0.0001, 2.5]
+        sigma: [0.04, 0.0001, 0.36]
 
       # iLQR 固有パラメータ
       ilqr:

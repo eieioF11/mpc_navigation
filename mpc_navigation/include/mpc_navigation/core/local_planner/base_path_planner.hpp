@@ -1,0 +1,42 @@
+#pragma once
+
+#include <array>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <Eigen/Dense>
+
+#include "mpc_navigation/core/local_planner/param.hpp"
+#include "mpc_navigation/core/types/grid_map.hpp"
+
+namespace mpc_nav_core {
+
+  template <const size_t DIM_U, const size_t DIM_X, typename Scalar = double>
+  class BasePathPlanner {
+  public:
+    using control_t     = Eigen::Matrix<Scalar, DIM_U, 1>;
+    using state_t       = Eigen::Matrix<Scalar, DIM_X, 1>;
+    using FxMat         = Eigen::Matrix<Scalar, DIM_X, DIM_X>;
+    using FuMat         = Eigen::Matrix<Scalar, DIM_X, DIM_U>;
+    using DynamicsFn    = std::function<state_t(state_t, control_t, Scalar)>;
+    using DynamicsJacFn = std::function<void(const state_t&, const control_t&, Scalar, FxMat&, FuMat&)>;
+
+    virtual ~BasePathPlanner() = default;
+
+    virtual std::string name() const                                                       = 0;
+    virtual void set_u_limit(std::array<Scalar, DIM_U> min, std::array<Scalar, DIM_U> max) = 0;
+    virtual void set_map(const GridMap& map)                                               = 0;
+    virtual void set_nominal_sequence(const std::vector<control_t>& u)                     = 0;
+    virtual void set_dynamics_jacobian(DynamicsJacFn /*jac_fn*/) {}
+    virtual void reset()                                                                   = 0;
+    virtual std::vector<control_t> solve(state_t x_t, state_t x_tar)                       = 0;
+
+    virtual Scalar get_solve_time() const                                    = 0;
+    virtual const std::vector<state_t>& get_opt_path() const                 = 0;
+    virtual const std::vector<std::vector<state_t>>& get_sample_path() const = 0;
+    virtual const std::vector<Scalar>& get_cost() const                      = 0;
+  };
+
+} // namespace mpc_nav_core

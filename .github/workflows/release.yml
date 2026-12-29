@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        distro: [humble, jazzy]
+        distro: [jazzy]
         target:
           - arch: amd64
             runner: ubuntu-latest
@@ -27,6 +27,12 @@ jobs:
           ref: ${{ matrix.distro == 'jazzy' && 'jazzy' || 'main' }}
           submodules: recursive
           path: ws/ros2_common_tools
+
+      - uses: actions/checkout@v4
+        with:
+          repository: eieioF11/twist_switcher
+          ref: main
+          path: ws/twist_switcher
 
       - id: build
         uses: eieioF11/deb-build@github-actions
