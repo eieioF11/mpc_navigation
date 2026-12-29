@@ -7,6 +7,14 @@ It features a dynamically switchable **iLQR / MPPI** local planner, real-time 2.
 
 ---
 
+## Demo
+
+[![mpc_navigation Demo](https://img.youtube.com/vi/7eHe8_0JnOk/hqdefault.jpg)](https://youtu.be/7eHe8_0JnOk)
+
+- YouTube: https://youtu.be/7eHe8_0JnOk
+
+---
+
 ## Features
 
 - **Switchable Local MPC Planners (`mpc_path_planner`)**
