@@ -74,7 +74,6 @@ namespace mpc_navigation {
       MAP_FRAME   = param<std::string>("mpc_path_planner.tf_frame.map_frame", "map");
       ROBOT_FRAME = param<std::string>("mpc_path_planner.tf_frame.robot_frame", "base_link");
       // topics
-      std::string MAP_TOPIC         = param<std::string>("mpc_path_planner.topic_name.map", "/lrf/storage_map");
       std::string CLOUD_TOPIC       = param<std::string>("mpc_path_planner.topic_name.pointcloud", "/scan_matcher/out_points");
       std::string MAP_CLOUD_TOPIC   = param<std::string>("mpc_path_planner.topic_name.map_pointcloud", "/map_builder/global_map");
       std::string TARGET_TOPIC      = param<std::string>("mpc_path_planner.topic_name.target", "/goal_pose");
@@ -86,32 +85,30 @@ namespace mpc_navigation {
       std::string LOG_LEVEL_STR = param<std::string>("mpc_path_planner.log_level", "DEBUG");
       logger_                   = init_logger("mpc_path_planner_node", LOG_LEVEL_STR);
       USE_SUB_GOAL              = param<bool>("mpc_path_planner.use_sub_goal", false);
-      USE_3D_MAP                = param<bool>("mpc_path_planner.use_3d_map", false);
 
       mpc_nav_core::MpcPlannerConfig core_cfg;
       core_cfg.planner_type = param<std::string>("mpc_path_planner.planner_type", "mppi");
-      core_cfg.use_3d_map   = USE_3D_MAP;
 
-      if (USE_3D_MAP) {
-        terrain_config_.resolution             = param<double>("mpc_path_planner.terrain.resolution", 0.1);
-        terrain_config_.width                  = param<double>("mpc_path_planner.terrain.width", 15.0);
-        terrain_config_.height                 = param<double>("mpc_path_planner.terrain.height", 15.0);
-        terrain_config_.robot_height           = param<double>("mpc_path_planner.terrain.robot_height", 0.8);
-        terrain_config_.ground_clearance       = param<double>("mpc_path_planner.terrain.ground_clearance", 0.12);
-        terrain_config_.max_step_height        = param<double>("mpc_path_planner.terrain.max_step_height", 0.15);
-        terrain_config_.max_slope_deg          = param<double>("mpc_path_planner.terrain.max_slope_deg", 25.0);
-        terrain_config_.inflation_radius       = param<double>("mpc_path_planner.terrain.inflation_radius", 0.38);
-        terrain_config_.slope_cost_weight      = param<double>("mpc_path_planner.terrain.slope_cost_weight", 0.15);
-        terrain_config_.unknown_cost           = param<double>("mpc_path_planner.terrain.unknown_cost", 0.0);
-        terrain_config_.z_window_below         = param<double>("mpc_path_planner.terrain.z_window_below", 1.5);
-        terrain_config_.z_window_above         = param<double>("mpc_path_planner.terrain.z_window_above", 2.0);
-        terrain_config_.aerial_mode            = param<bool>("mpc_path_planner.terrain.aerial_mode", false);
-        terrain_config_.aerial_clearance_below = param<double>("mpc_path_planner.terrain.aerial_clearance_below", 0.35);
-        terrain_config_.aerial_clearance_above = param<double>("mpc_path_planner.terrain.aerial_clearance_above", 0.35);
-        terrain_config_.footprint              = mpc_terrain::load_footprint_from_node(*this, "mpc_path_planner.robot_footprint");
-        terrain_update_period_                 = param<double>("mpc_path_planner.terrain.update_period", 0.2);
-        core_cfg.aerial_mode                   = terrain_config_.aerial_mode;
-      }
+      terrain_config_.resolution             = param<double>("mpc_path_planner.terrain.resolution", 0.1);
+      terrain_config_.width                  = param<double>("mpc_path_planner.terrain.width", 15.0);
+      terrain_config_.height                 = param<double>("mpc_path_planner.terrain.height", 15.0);
+      terrain_config_.robot_height           = param<double>("mpc_path_planner.terrain.robot_height", 0.8);
+      terrain_config_.ground_clearance       = param<double>("mpc_path_planner.terrain.ground_clearance", 0.12);
+      terrain_config_.max_step_height        = param<double>("mpc_path_planner.terrain.max_step_height", 0.15);
+      terrain_config_.max_slope_deg          = param<double>("mpc_path_planner.terrain.max_slope_deg", 25.0);
+      terrain_config_.inflation_radius       = param<double>("mpc_path_planner.terrain.inflation_radius", 0.38);
+      terrain_config_.slope_cost_weight      = param<double>("mpc_path_planner.terrain.slope_cost_weight", 0.15);
+      terrain_config_.unknown_cost           = param<double>("mpc_path_planner.terrain.unknown_cost", 0.0);
+      terrain_config_.z_window_below         = param<double>("mpc_path_planner.terrain.z_window_below", 1.5);
+      terrain_config_.z_window_above         = param<double>("mpc_path_planner.terrain.z_window_above", 2.0);
+      terrain_config_.aerial_mode            = param<bool>("mpc_path_planner.terrain.aerial_mode", false);
+      terrain_config_.aerial_clearance_below = param<double>("mpc_path_planner.terrain.aerial_clearance_below", 0.35);
+      terrain_config_.aerial_clearance_above = param<double>("mpc_path_planner.terrain.aerial_clearance_above", 0.35);
+      terrain_config_.planar_mode            = param<bool>("mpc_path_planner.terrain.planar_mode", false);
+      terrain_config_.footprint              = mpc_terrain::load_footprint_from_node(*this, "mpc_path_planner.robot_footprint");
+      terrain_update_period_                 = param<double>("mpc_path_planner.terrain.update_period", 0.2);
+      core_cfg.aerial_mode                   = terrain_config_.aerial_mode;
+      core_cfg.planar_mode                   = terrain_config_.planar_mode;
 
       // Common MPC params
       auto& mp = core_cfg.mpc_param;
@@ -179,11 +176,11 @@ namespace mpc_navigation {
 
       RCLCPP_INFO(
           get_logger(),
-          "planner=%s (available: [%s]), motion_model=%s (wheelbase=%.2f, max_steer=%.2f rad), use_3d_map=%s, holonomic=%s, use_sub_goal=%s, target_topic=%s, map_topic=%s",
+          "planner=%s (available: [%s]), motion_model=%s (wheelbase=%.2f, max_steer=%.2f rad), planar=%s, holonomic=%s, use_sub_goal=%s, target_topic=%s, cloud_topic=%s",
           core_->planner_type().c_str(), mpc_nav_core::PlannerFactory<DIM_U, DIM_X>::available_planners_str().c_str(),
-          mpc_nav_core::motion_model_to_string(motion_model_type).c_str(), mp.wheelbase, mp.max_steer_angle, USE_3D_MAP ? "true" : "false",
-          mp.holonomic ? "true" : "false", USE_SUB_GOAL ? "true" : "false", TARGET_TOPIC.c_str(),
-          USE_3D_MAP ? CLOUD_TOPIC.c_str() : MAP_TOPIC.c_str());
+          mpc_nav_core::motion_model_to_string(motion_model_type).c_str(), mp.wheelbase, mp.max_steer_angle,
+          terrain_config_.planar_mode ? "true" : "false", mp.holonomic ? "true" : "false", USE_SUB_GOAL ? "true" : "false", TARGET_TOPIC.c_str(),
+          CLOUD_TOPIC.c_str());
 
       control_params_.holonomic       = mp.holonomic;
       control_params_.control_enabled = false;
@@ -198,7 +195,7 @@ namespace mpc_navigation {
       solve_time_pub_         = create_publisher<std_msgs::msg::Float32>("/mpc_nav/solve_time", rclcpp::QoS(10));
       steering_angle_pub_     = create_publisher<std_msgs::msg::Float32>("/mpc_nav/steering_angle", rclcpp::QoS(10));
       nav_status_pub_         = create_publisher<std_msgs::msg::String>("/mpc_nav/nav_status", rclcpp::QoS(5));
-      if (USE_3D_MAP) {
+      {
         rclcpp::PublisherOptions pub_opts;
         pub_opts.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
         terrain_cost_map_pub_ =
@@ -231,8 +228,7 @@ namespace mpc_navigation {
       });
 
       // subscribers
-      if (USE_3D_MAP) {
-        auto rebuild_local_terrain = [this]() {
+      auto rebuild_local_terrain = [this]() {
           double cx = last_robot_x_, cy = last_robot_y_, cz = last_robot_z_, cyaw = last_robot_yaw_;
           auto map_to_base = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
           if (map_to_base) {
@@ -316,11 +312,6 @@ namespace mpc_navigation {
                 }
               },
               latched_sub_opts);
-        }
-      } else {
-        map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
-            MAP_TOPIC, rclcpp::QoS(10).reliable(),
-            [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) { core_->set_grid_map(mpc_terrain::from_occupancy_grid(*msg)); });
       }
 
       odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
@@ -436,11 +427,10 @@ namespace mpc_navigation {
 
         const auto map_header = ros2_utils::make_header(MAP_FRAME, stamp);
         const auto tmap       = core_->terrain_map();
-        const double def_z    = USE_3D_MAP ? state_in.z : 0.1;
+        const double def_z    = state_in.z;
         opti_path_pub_->publish(make_nav_path(map_header, res.opt_path, tmap.get(), def_z));
         if (need_sample_markers && !res.sample_path.empty() && !res.costs.empty()) {
-          sample_path_marker_pub_->publish(
-              make_samples_marker(map_header, res.sample_path, res.costs, tmap.get(), USE_3D_MAP ? state_in.z : 0.0));
+          sample_path_marker_pub_->publish(make_samples_marker(map_header, res.sample_path, res.costs, tmap.get(), state_in.z));
         }
         log_.publish();
       });
@@ -462,7 +452,6 @@ namespace mpc_navigation {
     std::string ROBOT_FRAME;
     double PLANNING_PERIOD = 0.1;
     bool USE_SUB_GOAL      = false;
-    bool USE_3D_MAP        = false;
     double last_robot_x_   = 0.0;
     double last_robot_y_   = 0.0;
     double last_robot_z_   = 0.0;
@@ -478,7 +467,6 @@ namespace mpc_navigation {
     rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_handle_;
 
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
-    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr map_cloud_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;

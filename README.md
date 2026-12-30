@@ -45,7 +45,7 @@ It features a dynamically switchable **iLQR / MPPI** local planner, real-time 2.
 | `mpc_navigation` | Integration package hosting the **Web Viewer** (`web_viewer`), **3D Gazebo simulation environments** (`worlds/`, `scripts/`), **centralized launches** (`launch/`, using `component_container_mt`), **centralized YAML configs** (`config/`), and RViz configs |
 | `mpc_terrain` | `TerrainMap25D` (2.5D elevation, slope/step check, tunnel ceiling filtering, Chamfer inflation, aerial mode) and polygon/circle footprint filtering |
 | `mpc_path_planner` | MPC local planner component (`iLQR` / `MPPI`) |
-| `global_path_planner` | 2D grid planners (`A*`, `Extension A*`, `Dijkstra`, `WavePropagation`) and 2.5D `TerrainAStar` with path smoothing and hysteresis replanning |
+| `global_path_planner` | 2.5D `TerrainAStar` global path planner (`PointCloud2` input) with path smoothing, hysteresis replanning, and optional `planar_mode` for 2D LiDAR |
 | `sub_goal_generator` | Continuous lookahead interpolation and smoothed sub-goal generator component (2D / 3D) |
 | `control` | Horizon velocity interpolation (`/cmd_vel`), goal convergence detection, and optional drone Z-altitude PD controller (`linear.z`) |
 | `mpc_msgs` | Custom ROS 2 messages (`ControlCommand`, `ControlParams`, `TwistMultiArray`) |
@@ -55,8 +55,8 @@ It features a dynamically switchable **iLQR / MPPI** local planner, real-time 2.
 ## Dependencies
 
 - [ros2_common_tools](https://github.com/eieioF11/ros2_common_tools) (`data_logger`, `extension_node`, `common_utils`)
-- [map_tools](https://github.com/eieioF11/map_tools)
 - `libspdlog-dev`
+- *(Optional, for 2D LiDAR `/scan` input)* [map_tools](https://github.com/eieioF11/map_tools) (`scan_to_pointcloud`)
 - *(For 3D simulation)* Gazebo Harmonic + `ros-$ROS_DISTRO-ros-gz-sim` + `ros-$ROS_DISTRO-ros-gz-bridge`
 
 ---
@@ -81,7 +81,6 @@ sudo apt install \
 sudo apt install ros-$ROS_DISTRO-ros-gz-sim ros-$ROS_DISTRO-ros-gz-bridge
 
 cd ~/ros2_ws/src
-git clone https://github.com/eieioF11/map_tools.git
 git clone https://github.com/eieioF11/mpc_navigation.git
 cd ~/ros2_ws
 colcon build --symlink-install
@@ -99,7 +98,6 @@ sudo apt install ros-$ROS_DISTRO-ros-gz-sim ros-$ROS_DISTRO-ros-gz-bridge
 
 cd ~/ros2_ws/src
 git clone --recursive https://github.com/eieioF11/ros2_common_tools.git
-git clone https://github.com/eieioF11/map_tools.git
 git clone https://github.com/eieioF11/mpc_navigation.git
 cd ~/ros2_ws
 colcon build --symlink-install
@@ -233,7 +231,7 @@ All three simulation worlds (`worlds/nav_3d_*.sdf`) share the same test arena:
 
 All navigation launches run the composable nodes inside a multi-threaded `rclcpp_components` container (`component_container_mt`) with intra-process communication enabled.
 
-### 3D (2.5D Terrain) Navigation
+### 3D / 2.5D Terrain Navigation (Default — also works for flat 2D environments with 3D LiDAR)
 
 ```bash
 ros2 launch mpc_navigation mpc_3d.launch.py \
@@ -243,12 +241,21 @@ ros2 launch mpc_navigation mpc_3d.launch.py \
   map_pointcloud_topic:=/map_builder/global_map
 ```
 
-> Pass `map_pointcloud_topic:=""` to run with live point clouds only.
+> Pass `map_pointcloud_topic:=""` to run with live point clouds only. `mpc.launch.py` is an alias for `mpc_3d.launch.py`.
 
-### 2D (OccupancyGrid) Navigation
+### Optional: 2D LiDAR (`/scan`) Usage with `map_tools`
+
+`mpc_navigation` itself has **no dependency on `map_tools`**. If you want to navigate using a 2D LiDAR (`sensor_msgs/msg/LaserScan`), convert `/scan` to `PointCloud2` with `map_tools` (`scan_to_pointcloud`) and enable `planar_mode:=true` (treats all scan points in the height window as obstacles without requiring floor returns):
 
 ```bash
-ros2 launch mpc_navigation mpc.launch.py planner_type:=ilqr
+# 1. Convert 2D /scan -> /cloud using map_tools (optional external package)
+ros2 run scan_to_pointcloud scan_to_pointcloud
+
+# 2. Launch mpc_navigation in planar 2D-LiDAR mode
+ros2 launch mpc_navigation mpc_3d.launch.py \
+  planar_mode:=true \
+  pointcloud_topic:=/cloud \
+  map_pointcloud_topic:=""
 ```
 
 ### Web Viewer Only / Combined Launch
@@ -257,8 +264,8 @@ ros2 launch mpc_navigation mpc.launch.py planner_type:=ilqr
 # Web Viewer standalone (component_container_mt)
 ros2 launch mpc_navigation web_viewer.launch.py web_port:=8081
 
-# Navigation + Web Viewer in one component_container_mt (use_3d:=true for 3D, false for 2D)
-ros2 launch mpc_navigation mpc_web.launch.py use_3d:=true web_port:=8081
+# Navigation + Web Viewer in one component_container_mt
+ros2 launch mpc_navigation mpc_web.launch.py web_port:=8081
 ```
 
 ### Runtime Planner Switching

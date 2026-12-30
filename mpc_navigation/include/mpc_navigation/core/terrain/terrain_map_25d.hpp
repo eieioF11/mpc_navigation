@@ -34,6 +34,10 @@ namespace mpc_nav_core {
     double aerial_clearance_below = 0.35; // [m] center_z より下の障害物判定幅
     double aerial_clearance_above = 0.35; // [m] center_z より上の障害物判定幅
 
+    // 2D LiDAR (例: map_tools::ScanToPointCloud で変換した平面点群) 向けモード:
+    // true 時は床点群を必要とせず、Z ウィンドウ内の全点を直接障害物としてインフレーションする（ドローン高度制御は行わない）
+    bool planar_mode = false;
+
     // ロボット自己点群除外用フットプリント (Polygon / Circle)
     FootprintConfig footprint{};
   };
@@ -224,7 +228,7 @@ namespace mpc_nav_core {
       if (obstacle_mask_[cell_index(gx2, gy2)] != 0) return false;
 
       const double dh = std::hypot(static_cast<double>(gx2 - gx1), static_cast<double>(gy2 - gy1)) * resolution_;
-      if (config_.aerial_mode) {
+      if (config_.aerial_mode || config_.planar_mode) {
         step_slope   = 0.0;
         step_dist_3d = dh;
         return true;
@@ -471,9 +475,13 @@ namespace mpc_nav_core {
       const float rob_h     = static_cast<float>(config_.robot_height);
       const float cz_f      = static_cast<float>(center_z);
 
-      if (config_.aerial_mode) {
-        const float band_lo = cz_f - static_cast<float>(std::max(0.05, config_.aerial_clearance_below));
-        const float band_hi = cz_f + static_cast<float>(std::max(0.05, config_.aerial_clearance_above));
+      if (config_.aerial_mode || config_.planar_mode) {
+        const float band_lo = config_.aerial_mode
+                                  ? (cz_f - static_cast<float>(std::max(0.05, config_.aerial_clearance_below)))
+                                  : z_lo;
+        const float band_hi = config_.aerial_mode
+                                  ? (cz_f + static_cast<float>(std::max(0.05, config_.aerial_clearance_above)))
+                                  : z_hi;
         for (size_t idx = 0; idx < n_cells; ++idx) {
           const uint32_t beg = offsets[idx];
           const uint32_t end = offsets[idx + 1];
@@ -484,7 +492,7 @@ namespace mpc_nav_core {
           const float z_min = *it_beg;
           auto upper_ground = std::upper_bound(it_beg, it_end, z_min + clearance);
           const size_t n_g  = static_cast<size_t>(std::distance(it_beg, upper_ground));
-          elevation_[idx]   = (n_g > 0) ? *(it_beg + (n_g / 2)) : z_min;
+          elevation_[idx]   = config_.planar_mode ? cz_f : ((n_g > 0) ? *(it_beg + (n_g / 2)) : z_min);
 
           auto it_obs = std::lower_bound(it_beg, it_end, band_lo);
           if (it_obs != it_end && *it_obs <= band_hi) {

@@ -1,9 +1,7 @@
 global_path_planner_node:
   ros__parameters:
     global_path_planner:
-      use_3d_map: false # true で PointCloud2 ベースの 2.5D 地形・障害物プランニングを有効化
       topic_name:
-        map: "/mpc_nav/cost_map"
         pointcloud: "/scan_matcher/out_points"
         map_pointcloud: "/map_builder/global_map"
         global_path: "global_path_planning/path"
@@ -20,9 +18,6 @@ global_path_planner_node:
       goal_change_threshold: 0.10 # [m] ゴール変更とみなす距離閾値
       smooth_path: true # グリッドのジグザグを除去する経路平滑化
       time_out: 2.0
-      path_planner: "extension_a_star"
-      extension_a_star:
-        weight: 0.5
       # ロボットフットプリント設定（base_link 基準 [m]、ライブ点群の自己障害物を除外）
       robot_footprint:
         enable: true
@@ -30,7 +25,7 @@ global_path_planner_node:
         radius: 0.45 # shape: "circle" 時の半径 [m]
         points: "[[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]]" # 頂点リスト [[x, y], ...]
 
-      # 2.5D 地形マップ設定（use_3d_map: true 時に使用）
+      # 2.5D 地形マップ設定（PointCloud2 入力）
       terrain:
         resolution: 0.15
         width: 0.0 # 0.0 以下で点群範囲から自動設定
@@ -48,6 +43,7 @@ global_path_planner_node:
         aerial_mode: false # ドローン向け空中障害物モード
         aerial_clearance_below: 0.35
         aerial_clearance_above: 0.35
+        planar_mode: false # 2D LiDAR (map_tools::ScanToPointCloud 等) の平面点群向け障害物モード
         cost_weight: 5.0
         slope_weight: 0.5
       log_level: "INFO" # TRACE, DEBUG, INFO, WARN, ERROR, CRITICAL, NONE

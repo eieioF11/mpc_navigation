@@ -20,6 +20,7 @@ def launch_setup(context, *args, **kwargs):
     use_sim_time = LaunchConfiguration('use_sim_time').perform(context).lower() in ('true', '1', 'yes')
     robot_type = LaunchConfiguration('robot_type').perform(context).strip().lower()
     planner_type = LaunchConfiguration('planner_type').perform(context)
+    planar_mode = LaunchConfiguration('planar_mode').perform(context).lower() in ('true', '1', 'yes')
     pointcloud_topic = LaunchConfiguration('pointcloud_topic').perform(context)
     map_pointcloud_topic = LaunchConfiguration('map_pointcloud_topic').perform(context)
     global_cloud_topic = LaunchConfiguration('global_pointcloud_topic').perform(context)
@@ -35,28 +36,28 @@ def launch_setup(context, *args, **kwargs):
 
     mpc_override = {
         'use_sim_time': use_sim_time,
-        'mpc_path_planner.use_3d_map': True,
         'mpc_path_planner.topic_name.pointcloud': pointcloud_topic,
         'mpc_path_planner.topic_name.map_pointcloud': map_pointcloud_topic,
+        'mpc_path_planner.terrain.planar_mode': planar_mode,
     }
     if planner_type:
         mpc_override['mpc_path_planner.planner_type'] = planner_type
 
     global_override = {
         'use_sim_time': use_sim_time,
-        'global_path_planner.use_3d_map': True,
         'global_path_planner.topic_name.pointcloud': global_cloud_topic,
         'global_path_planner.topic_name.map_pointcloud': map_pointcloud_topic,
+        'global_path_planner.terrain.planar_mode': planar_mode,
     }
 
     control_override = {
         'use_sim_time': use_sim_time,
-        'control.use_3d': True,
+        'control.use_3d': not planar_mode,
     }
 
     sub_goal_override = {
         'use_sim_time': use_sim_time,
-        'sub_goal_generator.use_3d': True,
+        'sub_goal_generator.use_3d': not planar_mode,
     }
 
     web_override = {
@@ -69,7 +70,22 @@ def launch_setup(context, *args, **kwargs):
         'web_viewer.topic_name.pointcloud': pointcloud_topic,
         'web_viewer.topic_name.map_pointcloud': map_pointcloud_topic,
         'web_viewer.terrain.enable': True,
+        'web_viewer.terrain.planar_mode': planar_mode,
     }
+
+    if planar_mode:
+        mpc_override.update({
+            'mpc_path_planner.terrain.z_window_below': 0.5,
+            'mpc_path_planner.terrain.z_window_above': 1.0,
+        })
+        global_override.update({
+            'global_path_planner.terrain.z_window_below': 0.5,
+            'global_path_planner.terrain.z_window_above': 1.0,
+        })
+        web_override.update({
+            'web_viewer.terrain.z_window_below': 0.5,
+            'web_viewer.terrain.z_window_above': 1.0,
+        })
 
     if robot_type == 'quadruped':
         mpc_override.update({
@@ -311,6 +327,11 @@ def generate_launch_description():
             'planner_type',
             default_value='',
             description='Planner type override (e.g. mppi, ilqr). Empty uses YAML setting.',
+        ),
+        DeclareLaunchArgument(
+            'planar_mode',
+            default_value='false',
+            description='Treat all points in the Z window directly as 2D obstacles (for 2D LiDAR via map_tools::ScanToPointCloud).',
         ),
         DeclareLaunchArgument(
             'pointcloud_topic',

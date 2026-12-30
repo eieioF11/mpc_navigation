@@ -74,10 +74,6 @@ RUN mkdir -p /home/user/$ROS_WS/src
 WORKDIR /home/user/$ROS_WS
 RUN /bin/bash -c "source /opt/ros/$ROS_DISTRO/setup.bash && colcon build --symlink-install"
 
-# clone ros2 packages
-WORKDIR /home/user/$ROS_WS/src
-RUN git clone https://github.com/eieioF11/map_tools.git
-
 # rosdep install
 WORKDIR /home/user/$ROS_WS
 RUN rosdep install -y --from-paths src --ignore-src --rosdistro $ROS_DISTRO

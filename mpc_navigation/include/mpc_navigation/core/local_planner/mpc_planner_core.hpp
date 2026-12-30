@@ -24,8 +24,8 @@ namespace mpc_nav_core {
 
   struct MpcPlannerConfig {
     std::string planner_type        = "mppi";
-    bool use_3d_map                 = false;
     bool aerial_mode                = false;
+    bool planar_mode                = false;
     double xy_vel_time_constant     = 0.0;
     double theta_vel_time_constant  = 0.0;
     std::array<double, 3> min_vel   = {-0.3, 0.0, -1.0};
@@ -202,9 +202,11 @@ namespace mpc_nav_core {
      */
     MpcTargetPose set_target(MpcTargetPose target) {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (cfg_.use_3d_map && std::abs(target.z) < 1e-3) {
+      if (std::abs(target.z) < 1e-3) {
         if (cfg_.aerial_mode) {
           target.z = std::max(0.8, robot_z_);
+        } else if (cfg_.planar_mode) {
+          target.z = robot_z_;
         } else if (latest_terrain_map_) {
           double z_ground = 0.0;
           if (latest_terrain_map_->get_elevation(target.x, target.y, z_ground)) {
@@ -262,7 +264,7 @@ namespace mpc_nav_core {
       x_t(4)     = state_in.y;
       x_t(5)     = state_in.yaw;
       robot_z_   = state_in.z;
-      cos_pitch_ = cfg_.use_3d_map ? std::clamp(std::cos(state_in.pitch), 0.3, 1.0) : 1.0;
+      cos_pitch_ = cfg_.planar_mode ? 1.0 : std::clamp(std::cos(state_in.pitch), 0.3, 1.0);
 
       out.x_t = x_t;
       if (!x_tar_ || !planner_) {

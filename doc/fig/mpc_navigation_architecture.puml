@@ -7,8 +7,8 @@ left to right direction
 package "Inputs (Sensors / SLAM / External)" {
   queue "/scan_matcher/out_points\n(PointCloud2, Live 3D)" as in_pc
   queue "/map_builder/global_map\n(PointCloud2, Static/SLAM)" as in_map_pc
-  queue "/scan\n(LaserScan, 2D)" as in_scan
-  queue "/map\n(OccupancyGrid, 2D)" as in_map2d
+  queue "/scan\n(LaserScan, Optional 2D)" as in_scan
+  component "map_tools::ScanToPointCloud\n(Optional External Converter)" as s2p
   queue "/odom\n(Odometry)" as in_odom
   queue "/tf\n(map -> base_link)" as in_tf
   queue "/goal_pose\n(PoseStamped)" as in_goal
@@ -16,14 +16,8 @@ package "Inputs (Sensors / SLAM / External)" {
 }
 
 package "mpc_navigation_container (component_container_mt / Intra-Process)" {
-  rectangle "map_tools (2D Mode: mpc.launch.py)" {
-    component "ScanToPointCloud\n(scan_to_pointcloud_node)" as s2p
-    component "PointCloudToGrid\n(pointcloud_to_grid_node)" as p2g
-    component "CostMap\n(cost_map_node)" as cmap
-  }
-
   rectangle "Navigation Pipeline (mpc_navigation)" {
-    component "GlobalPathPlanning\n(global_path_planner_node)\n2D A*/Ext-A* or 2.5D TerrainAStar\n+ Path Smoothing & Hysteresis" as gpp
+    component "GlobalPathPlanning\n(global_path_planner_node)\n2.5D TerrainAStar (+ planar_mode)\n+ Path Smoothing & Hysteresis" as gpp
     component "SubGoalGenerator\n(sub_goal_generator_node)\nAdaptive Lookahead\n+ Exponential Smoothing" as sgg
     component "MPCPathPlanning\n(mpc_path_planner_node)\niLQR / MPPI (Runtime Switch)\nTerrainMap25D + Diff/Holo/Ackermann" as mpc
     component "Control\n(control_node)\nHorizon Interpolation + Goal Check\n+ Drone Z-Altitude PD" as ctrl
@@ -47,14 +41,9 @@ package "Support / Outputs" {
   queue "/web_viewer/registry\n(Sibling Viewer Discovery)" as wreg
 }
 
-' --- 2D map_tools pipeline (dashed = 2D mode only) ---
+' --- Optional external 2D LiDAR converter (map_tools) ---
 in_scan ..> s2p
-s2p ..> p2g : /points
-in_map2d ..> cmap
-cmap ..> gpp : /mpc_nav/cost_map\n(OccupancyGrid)
-cmap ..> sgg : /mpc_nav/cost_map
-cmap ..> mpc : /mpc_nav/cost_map
-cmap ..> wview : /mpc_nav/cost_map
+s2p ..> in_pc : /cloud (planar_mode=true)
 
 ' --- 3D / Core sensor & TF inputs ---
 in_pc --> gpp

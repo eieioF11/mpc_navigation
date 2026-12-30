@@ -206,6 +206,32 @@ namespace {
     check(tmap.world_to_grid(0.0, 0.0, gx, gy) && !tmap.is_obstacle(gx, gy), "Self-returns inside robot footprint must be filtered out");
   }
 
+  /**
+   * @brief Verify that planar_mode treats 2D LiDAR wall points as obstacles without requiring floor points
+   */
+  void test_planar_2d_scan_mode() {
+    TerrainMapConfig cfg;
+    cfg.resolution       = 0.15;
+    cfg.width            = 8.0;
+    cfg.height           = 8.0;
+    cfg.inflation_radius = 0.20;
+    cfg.z_window_below   = 0.5;
+    cfg.z_window_above   = 1.0;
+    cfg.planar_mode      = true;
+
+    // 2D LiDAR ring wall at x=1.5m, z=0.25m (NO floor points at all)
+    std::vector<Eigen::Vector3f> pts;
+    for (float y = -1.5f; y <= 1.5f; y += 0.05f) {
+      pts.emplace_back(1.5f, y, 0.25f);
+    }
+
+    TerrainMap25D tmap(cfg);
+    tmap.build_from_points(pts, 0.0, 0.0, 0.0, 0.0);
+    int gx = 0, gy = 0;
+    check(tmap.world_to_grid(1.5, 0.0, gx, gy) && tmap.is_obstacle(gx, gy), "Planar 2D scan wall must be marked obstacle without floor points");
+    check(tmap.world_to_grid(0.0, 0.0, gx, gy) && !tmap.is_obstacle(gx, gy), "Free space around robot must remain passable in planar_mode");
+  }
+
 } // namespace
 
 /**
@@ -217,6 +243,7 @@ int main() {
   test_gentle_vs_steep_ramp();
   test_curb_wall_and_overhang();
   test_footprint_self_filtering();
+  test_planar_2d_scan_mode();
 
   if (g_failures > 0) {
     std::cerr << "test_terrain_map_25d FAILED with " << g_failures << " failure(s).\n";

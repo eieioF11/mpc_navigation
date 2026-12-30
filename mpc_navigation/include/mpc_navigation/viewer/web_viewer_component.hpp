@@ -108,7 +108,7 @@ namespace mpc_navigation {
       // トピック設定
       std::string pointcloud_topic     = param<std::string>("web_viewer.topic_name.pointcloud", "/scan_matcher/out_points");
       std::string map_pointcloud_topic = param<std::string>("web_viewer.topic_name.map_pointcloud", "/map_builder/global_map");
-      std::string grid_map_topic       = param<std::string>("web_viewer.topic_name.grid_map", "/mpc_nav/cost_map");
+      std::string grid_map_topic       = param<std::string>("web_viewer.topic_name.grid_map", "/global_path_planning/terrain_cost_map");
       std::string global_path_topic = param<std::string>("web_viewer.topic_name.global_path", "/global_path_planning/path");
       std::string opti_path_topic   = param<std::string>("web_viewer.topic_name.opti_path", "/mpc/opti_path");
       std::string sample_path_topic = param<std::string>("web_viewer.topic_name.sample_path", "/mpc/sample_path");
@@ -141,6 +141,7 @@ namespace mpc_navigation {
       terrain_config_.aerial_mode            = param<bool>("web_viewer.terrain.aerial_mode", false);
       terrain_config_.aerial_clearance_below = param<double>("web_viewer.terrain.aerial_clearance_below", 0.35);
       terrain_config_.aerial_clearance_above = param<double>("web_viewer.terrain.aerial_clearance_above", 0.35);
+      terrain_config_.planar_mode            = param<bool>("web_viewer.terrain.planar_mode", false);
 
       // ロボットフットプリント設定 (Polygon / Circle, base_link 基準 [m])
       terrain_config_.footprint = mpc_terrain::load_footprint_from_node(*this, "web_viewer.robot_footprint");

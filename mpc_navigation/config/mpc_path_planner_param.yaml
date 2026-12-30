@@ -4,7 +4,6 @@ mpc_path_planner_node:
       # プランナーの切り替え ("mppi" または "ilqr")
       planner_type: "ilqr"
       # planner_type: "mppi"
-      use_3d_map: false # true で PointCloud2 ベースの 2.5D 地形・3D 障害物プランニングを有効化
       planning_period: 0.1
       log_level: "INFO" # DEBUG, INFO, WARN, ERROR, NONE
       use_sub_goal: true
@@ -34,7 +33,6 @@ mpc_path_planner_node:
         robot_frame: "base_link"
 
       topic_name:
-        map: "/mpc_nav/cost_map"
         pointcloud: "/scan_matcher/out_points"
         map_pointcloud: "/map_builder/global_map"
         target: "/mpc_nav/sub_goal"
@@ -49,7 +47,7 @@ mpc_path_planner_node:
         radius: 0.45 # shape: "circle" 時の半径 [m]
         points: "[[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]]" # 頂点リスト [[x, y], ...]
 
-      # 2.5D 地形・3D 障害物マップ設定（use_3d_map: true 時に使用）
+      # 2.5D 地形・3D 障害物マップ設定（PointCloud2 入力）
       terrain:
         resolution: 0.1
         width: 15.0
@@ -67,6 +65,7 @@ mpc_path_planner_node:
         aerial_mode: false # ドローン向け空中障害物モード
         aerial_clearance_below: 0.35
         aerial_clearance_above: 0.35
+        planar_mode: false # 2D LiDAR (map_tools::ScanToPointCloud 等) の平面点群向け障害物モード
 
       # 共通 MPC コスト・ホライズン設定
       mpc:

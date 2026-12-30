@@ -123,7 +123,7 @@ namespace mpc_nav_core {
         const double dz         = std::abs(p1.z() - p0.z());
         const double dist_3d    = std::hypot(seg_xy, dz);
         const double slope      = (seg_xy > 1e-4) ? std::atan2(dz, seg_xy) : 0.0;
-        const double slope_norm = map_->config().aerial_mode ? 0.0 : (slope / max_sl);
+        const double slope_norm = (map_->config().aerial_mode || map_->config().planar_mode) ? 0.0 : (slope / max_sl);
         const double mid_cost   = map_->get_cost(0.5 * (p0.x() + p1.x()), 0.5 * (p0.y() + p1.y()));
         total_cost += dist_3d * (1.0 + cost_weight_ * mid_cost + slope_weight_ * slope_norm * slope_norm);
       }
@@ -148,7 +148,7 @@ namespace mpc_nav_core {
         const double dz           = std::abs(p1.z() - p0.z());
         const double dist_3d      = std::hypot(seg_xy, dz);
         const double slope        = (seg_xy > 1e-4) ? std::atan2(dz, seg_xy) : 0.0;
-        const double slope_norm   = map_->config().aerial_mode ? 0.0 : (slope / max_sl);
+        const double slope_norm   = (map_->config().aerial_mode || map_->config().planar_mode) ? 0.0 : (slope / max_sl);
         const double mid_cost     = map_->get_cost(0.5 * (p0.x() + p1.x()), 0.5 * (p0.y() + p1.y()));
         total_cost += dist_3d * (1.0 + cost_weight_ * mid_cost + slope_weight_ * slope_norm * slope_norm);
       }
@@ -215,7 +215,7 @@ namespace mpc_nav_core {
 
       if (sx == ex && sy == ey) {
         double z_s = start.z();
-        if (!map_->config().aerial_mode) map_->get_elevation(start.x(), start.y(), z_s);
+        if (!map_->config().aerial_mode && !map_->config().planar_mode) map_->get_elevation(start.x(), start.y(), z_s);
         path.emplace_back(start.x(), start.y(), z_s);
         return path;
       }
@@ -225,9 +225,10 @@ namespace mpc_nav_core {
       const size_t n_cells = static_cast<size_t>(w) * static_cast<size_t>(h);
       const double res     = map_->resolution();
       const double max_sl  = std::max(1e-3, map_->config().max_slope_deg * (3.14159265358979323846 / 180.0));
+      const bool flat_z    = map_->config().aerial_mode || map_->config().planar_mode;
 
       double end_z = goal.z();
-      if (!map_->config().aerial_mode && map_->has_elevation(ex, ey)) end_z = static_cast<double>(map_->elevation_at(ex, ey));
+      if (!flat_z && map_->has_elevation(ex, ey)) end_z = static_cast<double>(map_->elevation_at(ex, ey));
 
       struct PQItem {
         double f;
@@ -252,7 +253,7 @@ namespace mpc_nav_core {
 
       auto heuristic = [&](int gx, int gy) -> double {
         const double dh = std::hypot(static_cast<double>(ex - gx), static_cast<double>(ey - gy)) * res;
-        if (!map_->config().aerial_mode && map_->has_elevation(gx, gy)) {
+        if (!flat_z && map_->has_elevation(gx, gy)) {
           const double dz = end_z - static_cast<double>(map_->elevation_at(gx, gy));
           return std::hypot(dh, dz);
         }
@@ -289,7 +290,7 @@ namespace mpc_nav_core {
           std::reverse(rev.begin(), rev.end());
           path.reserve(rev.size() + 1);
           double last_z = start.z();
-          if (!map_->config().aerial_mode && map_->has_elevation(sx, sy)) last_z = static_cast<double>(map_->elevation_at(sx, sy));
+          if (!flat_z && map_->has_elevation(sx, sy)) last_z = static_cast<double>(map_->elevation_at(sx, sy));
           const size_t n_rev = rev.size();
           for (size_t k = 0; k < n_rev; ++k) {
             const size_t idx        = rev[k];
@@ -300,6 +301,8 @@ namespace mpc_nav_core {
             if (map_->config().aerial_mode) {
               const double alpha = (n_rev > 1) ? (static_cast<double>(k) / static_cast<double>(n_rev - 1)) : 1.0;
               z                  = start.z() + (goal.z() - start.z()) * alpha;
+            } else if (map_->config().planar_mode) {
+              z = start.z();
             } else if (map_->has_elevation(gx, gy)) {
               z      = static_cast<double>(map_->elevation_at(gx, gy));
               last_z = z;
@@ -367,7 +370,7 @@ namespace mpc_nav_core {
           if (new_c > std::max(0.35f, orig_c + 0.08f)) continue;
 
           double sz = 0.25 * path[i - 1].z() + 0.50 * path[i].z() + 0.25 * path[i + 1].z();
-          if (!map_->config().aerial_mode) {
+          if (!map_->config().aerial_mode && !map_->config().planar_mode) {
             double z_elev = sz;
             if (map_->get_elevation(sx, sy, z_elev)) sz = z_elev;
           }

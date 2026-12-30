@@ -8,7 +8,7 @@ control_node:
         odom: "/odom"
         cmd_vel: "/auto/cmd_vel"
       control_period: 0.02
-      use_3d: false # true で 3D ユークリッド距離 (x, y, z) によるゴール到達判定を有効化
+      use_3d: true # true で 3D ユークリッド距離 (x, y, z) によるゴール到達判定を有効化
       # ドローン向け Z 高度制御 (enable_altitude_control: true で linear.z を出力しホバリング・3D飛行に対応)
       enable_altitude_control: false
       default_altitude: 1.2 # [m] 待機・離陸時の目標ホバリング高度
