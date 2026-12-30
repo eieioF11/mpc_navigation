@@ -14,6 +14,11 @@ namespace {
 
   int g_failures = 0;
 
+  /**
+   * @brief Assert a test condition and increment the failure counter on failure
+   * @param cond Boolean condition expected to be true
+   * @param msg Failure message printed to stderr if the condition is false
+   */
   void check(bool cond, const char* msg) {
     if (!cond) {
       std::cerr << "[FAIL] " << msg << "\n";
@@ -21,6 +26,16 @@ namespace {
     }
   }
 
+  /**
+   * @brief Generate a uniform grid of 3D points representing a flat horizontal floor
+   * @param x_min Minimum x coordinate in meters
+   * @param x_max Maximum x coordinate in meters
+   * @param y_min Minimum y coordinate in meters
+   * @param y_max Maximum y coordinate in meters
+   * @param step Grid point spacing in meters
+   * @param z Constant floor elevation in meters
+   * @return Vector of 3D floor points
+   */
   std::vector<Eigen::Vector3f> make_flat_floor(float x_min, float x_max, float y_min, float y_max, float step = 0.05f, float z = 0.0f) {
     std::vector<Eigen::Vector3f> pts;
     for (float x = x_min; x <= x_max; x += step) {
@@ -31,6 +46,9 @@ namespace {
     return pts;
   }
 
+  /**
+   * @brief Verify that mild floor noise and isolated outliers produce no false obstacles and preserve grid conversion
+   */
   void test_flat_floor_with_noise_and_outliers() {
     TerrainMapConfig cfg;
     cfg.resolution       = 0.15;
@@ -72,6 +90,9 @@ namespace {
           "to_grid_map should match terrain dimensions");
   }
 
+  /**
+   * @brief Verify traversability classification and gradient accuracy on gentle versus steep ramps
+   */
   void test_gentle_vs_steep_ramp() {
     TerrainMapConfig cfg;
     cfg.resolution       = 0.15;
@@ -116,6 +137,9 @@ namespace {
     }
   }
 
+  /**
+   * @brief Verify obstacle detection for walls and low overhangs while keeping high ceilings passable
+   */
   void test_curb_wall_and_overhang() {
     TerrainMapConfig cfg;
     cfg.resolution       = 0.15;
@@ -157,6 +181,9 @@ namespace {
     check(tmap.world_to_grid(-1.5, 2.0, gx, gy) && tmap.is_obstacle(gx, gy), "Low overhang (z=0.5m) must be obstacle");
   }
 
+  /**
+   * @brief Verify that points falling inside the robot footprint are filtered out as self-returns
+   */
   void test_footprint_self_filtering() {
     TerrainMapConfig cfg;
     cfg.resolution       = 0.15;
@@ -181,6 +208,10 @@ namespace {
 
 } // namespace
 
+/**
+ * @brief Entry point that runs all TerrainMap25D unit tests
+ * @return 0 if all tests pass, 1 if any assertion fails
+ */
 int main() {
   test_flat_floor_with_noise_and_outliers();
   test_gentle_vs_steep_ramp();

@@ -64,27 +64,74 @@ namespace mpc_nav_core {
    */
   class ControlCore {
   public:
+    /**
+     * @brief Default constructor initializing ControlCore with default configuration
+     */
     ControlCore() = default;
+
+    /**
+     * @brief Construct ControlCore with the given configuration
+     * @param cfg Control configuration parameters
+     */
     explicit ControlCore(const ControlConfig& cfg) { set_config(cfg); }
 
+    /**
+     * @brief Update the control configuration and initialize clamped hover altitude
+     * @param cfg New control configuration parameters
+     */
     void set_config(const ControlConfig& cfg) {
       cfg_            = cfg;
       cfg_.max_vz     = std::max(0.1, cfg_.max_vz);
       hover_altitude_ = std::clamp(cfg_.default_altitude, cfg_.min_altitude, cfg_.max_altitude);
     }
 
+    /**
+     * @brief Get the current control configuration
+     * @return Const reference to the active ControlConfig
+     */
     const ControlConfig& config() const { return cfg_; }
+
+    /**
+     * @brief Get the current target hover altitude
+     * @return Hover altitude in meters
+     */
     double hover_altitude() const { return hover_altitude_; }
+
+    /**
+     * @brief Check whether an active control horizon command is set
+     * @return True if a control horizon is currently stored, false otherwise
+     */
     bool has_command() const { return horizon_.has_value(); }
 
+    /**
+     * @brief Set the active MPC control horizon command
+     * @param horizon Control horizon containing target pose and twist sequence
+     */
     void set_command(const ControlHorizon& horizon) { horizon_ = horizon; }
+
+    /**
+     * @brief Clear the active control horizon command
+     */
     void clear_command() { horizon_.reset(); }
 
+    /**
+     * @brief Compute clamped PD vertical velocity command for altitude/depth tracking
+     * @param current_z Current robot altitude in meters
+     * @param target_z Desired target altitude in meters
+     * @param current_vz Current vertical velocity in meters per second
+     * @return Clamped vertical velocity command in meters per second
+     */
     double compute_altitude_vz(double current_z, double target_z, double current_vz) const {
       const double err = target_z - current_z;
       return std::clamp(cfg_.altitude_kp * err - cfg_.altitude_kd * current_vz, -cfg_.max_vz, cfg_.max_vz);
     }
 
+    /**
+     * @brief Advance one control step by interpolating the twist horizon and checking goal convergence
+     * @param robot Current 3D robot pose and velocity state
+     * @param now_sec Current timestamp in seconds
+     * @return ControlStepResult containing output twist and convergence status
+     */
     ControlStepResult step(const RobotState3D& robot, double now_sec) {
       ControlStepResult out;
       const double cur_z  = robot.position.z();

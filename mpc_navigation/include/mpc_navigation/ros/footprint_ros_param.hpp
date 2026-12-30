@@ -12,7 +12,10 @@
 namespace mpc_terrain {
 
   /**
-   * @brief ROS 2 ノードから robot_footprint パラメータを読み込む共通ヘルパー
+   * @brief Load robot footprint configuration parameters from a ROS 2 node under a given parameter prefix
+   * @param node ROS 2 node from which to declare and retrieve parameters
+   * @param prefix Parameter namespace prefix (e.g., "robot_footprint")
+   * @return Populated FootprintConfig with updated AABB bounds
    */
   inline mpc_nav_core::FootprintConfig load_footprint_from_node(rclcpp::Node& node, const std::string& prefix) {
     mpc_nav_core::FootprintConfig fp;

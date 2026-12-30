@@ -6,8 +6,17 @@ namespace mpc_nav_core {
 
   class AStar : public GridPathPlanner {
   public:
+    /**
+     * @brief Default constructor for the A* grid path planner
+     */
     AStar() : GridPathPlanner() {}
 
+    /**
+     * @brief Plan a 2D collision-free path from start to end using A* search
+     * @param start Start position in world coordinates [x, y]
+     * @param end Goal position in world coordinates [x, y]
+     * @return Sequence of 2D waypoints in world coordinates, or empty vector if unreachable
+     */
     std::vector<Eigen::Vector2d> planning(const Eigen::Vector2d& start, const Eigen::Vector2d& end) override {
       std::vector<Eigen::Vector2d> path;
       if (!map_ || map_->empty()) {

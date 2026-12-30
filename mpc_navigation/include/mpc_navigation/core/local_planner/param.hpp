@@ -56,6 +56,12 @@ namespace mpc_nav_core {
     int num_threads                         = 2;
 
     std::unordered_map<std::string, size_t> vector_map; // map key : vx,vy,vz,x,y,z,roll,pitch,yaw
+
+    /**
+     * @brief Look up the state vector index for a named state component
+     * @param key Name of the state component (e.g., "x", "y", "yaw")
+     * @return Index in the state vector, or static_cast<size_t>(-1) if not found
+     */
     size_t index(const std::string& key) const {
       if (vector_map.find(key) != vector_map.end()) return vector_map.at(key);
       return static_cast<size_t>(-1);

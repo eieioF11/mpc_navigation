@@ -25,7 +25,10 @@ namespace mpc_terrain {
   using TerrainMap25D    = mpc_nav_core::TerrainMap25D;
 
   /**
-   * @brief PointCloud2 をワールド座標系 (MAP_FRAME) の点群ベクトルへ抽出（任意で TF 変換を適用）
+   * @brief Extract finite 3D points from a ROS PointCloud2 message, optionally applying a TF transform to map frame
+   * @param msg Input ROS PointCloud2 message
+   * @param tf_to_map Optional pointer to a TransformStamped to transform points into the map frame (nullable)
+   * @return Vector of finite 3D points in the target frame
    */
   inline std::vector<Eigen::Vector3f> extract_points_from_pointcloud2(const sensor_msgs::msg::PointCloud2& msg,
                                                                       const geometry_msgs::msg::TransformStamped* tf_to_map = nullptr) {
@@ -63,7 +66,11 @@ namespace mpc_terrain {
   }
 
   /**
-   * @brief RViz 可視化用の nav_msgs::msg::OccupancyGrid を生成
+   * @brief Convert a TerrainMap25D cost layer into a ROS OccupancyGrid message for RViz visualization
+   * @param terrain_map Source 2.5D terrain map
+   * @param header ROS message header (timestamp and frame ID)
+   * @param z_display Display elevation Z coordinate for the OccupancyGrid origin in meters
+   * @return OccupancyGrid message with quantized [0, 100] cost data
    */
   inline nav_msgs::msg::OccupancyGrid to_occupancy_grid(const mpc_nav_core::TerrainMap25D& terrain_map, const std_msgs::msg::Header& header,
                                                         double z_display = 0.0) {
@@ -87,7 +94,9 @@ namespace mpc_terrain {
   }
 
   /**
-   * @brief nav_msgs::msg::OccupancyGrid から pure C++ の mpc_nav_core::GridMap へ変換
+   * @brief Convert a ROS OccupancyGrid message into a pure C++ GridMap
+   * @param msg Input ROS OccupancyGrid message
+   * @return Pure C++ GridMap containing copied metadata and cell data
    */
   inline mpc_nav_core::GridMap from_occupancy_grid(const nav_msgs::msg::OccupancyGrid& msg) {
     mpc_nav_core::MapInfo info;

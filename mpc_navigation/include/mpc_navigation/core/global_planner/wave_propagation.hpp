@@ -10,8 +10,18 @@ namespace mpc_nav_core {
     std::vector<std::vector<int>> costs_mat_;
 
   public:
+    /**
+     * @brief Construct a WavePropagation grid path planner
+     * @param use_dist_map If true, weight wavefront expansion steps by grid cell cost values
+     */
     explicit WavePropagation(bool use_dist_map = false) : GridPathPlanner(), use_dist_map_(use_dist_map) {}
 
+    /**
+     * @brief Plan a 2D collision-free path from start to end via backward wave propagation and gradient descent
+     * @param start Start position in world coordinates [x, y]
+     * @param end Goal position in world coordinates [x, y]
+     * @return Sequence of 2D waypoints in world coordinates, or empty vector if unreachable
+     */
     std::vector<Eigen::Vector2d> planning(const Eigen::Vector2d& start, const Eigen::Vector2d& end) override {
       std::vector<Eigen::Vector2d> path;
       if (!map_ || map_->empty()) {

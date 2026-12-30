@@ -13,6 +13,11 @@ namespace {
 
   int g_failures = 0;
 
+  /**
+   * @brief Assert a test condition and increment the failure counter on failure
+   * @param cond Boolean condition expected to be true
+   * @param msg Failure message printed to stderr if the condition is false
+   */
   void check(bool cond, const char* msg) {
     if (!cond) {
       std::cerr << "[FAIL] " << msg << "\n";
@@ -20,6 +25,11 @@ namespace {
     }
   }
 
+  /**
+   * @brief Compare analytic state and control Jacobians against central finite differences for a motion model
+   * @param type Motion model type to verify
+   * @param label Descriptive label used for assertion reporting
+   */
   void verify_jacobians_for_model(MotionModelType type, const char* label) {
     MotionModelConfig mcfg;
     mcfg.type            = type;
@@ -64,6 +74,12 @@ namespace {
     check(err_fx < 1e-5 && err_fu < 1e-5, label);
   }
 
+  /**
+   * @brief Create a default MpcPlannerConfig for unit testing a given planner and motion model
+   * @param planner_type Planner algorithm name (e.g., "ilqr" or "mppi")
+   * @param model_type Kinematic motion model type
+   * @return Configured MpcPlannerConfig structure
+   */
   MpcPlannerConfig make_default_mpc_config(const std::string& planner_type, MotionModelType model_type = MotionModelType::DiffDrive) {
     MpcPlannerConfig cfg;
     cfg.planner_type            = planner_type;
@@ -85,6 +101,12 @@ namespace {
     return cfg;
   }
 
+  /**
+   * @brief Verify closed-loop distance reduction toward a goal for a planner and motion model pair
+   * @param planner_type Planner algorithm name to test
+   * @param model_type Kinematic motion model type to simulate
+   * @param label Descriptive label used for assertion reporting
+   */
   void test_planner_convergence(const std::string& planner_type, MotionModelType model_type, const char* label) {
     MpcPlannerCore core(make_default_mpc_config(planner_type, model_type));
     core.set_target({2.0, 0.5, 0.0, 0.0});
@@ -110,6 +132,9 @@ namespace {
     check(final_dist < init_dist * 0.65, label);
   }
 
+  /**
+   * @brief Verify runtime planner switching with obstacle map retention and rejection of invalid planner names
+   */
   void test_dynamic_planner_switching_and_obstacle_avoidance() {
     MpcPlannerCore core(make_default_mpc_config("ilqr"));
 
@@ -140,6 +165,10 @@ namespace {
 
 } // namespace
 
+/**
+ * @brief Entry point that runs all MpcPlannerCore unit tests
+ * @return 0 if all tests pass, 1 if any assertion fails
+ */
 int main() {
   verify_jacobians_for_model(MotionModelType::DiffDrive, "DiffDrive analytic Jacobian matches finite difference");
   verify_jacobians_for_model(MotionModelType::Holonomic, "Holonomic analytic Jacobian matches finite difference");

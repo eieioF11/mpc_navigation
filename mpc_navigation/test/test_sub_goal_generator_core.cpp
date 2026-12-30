@@ -12,6 +12,11 @@ namespace {
 
   int g_failures = 0;
 
+  /**
+   * @brief Assert a test condition and increment the failure counter on failure
+   * @param cond Boolean condition expected to be true
+   * @param msg Failure message printed to stderr if the condition is false
+   */
   void check(bool cond, const char* msg) {
     if (!cond) {
       std::cerr << "[FAIL] " << msg << "\n";
@@ -19,6 +24,13 @@ namespace {
     }
   }
 
+  /**
+   * @brief Generate a straight-line reference path along the x-axis with an optional vertical slope
+   * @param length Total horizontal length of the path in meters
+   * @param step Spacing between consecutive waypoints in meters
+   * @param slope_z Vertical elevation change per unit x
+   * @return Sequence of (x, y, z, yaw) waypoints
+   */
   std::vector<Eigen::Vector4d> make_straight_path(double length = 6.0, double step = 0.2, double slope_z = 0.0) {
     std::vector<Eigen::Vector4d> pts;
     for (double x = 0.0; x <= length + 1e-6; x += step) {
@@ -27,6 +39,10 @@ namespace {
     return pts;
   }
 
+  /**
+   * @brief Generate an L-shaped reference path with a 90-degree turn at x = 1.0
+   * @return Sequence of (x, y, z, yaw) waypoints forming an L-turn
+   */
   std::vector<Eigen::Vector4d> make_l_turn_path() {
     std::vector<Eigen::Vector4d> pts;
     for (double x = 0.0; x <= 1.0; x += 0.1) {
@@ -38,6 +54,9 @@ namespace {
     return pts;
   }
 
+  /**
+   * @brief Verify curvature estimation and adaptive lookahead shrinking on straight versus sharp-turn paths
+   */
   void test_curvature_and_adaptive_lookahead() {
     SubGoalConfig cfg;
     cfg.adaptive_enable        = true;
@@ -73,6 +92,9 @@ namespace {
     }
   }
 
+  /**
+   * @brief Verify that sub-goal selection skips cells occupied by obstacles on the grid map
+   */
   void test_obstacle_cell_skipping() {
     SubGoalConfig cfg;
     cfg.adaptive_enable = false;
@@ -97,6 +119,9 @@ namespace {
     check(out.pose.x() > 1.1, "Sub-goal should advance past obstacle cell at x=1.0");
   }
 
+  /**
+   * @brief Verify elevation preservation in 3D mode and low-pass filter smoothing across sudden position jumps
+   */
   void test_3d_mode_and_lpf_smoothing() {
     SubGoalConfig cfg;
     cfg.use_3d          = true;
@@ -118,6 +143,10 @@ namespace {
 
 } // namespace
 
+/**
+ * @brief Entry point that runs all SubGoalGeneratorCore unit tests
+ * @return 0 if all tests pass, 1 if any assertion fails
+ */
 int main() {
   test_curvature_and_adaptive_lookahead();
   test_obstacle_cell_skipping();

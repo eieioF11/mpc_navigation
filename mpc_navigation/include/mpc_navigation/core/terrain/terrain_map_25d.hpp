@@ -44,63 +44,180 @@ namespace mpc_nav_core {
    */
   class TerrainMap25D {
   public:
+    /**
+     * @brief Default constructor initializing an empty 2.5D terrain map
+     */
     TerrainMap25D() = default;
+
+    /**
+     * @brief Construct a 2.5D terrain map with the specified configuration
+     * @param config Terrain map configuration parameters
+     */
     explicit TerrainMap25D(const TerrainMapConfig& config) : config_(config) { config_.footprint.update_bounds(); }
 
+    /**
+     * @brief Update the terrain map configuration and refresh footprint AABB bounds
+     * @param config New terrain map configuration parameters
+     */
     void set_config(const TerrainMapConfig& config) {
       config_ = config;
       config_.footprint.update_bounds();
     }
+
+    /**
+     * @brief Get the active terrain map configuration
+     * @return Const reference to TerrainMapConfig
+     */
     const TerrainMapConfig& config() const { return config_; }
 
+    /**
+     * @brief Check whether the terrain map is uninitialized or empty
+     * @return True if width/height is non-positive or cost data is empty, false otherwise
+     */
     bool empty() const { return width_cells_ <= 0 || height_cells_ <= 0 || cost_.empty(); }
+
+    /**
+     * @brief Get the map width in grid cells
+     * @return Number of columns in the terrain grid
+     */
     int width() const { return width_cells_; }
+
+    /**
+     * @brief Get the map height in grid cells
+     * @return Number of rows in the terrain grid
+     */
     int height() const { return height_cells_; }
+
+    /**
+     * @brief Get the grid cell resolution
+     * @return Cell size in meters per cell
+     */
     double resolution() const { return resolution_; }
+
+    /**
+     * @brief Get the world-frame X coordinate of the grid origin
+     * @return Origin X coordinate in meters
+     */
     double origin_x() const { return origin_x_; }
+
+    /**
+     * @brief Get the world-frame Y coordinate of the grid origin
+     * @return Origin Y coordinate in meters
+     */
     double origin_y() const { return origin_y_; }
 
+    /**
+     * @brief Check whether grid indices lie within map bounds
+     * @param gx Grid cell X index
+     * @param gy Grid cell Y index
+     * @return True if 0 <= gx < width and 0 <= gy < height, false otherwise
+     */
     inline bool in_bounds(int gx, int gy) const { return gx >= 0 && gx < width_cells_ && gy >= 0 && gy < height_cells_; }
 
+    /**
+     * @brief Convert world-frame coordinates to grid cell indices
+     * @param x World X coordinate in meters
+     * @param y World Y coordinate in meters
+     * @param gx Output parameter receiving the grid cell X index
+     * @param gy Output parameter receiving the grid cell Y index
+     * @return True if the resulting grid indices are within map bounds, false otherwise
+     */
     inline bool world_to_grid(double x, double y, int& gx, int& gy) const {
       gx = static_cast<int>(std::floor((x - origin_x_) * inv_res_));
       gy = static_cast<int>(std::floor((y - origin_y_) * inv_res_));
       return in_bounds(gx, gy);
     }
 
+    /**
+     * @brief Convert grid cell indices to the world-frame center of that cell
+     * @param gx Grid cell X index
+     * @param gy Grid cell Y index
+     * @return 2D world position [x, y] at the center of cell (gx, gy)
+     */
     inline Eigen::Vector2d grid_to_world(int gx, int gy) const {
       return Eigen::Vector2d(origin_x_ + (static_cast<double>(gx) + 0.5) * resolution_,
                              origin_y_ + (static_cast<double>(gy) + 0.5) * resolution_);
     }
 
+    /**
+     * @brief Compute the row-major flat array index for grid cell (gx, gy)
+     * @param gx Grid cell X index
+     * @param gy Grid cell Y index
+     * @return Flat cell index in row-major order
+     */
     inline size_t cell_index(int gx, int gy) const { return static_cast<size_t>(gy) * static_cast<size_t>(width_cells_) + static_cast<size_t>(gx); }
 
+    /**
+     * @brief Check whether a grid cell has a valid finite elevation measurement
+     * @param gx Grid cell X index
+     * @param gy Grid cell Y index
+     * @return True if (gx, gy) is in bounds and has a finite elevation, false otherwise
+     */
     bool has_elevation(int gx, int gy) const {
       if (!in_bounds(gx, gy)) return false;
       return std::isfinite(elevation_[cell_index(gx, gy)]);
     }
 
+    /**
+     * @brief Get the stored elevation at a grid cell
+     * @param gx Grid cell X index
+     * @param gy Grid cell Y index
+     * @return Elevation in meters, or quiet NaN if out of bounds or unobserved
+     */
     float elevation_at(int gx, int gy) const {
       if (!in_bounds(gx, gy)) return std::numeric_limits<float>::quiet_NaN();
       return elevation_[cell_index(gx, gy)];
     }
 
+    /**
+     * @brief Get the normalized traversability cost at a grid cell
+     * @param gx Grid cell X index
+     * @param gy Grid cell Y index
+     * @return Cell cost in [0, 1], or configured unknown_cost if out of bounds
+     */
     float cost_at(int gx, int gy) const {
       if (!in_bounds(gx, gy)) return static_cast<float>(config_.unknown_cost);
       return cost_[cell_index(gx, gy)];
     }
 
+    /**
+     * @brief Get the raw flat elevation buffer
+     * @return Const reference to the per-cell elevation vector
+     */
     const std::vector<float>& elevation_data() const { return elevation_; }
+
+    /**
+     * @brief Get the raw flat traversability cost buffer
+     * @return Const reference to the per-cell cost vector in [0, 1]
+     */
     const std::vector<float>& cost_data() const { return cost_; }
+
+    /**
+     * @brief Get the raw flat binary obstacle mask buffer
+     * @return Const reference to the per-cell obstacle mask vector (non-zero indicates obstacle)
+     */
     const std::vector<uint8_t>& obstacle_mask() const { return obstacle_mask_; }
 
+    /**
+     * @brief Check whether a grid cell is marked as an obstacle
+     * @param gx Grid cell X index
+     * @param gy Grid cell Y index
+     * @return True if the cell is an obstacle (or out of bounds when unknown_cost >= 0.99), false otherwise
+     */
     bool is_obstacle(int gx, int gy) const {
       if (!in_bounds(gx, gy)) return config_.unknown_cost >= 0.99;
       return obstacle_mask_[cell_index(gx, gy)] != 0;
     }
 
     /**
-     * @brief 隣接セル間の 2.5D 通行可能判定（段差・傾斜・障害物をチェック）
+     * @brief Check whether stepping between two neighboring cells is traversable in 2.5D
+     * @param gx1 Source cell X index
+     * @param gy1 Source cell Y index
+     * @param gx2 Destination cell X index
+     * @param gy2 Destination cell Y index
+     * @param step_dist_3d Output parameter receiving the 3D step distance in meters
+     * @param step_slope Output parameter receiving the step slope angle in radians
+     * @return True if the transition satisfies obstacle, step-height, and slope constraints, false otherwise
      */
     bool can_step(int gx1, int gy1, int gx2, int gy2, double& step_dist_3d, double& step_slope) const {
       if (!in_bounds(gx2, gy2)) return false;
@@ -131,7 +248,11 @@ namespace mpc_nav_core {
     }
 
     /**
-     * @brief 双線形補間による連続標高取得
+     * @brief Query continuous terrain elevation at a world coordinate using bilinear interpolation
+     * @param x World X coordinate in meters
+     * @param y World Y coordinate in meters
+     * @param z_out Output parameter receiving the interpolated elevation in meters
+     * @return True if a valid elevation could be evaluated, false otherwise
      */
     bool get_elevation(double x, double y, double& z_out) const {
       if (empty()) return false;
@@ -175,7 +296,12 @@ namespace mpc_nav_core {
     }
 
     /**
-     * @brief 地形勾配 (dz/dx, dz/dy) の取得
+     * @brief Estimate terrain surface gradient (dz/dx, dz/dy) at a world coordinate via central differences
+     * @param x World X coordinate in meters
+     * @param y World Y coordinate in meters
+     * @param dz_dx Output parameter receiving the elevation derivative along X
+     * @param dz_dy Output parameter receiving the elevation derivative along Y
+     * @return True if at least one directional derivative was computed, false otherwise
      */
     bool get_gradient(double x, double y, double& dz_dx, double& dz_dy) const {
       dz_dx = 0.0;
@@ -188,6 +314,12 @@ namespace mpc_nav_core {
       return ok_x || ok_y;
     }
 
+    /**
+     * @brief Query normalized traversability cost at a world coordinate
+     * @param x World X coordinate in meters
+     * @param y World Y coordinate in meters
+     * @return Cost value in [0, 1], or configured unknown_cost if out of bounds
+     */
     double get_cost(double x, double y) const {
       int gx = 0, gy = 0;
       if (!world_to_grid(x, y, gx, gy)) return config_.unknown_cost;
@@ -195,21 +327,42 @@ namespace mpc_nav_core {
     }
 
     /**
-     * @brief ワールド座標系の単一点群から 2.5D マップを構築
+     * @brief Build the 2.5D elevation, obstacle, and inflated cost map from a single world-frame point cloud
+     * @param points Input 3D point cloud in world coordinates
+     * @param center_x Reference robot/map center X coordinate in meters
+     * @param center_y Reference robot/map center Y coordinate in meters
+     * @param center_z Reference robot elevation/altitude Z coordinate in meters
+     * @param center_yaw Robot heading yaw in radians for footprint self-filtering
      */
     void build_from_points(const std::vector<Eigen::Vector3f>& points, double center_x, double center_y, double center_z,
                            double center_yaw = 0.0) {
       build_from_point_sets(nullptr, &points, center_x, center_y, center_z, center_yaw);
     }
 
+    /**
+     * @brief Check whether a world-frame 2D point falls inside the given robot footprint
+     * @param px Point X coordinate in world frame
+     * @param py Point Y coordinate in world frame
+     * @param cx Robot center X coordinate in world frame
+     * @param cy Robot center Y coordinate in world frame
+     * @param cos_yaw Cosine of robot heading yaw
+     * @param sin_yaw Sine of robot heading yaw
+     * @param fp Footprint configuration to test against
+     * @return True if the point lies inside the footprint, false otherwise
+     */
     static inline bool is_inside_footprint(double px, double py, double cx, double cy, double cos_yaw, double sin_yaw,
                                            const FootprintConfig& fp) {
       return fp.contains_world(px, py, cx, cy, cos_yaw, sin_yaw);
     }
 
     /**
-     * @brief マップ点群と現在スキャン点群をゼロコピーで統合し、2.5D 地形・障害物マップを構築
-     *        scan_points のうちロボットのフットプリント内の点群は自己干渉として除外する。
+     * @brief Build the 2.5D elevation, obstacle, and inflated cost map from static map points and live scan points
+     * @param map_points Optional pointer to static map 3D points in world coordinates (nullable)
+     * @param scan_points Optional pointer to current scan 3D points in world coordinates (nullable; footprint-filtered)
+     * @param center_x Reference robot/map center X coordinate in meters
+     * @param center_y Reference robot/map center Y coordinate in meters
+     * @param center_z Reference robot elevation/altitude Z coordinate in meters
+     * @param center_yaw Robot heading yaw in radians for footprint self-filtering of scan_points
      */
     void build_from_point_sets(const std::vector<Eigen::Vector3f>* map_points, const std::vector<Eigen::Vector3f>* scan_points,
                                double center_x, double center_y, double center_z, double center_yaw = 0.0) {
@@ -740,7 +893,8 @@ namespace mpc_nav_core {
     }
 
     /**
-     * @brief Pure C++ GridMap [0..100] へ変換
+     * @brief Convert the 2.5D terrain cost layer into a pure C++ 2D GridMap with values in [0, 100]
+     * @return GridMap containing quantized cost values and grid metadata
      */
     GridMap to_grid_map() const {
       MapInfo info;

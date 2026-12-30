@@ -195,7 +195,6 @@ Open the Web Viewers in your browser (switchable via the top-left dropdown):
 | `launch_nav` | `true` | Launch the `mpc_3d` navigation stack |
 | `launch_slam_web` / `launch_nav_web` | `true` / `true` | Launch `simple_slam` / `mpc_navigation` Web Viewers |
 | `slam_web_port` / `nav_web_port` | `8080` / `8081` | Web Viewer HTTP/WebSocket ports |
-| `launch_iridescence` | `false` | Also launch desktop `IridescenceViewer` for `simple_slam` |
 
 ### CLI Test Commands
 

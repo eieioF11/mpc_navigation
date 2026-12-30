@@ -35,7 +35,16 @@ namespace mpc_navigation {
    */
   class SubGoalGenerator : public ext_rclcpp::ExtensionNode {
   public:
+    /**
+     * @brief Construct a SubGoalGenerator node with the given ROS 2 node options
+     * @param options ROS 2 node options for component composition
+     */
     SubGoalGenerator(const rclcpp::NodeOptions& options) : SubGoalGenerator("", options) {}
+    /**
+     * @brief Construct a SubGoalGenerator node with an optional namespace and ROS 2 node options
+     * @param name_space Namespace for the ROS 2 node
+     * @param options ROS 2 node options
+     */
     SubGoalGenerator(const std::string& name_space = "", const rclcpp::NodeOptions& options = rclcpp::NodeOptions())
         : ext_rclcpp::ExtensionNode("sub_goal_generator_node", name_space, options), tf_buffer_(get_clock()), listener_(tf_buffer_) {
       RCLCPP_INFO(get_logger(), "start sub_goal_generator_node");
@@ -276,6 +285,11 @@ namespace mpc_navigation {
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr target_dist_pub_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr end_srv_;
 
+    /**
+     * @brief Parse a log level name string into a spdlog level enumeration
+     * @param level_str Case-insensitive log level name (e.g., DEBUG, INFO, WARN)
+     * @return Corresponding spdlog log level, defaulting to spdlog::level::info
+     */
     static spdlog::level::level_enum parse_log_level(std::string level_str) {
       std::transform(level_str.begin(), level_str.end(), level_str.begin(),
                      [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
@@ -289,6 +303,12 @@ namespace mpc_navigation {
       return spdlog::level::info;
     }
 
+    /**
+     * @brief Retrieve or create a named spdlog console logger and set its verbosity level
+     * @param name Logger identifier
+     * @param level_str Desired log level name string
+     * @return Shared pointer to the configured spdlog logger
+     */
     static std::shared_ptr<spdlog::logger> init_logger(const std::string& name, const std::string& level_str) {
       auto logger = spdlog::get(name);
       if (!logger) {

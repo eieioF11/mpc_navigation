@@ -32,7 +32,6 @@ def launch_setup(context, *args, **kwargs):
     launch_nav = LaunchConfiguration('launch_nav').perform(context).lower() in ('true', '1', 'yes')
     launch_slam_web = LaunchConfiguration('launch_slam_web').perform(context).lower() in ('true', '1', 'yes')
     launch_nav_web = LaunchConfiguration('launch_nav_web').perform(context).lower() in ('true', '1', 'yes')
-    launch_iridescence = LaunchConfiguration('launch_iridescence').perform(context).lower() in ('true', '1', 'yes')
     slam_web_port = int(LaunchConfiguration('slam_web_port').perform(context))
     nav_web_port = LaunchConfiguration('nav_web_port').perform(context)
     web_host = LaunchConfiguration('web_host').perform(context)
@@ -128,17 +127,6 @@ def launch_setup(context, *args, **kwargs):
             )
         )
 
-    if launch_iridescence:
-        slam_nodes.append(
-            ComposableNode(
-                package='simple_slam',
-                plugin='simple_slam::IridescenceViewer',
-                name='iridescence_viewer',
-                parameters=[{'use_sim_time': True}],
-                extra_arguments=[{'use_intra_process_comms': True}],
-            )
-        )
-
     ros_distro = os.environ.get('ROS_DISTRO', '')
     events_cbg_bin = f'/opt/ros/{ros_distro}/lib/rclcpp_components/component_container_events_cbg'
     container_exec = 'component_container_events_cbg' if os.path.exists(events_cbg_bin) else 'component_container_mt'
@@ -219,11 +207,6 @@ def generate_launch_description():
             'launch_nav_web',
             default_value='true',
             description='Launch mpc_navigation Web Viewer (default port 8081).',
-        ),
-        DeclareLaunchArgument(
-            'launch_iridescence',
-            default_value='false',
-            description='Also launch simple_slam desktop IridescenceViewer.',
         ),
         DeclareLaunchArgument('slam_web_port', default_value='8080'),
         DeclareLaunchArgument('nav_web_port', default_value='8081'),

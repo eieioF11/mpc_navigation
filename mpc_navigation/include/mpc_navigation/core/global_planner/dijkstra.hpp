@@ -9,8 +9,18 @@ namespace mpc_nav_core {
     bool use_dist_map_ = false;
 
   public:
+    /**
+     * @brief Construct a Dijkstra grid path planner
+     * @param use_dist_map If true, add grid cell cost values to step costs for obstacle clearance
+     */
     explicit Dijkstra(bool use_dist_map = false) : GridPathPlanner(), use_dist_map_(use_dist_map) {}
 
+    /**
+     * @brief Plan a 2D collision-free path from start to end using Dijkstra's algorithm
+     * @param start Start position in world coordinates [x, y]
+     * @param end Goal position in world coordinates [x, y]
+     * @return Sequence of 2D waypoints in world coordinates, or empty vector if unreachable
+     */
     std::vector<Eigen::Vector2d> planning(const Eigen::Vector2d& start, const Eigen::Vector2d& end) override {
       std::vector<Eigen::Vector2d> path;
       if (!map_ || map_->empty()) {

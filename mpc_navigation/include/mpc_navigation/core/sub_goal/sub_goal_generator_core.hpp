@@ -49,9 +49,21 @@ namespace mpc_nav_core {
    */
   class SubGoalGeneratorCore {
   public:
+    /**
+     * @brief Default constructor initializing SubGoalGeneratorCore with default configuration
+     */
     SubGoalGeneratorCore() = default;
+
+    /**
+     * @brief Construct SubGoalGeneratorCore with the given configuration
+     * @param cfg Sub-goal generator configuration parameters
+     */
     explicit SubGoalGeneratorCore(const SubGoalConfig& cfg) { set_config(cfg); }
 
+    /**
+     * @brief Update and sanitize sub-goal generator configuration parameters
+     * @param cfg New sub-goal configuration parameters
+     */
     void set_config(const SubGoalConfig& cfg) {
       cfg_                        = cfg;
       cfg_.target_distance        = std::max(0.05, cfg_.target_distance);
@@ -64,8 +76,16 @@ namespace mpc_nav_core {
       cfg_.distance_smoothing_tau = std::max(0.0, cfg_.distance_smoothing_tau);
     }
 
+    /**
+     * @brief Get the active sub-goal generator configuration
+     * @return Const reference to SubGoalConfig
+     */
     const SubGoalConfig& config() const { return cfg_; }
 
+    /**
+     * @brief Set the global reference path used for sub-goal extraction
+     * @param pts Sequence of path poses [x, y, z, yaw]; paths with <= 2 points clear the stored path
+     */
     void set_path(std::vector<Eigen::Vector4d> pts) {
       if (pts.size() <= 2) {
         path_.reset();
@@ -74,8 +94,15 @@ namespace mpc_nav_core {
       path_ = std::move(pts);
     }
 
+    /**
+     * @brief Clear the currently stored global reference path
+     */
     void clear_path() { path_.reset(); }
 
+    /**
+     * @brief Set the final navigation target pose, resetting smoothing filters if the target jumped
+     * @param next_target Target pose [x, y, z, yaw]
+     */
     void set_target(const Eigen::Vector4d& next_target) {
       if (!target_ || (next_target.head<3>() - target_.value().head<3>()).norm() > cfg_.goal_reset_threshold) {
         smoothed_sub_goal_.reset();
@@ -84,9 +111,20 @@ namespace mpc_nav_core {
       target_ = next_target;
     }
 
+    /**
+     * @brief Set the 2D occupancy/cost grid map used to skip obstacle cells during sub-goal selection
+     * @param map 2D occupancy/cost grid map
+     */
     void set_grid_map(const GridMap& map) { grid_map_ = map; }
+
+    /**
+     * @brief Clear the stored 2D grid map
+     */
     void clear_grid_map() { grid_map_.reset(); }
 
+    /**
+     * @brief Clear the stored path, target pose, and smoothing filter states
+     */
     void reset() {
       path_.reset();
       target_.reset();
@@ -94,8 +132,18 @@ namespace mpc_nav_core {
       smoothed_target_distance_.reset();
     }
 
+    /**
+     * @brief Check whether a navigation target pose is currently set
+     * @return True if a target pose is set, false otherwise
+     */
     bool has_target() const { return target_.has_value(); }
 
+    /**
+     * @brief Compute the curvature-adaptive, low-pass filtered sub-goal pose for the current robot position
+     * @param robot_pos Current robot 3D position [x, y, z]
+     * @param dt Elapsed time since the previous compute call in seconds
+     * @return SubGoalOutput containing validity flags, sub-goal pose, and lookahead metrics
+     */
     SubGoalOutput compute(const Eigen::Vector3d& robot_pos, double dt) {
       SubGoalOutput out;
       if (!target_) return out;
@@ -209,6 +257,14 @@ namespace mpc_nav_core {
       return out;
     }
 
+    /**
+     * @brief Estimate maximum distance-weighted ahead curvature along a path via arc-length resampling
+     * @param pts Sequence of path poses [x, y, z, yaw]
+     * @param start_idx Index along pts from which to begin curvature evaluation
+     * @param eval_len Ahead arc length over which to evaluate curvature in meters
+     * @param sample_step Uniform arc-length resampling interval in meters
+     * @return Maximum weighted curvature in radians per meter
+     */
     static double compute_ahead_curvature(const std::vector<Eigen::Vector4d>& pts, size_t start_idx, double eval_len, double sample_step) {
       if (pts.size() < 3 || start_idx + 2 >= pts.size() || eval_len <= 1e-3 || sample_step <= 1e-3) return 0.0;
 

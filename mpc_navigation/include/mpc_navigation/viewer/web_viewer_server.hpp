@@ -73,6 +73,11 @@ namespace mpc_navigation {
     std::string body;
   };
 
+  /**
+   * @brief Decode a percent-encoded URL string, converting '+' to spaces
+   * @param in Percent-encoded input string
+   * @return Decoded string
+   */
   inline std::string urlDecode(const std::string& in) {
     std::string out;
     out.reserve(in.size());
@@ -100,6 +105,11 @@ namespace mpc_navigation {
     return out;
   }
 
+  /**
+   * @brief Parse a URL query string into decoded key-value pairs
+   * @param query Raw query string without the leading '?'
+   * @return Unordered map of decoded parameter keys to decoded values
+   */
   inline std::unordered_map<std::string, std::string> parseQueryString(const std::string& query) {
     std::unordered_map<std::string, std::string> out;
     size_t start = 0;
@@ -120,6 +130,11 @@ namespace mpc_navigation {
     return out;
   }
 
+  /**
+   * @brief Escape special characters in a string for safe JSON serialization
+   * @param input Raw input string to escape
+   * @return JSON-escaped string without surrounding quotes
+   */
   inline std::string escapeJsonString(const std::string& input) {
     std::string out;
     out.reserve(input.size() + 16);
@@ -146,6 +161,12 @@ namespace mpc_navigation {
     return out;
   }
 
+  /**
+   * @brief Extract a string field value by key from a JSON text payload
+   * @param json Raw JSON string to search
+   * @param key Field name to extract
+   * @return Extracted string value, or an empty string if the key is not found
+   */
   inline std::string extractJsonStringField(const std::string& json, const std::string& key) {
     const std::string pattern = "\"" + key + "\"";
     size_t key_pos            = json.find(pattern);
@@ -173,6 +194,13 @@ namespace mpc_navigation {
     return result;
   }
 
+  /**
+   * @brief Extract a boolean field value by key from a JSON text payload
+   * @param json Raw JSON string to search
+   * @param key Field name to extract
+   * @param default_val Fallback value returned if the key is absent or invalid
+   * @return Extracted boolean value, or default_val if not found
+   */
   inline bool extractJsonBoolField(const std::string& json, const std::string& key, bool default_val = false) {
     const std::string pattern = "\"" + key + "\"";
     size_t key_pos            = json.find(pattern);
@@ -186,6 +214,13 @@ namespace mpc_navigation {
     return default_val;
   }
 
+  /**
+   * @brief Extract an integer field value by key from a JSON text payload
+   * @param json Raw JSON string to search
+   * @param key Field name to extract
+   * @param default_val Fallback value returned if the key is absent or invalid
+   * @return Extracted integer value, or default_val if not found
+   */
   inline int extractJsonIntField(const std::string& json, const std::string& key, int default_val = 0) {
     const std::string pattern = "\"" + key + "\"";
     size_t key_pos            = json.find(pattern);
@@ -201,6 +236,14 @@ namespace mpc_navigation {
     return static_cast<int>(val);
   }
 
+  /**
+   * @brief Extract a double-precision floating-point field value by key from a JSON text payload
+   * @param json Raw JSON string to search
+   * @param key Field name to extract
+   * @param default_val Fallback value returned if the key is absent or invalid
+   * @param found Optional output flag set to true if a valid number was parsed, false otherwise
+   * @return Extracted double value, or default_val if not found
+   */
   inline double extractJsonDoubleField(const std::string& json, const std::string& key, double default_val = 0.0, bool* found = nullptr) {
     if (found) *found = false;
     const std::string pattern = "\"" + key + "\"";
@@ -218,6 +261,12 @@ namespace mpc_navigation {
     return val;
   }
 
+  /**
+   * @brief Extract an array of strings by key from a JSON text payload
+   * @param json Raw JSON string to search
+   * @param key Field name of the JSON string array
+   * @return Vector of extracted string elements, or empty if not found
+   */
   inline std::vector<std::string> extractJsonStringArrayField(const std::string& json, const std::string& key) {
     std::vector<std::string> out;
     const std::string pattern = "\"" + key + "\"";
@@ -258,6 +307,13 @@ namespace mpc_navigation {
     return out;
   }
 
+  /**
+   * @brief Pack 3D point data into a binary WebSocket frame with an 8-byte header
+   * @param type Binary layer frame type identifier
+   * @param xyz_data Pointer to tightly packed float32 (x, y, z) coordinates
+   * @param point_count Number of 3D points in xyz_data
+   * @return Serialized binary frame buffer
+   */
   inline std::vector<uint8_t> packPointCloudFrame(WebBinaryType type, const float* xyz_data, uint32_t point_count) {
     const size_t payload_bytes = static_cast<size_t>(point_count) * 3 * sizeof(float);
     std::vector<uint8_t> buf(8 + payload_bytes, 0);
@@ -269,6 +325,13 @@ namespace mpc_navigation {
     return buf;
   }
 
+  /**
+   * @brief Pack colored 3D line vertices into a binary WebSocket frame with an 8-byte header
+   * @param type Binary layer frame type identifier
+   * @param xyzrgba_data Pointer to tightly packed float32 (x, y, z, r, g, b, a) vertex data
+   * @param vertex_count Number of vertices in xyzrgba_data
+   * @return Serialized binary frame buffer
+   */
   inline std::vector<uint8_t> packColoredLinesFrame(WebBinaryType type, const float* xyzrgba_data, uint32_t vertex_count) {
     const size_t payload_bytes = static_cast<size_t>(vertex_count) * 7 * sizeof(float);
     std::vector<uint8_t> buf(8 + payload_bytes, 0);
@@ -280,6 +343,18 @@ namespace mpc_navigation {
     return buf;
   }
 
+  /**
+   * @brief Pack a 2D occupancy grid map into a binary WebSocket frame with a 28-byte header
+   * @param width Grid width in cells
+   * @param height Grid height in cells
+   * @param resolution Cell resolution in meters
+   * @param origin_x World X coordinate of the grid origin
+   * @param origin_y World Y coordinate of the grid origin
+   * @param origin_z World Z coordinate of the grid origin
+   * @param data Pointer to occupancy cell values
+   * @param data_size Number of bytes in the occupancy data buffer
+   * @return Serialized binary frame buffer
+   */
   inline std::vector<uint8_t> packGridMapFrame(uint32_t width, uint32_t height, float resolution, float origin_x, float origin_y, float origin_z,
                                                const int8_t* data, size_t data_size) {
     std::vector<uint8_t> buf(28 + data_size, 0);
@@ -296,6 +371,19 @@ namespace mpc_navigation {
     return buf;
   }
 
+  /**
+   * @brief Pack a 2.5D terrain elevation and cost map into a binary WebSocket frame with a 28-byte header
+   * @param width Terrain grid width in cells
+   * @param height Terrain grid height in cells
+   * @param resolution Cell resolution in meters
+   * @param origin_x World X coordinate of the terrain map origin
+   * @param origin_y World Y coordinate of the terrain map origin
+   * @param base_z Base reference elevation in meters
+   * @param elev_data Pointer to float32 elevation values per cell
+   * @param cost_data Pointer to uint8 traversability cost values per cell
+   * @param n_cells Total number of grid cells
+   * @return Serialized binary frame buffer
+   */
   inline std::vector<uint8_t> packTerrainMapFrame(uint32_t width, uint32_t height, float resolution, float origin_x, float origin_y, float base_z,
                                                   const float* elev_data, const uint8_t* cost_data, size_t n_cells) {
     const size_t elev_bytes = n_cells * sizeof(float);
@@ -322,18 +410,44 @@ namespace mpc_navigation {
     using HttpGetHandler  = std::function<http_get_response_t(const std::string& path, const std::unordered_map<std::string, std::string>& query)>;
     using LogCallback     = std::function<void(const std::string& msg)>;
 
+    /**
+     * @brief Construct a WebViewerServer with the given configuration
+     * @param config Server network, root directory, and buffer configuration
+     */
     explicit WebViewerServer(const web_server_config_t& config = web_server_config_t()) : cfg_(config) {}
 
+    /**
+     * @brief Destroy the WebViewerServer and stop all active connections and threads
+     */
     ~WebViewerServer() { stop(); }
 
+    /**
+     * @brief Set the callback used for informational log messages
+     * @param cb Logging callback function
+     */
     void setInfoLogger(LogCallback cb) { info_logger_ = std::move(cb); }
+
+    /**
+     * @brief Set the callback used for warning and error log messages
+     * @param cb Logging callback function
+     */
     void setWarnLogger(LogCallback cb) { warn_logger_ = std::move(cb); }
 
+    /**
+     * @brief Register a custom HTTP GET handler for a specific URL path
+     * @param path Exact HTTP request path to match
+     * @param handler Callback invoked to produce the HTTP response
+     */
     void registerHttpGetHandler(const std::string& path, HttpGetHandler handler) {
       std::lock_guard<std::mutex> lock(state_mtx_);
       http_get_handlers_[path] = std::move(handler);
     }
 
+    /**
+     * @brief Register or update a WebSocket client action definition and its handler
+     * @param def Action metadata exposed to connected web clients
+     * @param handler Callback invoked when a client triggers the action
+     */
     void registerAction(const web_action_def_t& def, ActionHandler handler) {
       std::lock_guard<std::mutex> lock(state_mtx_);
       auto it = std::find_if(action_defs_.begin(), action_defs_.end(), [&](const web_action_def_t& d) { return d.id == def.id; });
@@ -345,6 +459,10 @@ namespace mpc_navigation {
       action_handlers_[def.id] = std::move(handler);
     }
 
+    /**
+     * @brief Bind the TCP listener and start the asynchronous server I/O thread
+     * @return True if the server started successfully or was already running, false on error
+     */
     bool start() {
       if (running_.exchange(true)) {
         return true;
@@ -384,6 +502,9 @@ namespace mpc_navigation {
       }
     }
 
+    /**
+     * @brief Stop the server, close all active WebSocket sessions, and join the I/O thread
+     */
     void stop() {
       if (!running_.exchange(false)) {
         return;
@@ -406,6 +527,11 @@ namespace mpc_navigation {
       ioc_.reset();
     }
 
+    /**
+     * @brief Store and broadcast an updated binary visualization layer frame
+     * @param type Binary layer type identifier used as the coalescing key
+     * @param frame Serialized binary frame payload
+     */
     void updateBinaryLayer(WebBinaryType type, std::vector<uint8_t> frame) {
       auto shared_frame = std::make_shared<std::vector<uint8_t>>(std::move(frame));
       {
@@ -415,6 +541,10 @@ namespace mpc_navigation {
       broadcastBinary(shared_frame, static_cast<uint8_t>(type));
     }
 
+    /**
+     * @brief Store and broadcast the latest robot pose JSON payload
+     * @param pose_json JSON-formatted pose message
+     */
     void updatePoseJson(const std::string& pose_json) {
       auto shared_text = std::make_shared<std::string>(pose_json);
       {
@@ -424,6 +554,10 @@ namespace mpc_navigation {
       broadcastText(shared_text, 0xF0);
     }
 
+    /**
+     * @brief Store and broadcast the latest system state JSON payload
+     * @param sys_json JSON-formatted system state message
+     */
     void updateSystemStateJson(const std::string& sys_json) {
       auto shared_text = std::make_shared<std::string>(sys_json);
       {
@@ -433,6 +567,10 @@ namespace mpc_navigation {
       broadcastText(shared_text, 0xF1);
     }
 
+    /**
+     * @brief Append a log entry to the bounded history buffer and broadcast it to all clients
+     * @param entry Log entry containing level, node name, and message
+     */
     void pushLog(const web_log_entry_t& entry) {
       {
         std::lock_guard<std::mutex> lock(state_mtx_);
@@ -446,6 +584,9 @@ namespace mpc_navigation {
       broadcastText(std::make_shared<std::string>(std::move(json)), 0);
     }
 
+    /**
+     * @brief Clear cached visual layers, pose, and logs, and notify clients to reset their view
+     */
     void clearVisualState() {
       {
         std::lock_guard<std::mutex> lock(state_mtx_);
@@ -456,8 +597,16 @@ namespace mpc_navigation {
       broadcastText(std::make_shared<std::string>("{\"type\":\"viewer_reset\"}"), 0);
     }
 
+    /**
+     * @brief Broadcast an arbitrary JSON text message to all connected WebSocket clients
+     * @param json JSON-formatted message string to send
+     */
     void broadcastJson(const std::string& json) { broadcastText(std::make_shared<std::string>(json), 0); }
 
+    /**
+     * @brief Return the number of currently connected WebSocket clients
+     * @return Current active client count
+     */
     size_t clientCount() const { return client_count_.load(); }
 
   private:
@@ -470,8 +619,17 @@ namespace mpc_navigation {
 
     class WsSession : public std::enable_shared_from_this<WsSession> {
     public:
+      /**
+       * @brief Construct a WebSocket session from an upgraded TCP socket
+       * @param socket Connected TCP socket transferred from the HTTP session
+       * @param server Owning WebViewerServer instance
+       */
       WsSession(tcp::socket&& socket, WebViewerServer& server) : ws_(std::move(socket)), server_(server) {}
 
+      /**
+       * @brief Configure WebSocket stream options and asynchronously complete the upgrade handshake
+       * @param req HTTP upgrade request received from the client
+       */
       void accept(http::request<http::string_body> req) {
         ws_.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
         ws_.set_option(websocket::stream_base::decorator([](websocket::response_type& res) {
@@ -480,10 +638,17 @@ namespace mpc_navigation {
         ws_.async_accept(req, beast::bind_front_handler(&WsSession::onAccept, shared_from_this()));
       }
 
+      /**
+       * @brief Post an outbound message to the session's strand for queued transmission
+       * @param msg Outbound text or binary message to enqueue
+       */
       void enqueue(OutboundMsg msg) {
         net::post(ws_.get_executor(), [self = shared_from_this(), m = std::move(msg)]() mutable { self->enqueueImpl(std::move(m)); });
       }
 
+      /**
+       * @brief Close the underlying TCP stream on the session's executor
+       */
       void close() {
         net::post(ws_.get_executor(), [self = shared_from_this()]() { self->ws_.next_layer().close(); });
       }
@@ -495,6 +660,10 @@ namespace mpc_navigation {
       std::deque<OutboundMsg> write_queue_;
       bool writing_ = false;
 
+      /**
+       * @brief Handle completion of the WebSocket accept handshake and begin reading
+       * @param ec Error code from the asynchronous accept operation
+       */
       void onAccept(beast::error_code ec) {
         if (ec) return;
         server_.addSession(shared_from_this());
@@ -502,8 +671,15 @@ namespace mpc_navigation {
         doRead();
       }
 
+      /**
+       * @brief Start an asynchronous read of the next incoming WebSocket message
+       */
       void doRead() { ws_.async_read(read_buffer_, beast::bind_front_handler(&WsSession::onRead, shared_from_this())); }
 
+      /**
+       * @brief Handle completion of a WebSocket read and dispatch the received payload
+       * @param ec Error code from the asynchronous read operation
+       */
       void onRead(beast::error_code ec, std::size_t /*bytes_transferred*/) {
         if (ec) {
           server_.removeSession(shared_from_this());
@@ -515,6 +691,10 @@ namespace mpc_navigation {
         doRead();
       }
 
+      /**
+       * @brief Enqueue an outbound message with optional coalescing and bounded queue eviction
+       * @param msg Outbound message to append or coalesce into the write queue
+       */
       void enqueueImpl(OutboundMsg msg) {
         if (msg.coalesce_key != 0) {
           size_t start_idx = writing_ ? 1 : 0;
@@ -539,6 +719,9 @@ namespace mpc_navigation {
         }
       }
 
+      /**
+       * @brief Initiate an asynchronous write for the message at the front of the write queue
+       */
       void doWrite() {
         if (write_queue_.empty()) {
           writing_ = false;
@@ -554,6 +737,10 @@ namespace mpc_navigation {
         }
       }
 
+      /**
+       * @brief Handle completion of a WebSocket write and continue draining the write queue
+       * @param ec Error code from the asynchronous write operation
+       */
       void onWrite(beast::error_code ec, std::size_t /*bytes_transferred*/) {
         if (ec) {
           server_.removeSession(shared_from_this());
@@ -566,8 +753,16 @@ namespace mpc_navigation {
 
     class HttpSession : public std::enable_shared_from_this<HttpSession> {
     public:
+      /**
+       * @brief Construct an HTTP session for an accepted TCP connection
+       * @param socket Connected TCP socket
+       * @param server Owning WebViewerServer instance
+       */
       HttpSession(tcp::socket&& socket, WebViewerServer& server) : stream_(std::move(socket)), server_(server) {}
 
+      /**
+       * @brief Begin reading HTTP requests on this session
+       */
       void start() { doRead(); }
 
     private:
@@ -576,12 +771,19 @@ namespace mpc_navigation {
       beast::flat_buffer buffer_;
       http::request<http::string_body> req_;
 
+      /**
+       * @brief Start an asynchronous read of the next HTTP request with a 30-second timeout
+       */
       void doRead() {
         req_ = {};
         stream_.expires_after(std::chrono::seconds(30));
         http::async_read(stream_, buffer_, req_, beast::bind_front_handler(&HttpSession::onRead, shared_from_this()));
       }
 
+      /**
+       * @brief Handle completion of an HTTP read, upgrading to WebSocket or serving HTTP
+       * @param ec Error code from the asynchronous read operation
+       */
       void onRead(beast::error_code ec, std::size_t /*bytes_transferred*/) {
         if (ec == http::error::end_of_stream || ec) {
           beast::error_code close_ec;
@@ -597,6 +799,11 @@ namespace mpc_navigation {
         handleHttpRequest();
       }
 
+      /**
+       * @brief Determine the HTTP Content-Type MIME string from a file path extension
+       * @param path File path whose extension is inspected
+       * @return MIME content type string
+       */
       static std::string mimeType(const std::string& path) {
         auto dot = path.rfind('.');
         if (dot == std::string::npos) return "application/octet-stream";
@@ -611,6 +818,9 @@ namespace mpc_navigation {
         return "application/octet-stream";
       }
 
+      /**
+       * @brief Route and process an incoming HTTP GET/HEAD request for APIs or static assets
+       */
       void handleHttpRequest() {
         auto res = std::make_shared<http::response<http::string_body>>();
         res->version(req_.version());
@@ -715,6 +925,10 @@ namespace mpc_navigation {
         writeResponse(res);
       }
 
+      /**
+       * @brief Asynchronously send an HTTP response and keep reading or close the connection
+       * @param res Shared pointer to the prepared HTTP response
+       */
       void writeResponse(std::shared_ptr<http::response<http::string_body>> res) {
         auto self = shared_from_this();
         http::async_write(stream_, *res, [self, res](beast::error_code ec, std::size_t /*bytes*/) {
@@ -749,6 +963,9 @@ namespace mpc_navigation {
     LogCallback info_logger_;
     LogCallback warn_logger_;
 
+    /**
+     * @brief Asynchronously accept incoming TCP connections and spawn HttpSession instances
+     */
     void doAccept() {
       acceptor_->async_accept(net::make_strand(*ioc_), [this](beast::error_code ec, tcp::socket socket) {
         if (!ec && running_) {
@@ -760,6 +977,10 @@ namespace mpc_navigation {
       });
     }
 
+    /**
+     * @brief Register an active WebSocket session and update the connected client count
+     * @param session WebSocket session to add
+     */
     void addSession(std::shared_ptr<WsSession> session) {
       net::post(*ioc_, [this, s = std::move(session)]() {
         sessions_.insert(s);
@@ -767,6 +988,10 @@ namespace mpc_navigation {
       });
     }
 
+    /**
+     * @brief Unregister a disconnected WebSocket session and update the connected client count
+     * @param session WebSocket session to remove
+     */
     void removeSession(std::shared_ptr<WsSession> session) {
       net::post(*ioc_, [this, s = std::move(session)]() {
         sessions_.erase(s);
@@ -774,6 +999,11 @@ namespace mpc_navigation {
       });
     }
 
+    /**
+     * @brief Broadcast a binary payload to all connected WebSocket sessions
+     * @param data Shared binary frame buffer to send
+     * @param coalesce_key Non-zero key used to coalesce queued frames of the same layer
+     */
     void broadcastBinary(std::shared_ptr<std::vector<uint8_t>> data, uint8_t coalesce_key) {
       if (!running_ || !ioc_) return;
       net::post(*ioc_, [this, d = std::move(data), key = coalesce_key]() {
@@ -787,6 +1017,11 @@ namespace mpc_navigation {
       });
     }
 
+    /**
+     * @brief Broadcast a UTF-8 text payload to all connected WebSocket sessions
+     * @param text Shared text message string to send
+     * @param coalesce_key Non-zero key used to coalesce queued updates, or 0 to disable coalescing
+     */
     void broadcastText(std::shared_ptr<std::string> text, uint8_t coalesce_key) {
       if (!running_ || !ioc_) return;
       net::post(*ioc_, [this, t = std::move(text), key = coalesce_key]() {
@@ -800,6 +1035,10 @@ namespace mpc_navigation {
       });
     }
 
+    /**
+     * @brief Send the current actions, system state, log history, pose, and binary layers to a new client
+     * @param session Newly connected WebSocket session
+     */
     void sendInitialSnapshot(std::shared_ptr<WsSession> session) {
       std::string actions_json;
       std::string logs_json;
@@ -874,6 +1113,11 @@ namespace mpc_navigation {
       }
     }
 
+    /**
+     * @brief Parse an incoming client JSON message and invoke the matching registered action handler
+     * @param session WebSocket session that sent the message
+     * @param raw_json Raw JSON text payload received from the client
+     */
     void handleClientMessage(std::shared_ptr<WsSession> session, const std::string& raw_json) {
       std::string type = extractJsonStringField(raw_json, "type");
       if (type != "action") return;

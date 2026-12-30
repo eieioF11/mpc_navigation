@@ -11,6 +11,11 @@ namespace {
 
   int g_failures = 0;
 
+  /**
+   * @brief Assert a test condition and increment the failure counter on failure
+   * @param cond Boolean condition expected to be true
+   * @param msg Failure message printed to stderr if the condition is false
+   */
   void check(bool cond, const char* msg) {
     if (!cond) {
       std::cerr << "[FAIL] " << msg << "\n";
@@ -18,6 +23,9 @@ namespace {
     }
   }
 
+  /**
+   * @brief Verify linear twist interpolation across a control horizon and sequence expiration
+   */
   void test_horizon_interpolation() {
     ControlConfig cfg;
     cfg.goal_pos_range = 0.2;
@@ -46,6 +54,9 @@ namespace {
     check(!expired.has_output && expired.sequence_expired, "Elapsed time beyond horizon must mark sequence_expired");
   }
 
+  /**
+   * @brief Verify goal convergence detection in both 2D (ignoring z) and 3D modes
+   */
   void test_2d_and_3d_goal_convergence() {
     ControlConfig cfg;
     cfg.use_3d                  = false;
@@ -83,6 +94,9 @@ namespace {
     check(r3d_near.goal_reached, "3D mode must reach goal when x, y, z, yaw are all within tolerance");
   }
 
+  /**
+   * @brief Verify altitude PD control, altitude clamping, and hover behavior when commands are disabled
+   */
   void test_altitude_pd_control_and_clamping() {
     ControlConfig cfg;
     cfg.use_3d                  = true;
@@ -126,6 +140,10 @@ namespace {
 
 } // namespace
 
+/**
+ * @brief Entry point that runs all ControlCore unit tests
+ * @return 0 if all tests pass, 1 if any assertion fails
+ */
 int main() {
   test_horizon_interpolation();
   test_2d_and_3d_goal_convergence();

@@ -14,6 +14,11 @@ namespace {
 
   int g_failures = 0;
 
+  /**
+   * @brief Assert a test condition and increment the failure counter on failure
+   * @param cond Boolean condition expected to be true
+   * @param msg Failure message printed to stderr if the condition is false
+   */
   void check(bool cond, const char* msg) {
     if (!cond) {
       std::cerr << "[FAIL] " << msg << "\n";
@@ -21,6 +26,10 @@ namespace {
     }
   }
 
+  /**
+   * @brief Construct a 40x40 test occupancy grid containing a vertical wall obstacle
+   * @return Populated GridMap instance with a wall along x = 0
+   */
   GridMap make_test_grid_map_with_wall() {
     GridMap gm(40, 40);
     gm.info.resolution = 0.2;
@@ -33,6 +42,9 @@ namespace {
     return gm;
   }
 
+  /**
+   * @brief Verify that all supported 2D global planning algorithms find collision-free paths around a wall
+   */
   void test_all_2d_planners() {
     const GridMap gm = make_test_grid_map_with_wall();
     const std::vector<std::string> algos = {
@@ -69,6 +81,9 @@ namespace {
     }
   }
 
+  /**
+   * @brief Verify periodic replan hysteresis, path republishing, and immediate replanning upon obstacle invalidation
+   */
   void test_2d_replan_hysteresis_and_invalidation() {
     GridMap gm = make_test_grid_map_with_wall();
     GlobalPlannerConfig cfg;
@@ -102,6 +117,9 @@ namespace {
     check(r4.updated && !r4.path_2d.empty(), "Blocking obstacle on active path must trigger immediate replan");
   }
 
+  /**
+   * @brief Verify 3D terrain A* planning, elevation snapping, and obstacle avoidance on a sloped ramp
+   */
   void test_terrain_3d_planner() {
     TerrainMapConfig tcfg;
     tcfg.resolution       = 0.2;
@@ -155,6 +173,10 @@ namespace {
 
 } // namespace
 
+/**
+ * @brief Entry point that runs all GlobalPlannerCore unit tests
+ * @return 0 if all tests pass, 1 if any assertion fails
+ */
 int main() {
   test_all_2d_planners();
   test_2d_replan_hysteresis_and_invalidation();

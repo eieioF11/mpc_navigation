@@ -55,7 +55,16 @@ namespace mpc_navigation {
    */
   class MPCPathPlanning : public ext_rclcpp::ExtensionNode {
   public:
+    /**
+     * @brief Construct an MPCPathPlanning node with the given ROS 2 node options
+     * @param options ROS 2 node options for component composition
+     */
     MPCPathPlanning(const rclcpp::NodeOptions& options) : MPCPathPlanning("", options) {}
+    /**
+     * @brief Construct an MPCPathPlanning node with an optional namespace and ROS 2 node options
+     * @param name_space Namespace for the ROS 2 node
+     * @param options ROS 2 node options
+     */
     MPCPathPlanning(const std::string& name_space = "", const rclcpp::NodeOptions& options = rclcpp::NodeOptions())
         : ext_rclcpp::ExtensionNode("mpc_path_planner_node", name_space, options), tf_buffer_(get_clock()), listener_(tf_buffer_) {
       RCLCPP_INFO(get_logger(), "start mpc_path_planner_node");
@@ -442,6 +451,9 @@ namespace mpc_navigation {
       }
     }
 
+    /**
+     * @brief Destructor that disables control commands and notifies downstream nodes to stop
+     */
     ~MPCPathPlanning() { stop_cmd(); }
 
   private:
@@ -492,6 +504,11 @@ namespace mpc_navigation {
     geometry_msgs::msg::Twist odom_vel_;
     mpc_msgs::msg::ControlParams control_params_;
 
+    /**
+     * @brief Build an N x N diagonal matrix from a vector of diagonal entries
+     * @param v Vector of diagonal values (missing entries default to zero)
+     * @return Diagonal Eigen matrix of size N x N
+     */
     template <size_t N>
     static Eigen::Matrix<double, N, N> vec_to_diag(const std::vector<double>& v) {
       Eigen::Matrix<double, N, 1> diag = Eigen::Matrix<double, N, 1>::Zero();
@@ -501,6 +518,11 @@ namespace mpc_navigation {
       return diag.asDiagonal();
     }
 
+    /**
+     * @brief Parse a log level name string into a spdlog level enumeration
+     * @param level_str Case-insensitive log level name (e.g., DEBUG, INFO, WARN)
+     * @return Corresponding spdlog log level, defaulting to spdlog::level::info
+     */
     static spdlog::level::level_enum parse_log_level(std::string level_str) {
       std::transform(level_str.begin(), level_str.end(), level_str.begin(),
                      [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
@@ -514,6 +536,12 @@ namespace mpc_navigation {
       return spdlog::level::info;
     }
 
+    /**
+     * @brief Retrieve or create a named spdlog console logger and set its verbosity level
+     * @param name Logger identifier
+     * @param level_str Desired log level name string
+     * @return Shared pointer to the configured spdlog logger
+     */
     static std::shared_ptr<spdlog::logger> init_logger(const std::string& name, const std::string& level_str) {
       auto logger = spdlog::get(name);
       if (!logger) {
@@ -525,6 +553,11 @@ namespace mpc_navigation {
       return logger;
     }
 
+    /**
+     * @brief Format an Eigen matrix or vector expression into a printable string
+     * @param m Eigen expression to format
+     * @return Formatted string representation of the Eigen object
+     */
     template <typename Derived>
     static std::string eigen_to_string(const Eigen::EigenBase<Derived>& m) {
       std::ostringstream oss;
@@ -532,6 +565,9 @@ namespace mpc_navigation {
       return oss.str();
     }
 
+    /**
+     * @brief Publish a DELETEALL marker to clear previously visualized sample trajectories
+     */
     void clear_samples_marker() {
       if (!sample_path_marker_pub_) return;
       visualization_msgs::msg::MarkerArray markers;
@@ -543,6 +579,9 @@ namespace mpc_navigation {
       sample_path_marker_pub_->publish(markers);
     }
 
+    /**
+     * @brief Publish a disabled control command and signal sub-goal and global planners to stop
+     */
     void stop_cmd() {
       if (!command_pub_) return;
       mpc_msgs::msg::ControlCommand cmd;
@@ -555,6 +594,9 @@ namespace mpc_navigation {
       }
     }
 
+    /**
+     * @brief Asynchronously request the sub-goal generator node to stop
+     */
     void sub_goal_end() {
       if (!USE_SUB_GOAL || !sub_goal_end_srv_ || !sub_goal_end_srv_->service_is_ready()) return;
       auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
@@ -563,6 +605,9 @@ namespace mpc_navigation {
       });
     }
 
+    /**
+     * @brief Asynchronously request the global path planner node to stop
+     */
     void global_planner_end() {
       if (!USE_SUB_GOAL || !global_planner_end_srv_ || !global_planner_end_srv_->service_is_ready()) return;
       auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
@@ -571,6 +616,12 @@ namespace mpc_navigation {
       });
     }
 
+    /**
+     * @brief Convert a sequence of 2D twist vectors into a ROS TwistMultiArray message
+     * @param header ROS message header for the array and individual twists
+     * @param twists Sequence of (vx, vy, wz) velocity commands
+     * @return Constructed TwistMultiArray message
+     */
     static mpc_msgs::msg::TwistMultiArray make_twist_multi_array(const std_msgs::msg::Header& header, const std::vector<Eigen::Vector3d>& twists) {
       mpc_msgs::msg::TwistMultiArray twist_multi_array;
       twist_multi_array.header = header;
@@ -584,6 +635,14 @@ namespace mpc_navigation {
       return twist_multi_array;
     }
 
+    /**
+     * @brief Convert a trajectory of MPC states into a ROS nav_msgs::msg::Path message
+     * @param header ROS message header for the path and poses
+     * @param path Sequence of planned MPC state vectors
+     * @param terrain_map Optional 2.5D terrain map for projecting elevation and pitch
+     * @param default_z Fallback z elevation when terrain elevation is unavailable
+     * @return Constructed ROS Path message
+     */
     static nav_msgs::msg::Path make_nav_path(const std_msgs::msg::Header& header, const std::vector<state_t>& path,
                                              const mpc_nav_core::TerrainMap25D* terrain_map = nullptr, double default_z = 0.1) {
       nav_msgs::msg::Path ppath;
@@ -613,6 +672,15 @@ namespace mpc_navigation {
       return ppath;
     }
 
+    /**
+     * @brief Build a MarkerArray visualizing sampled rollout trajectories colored by cost
+     * @param header ROS message header for the markers
+     * @param sample_path Collection of sampled state trajectories
+     * @param cost Cost value associated with each sampled trajectory
+     * @param terrain_map Optional 2.5D terrain map for projecting trajectory elevation
+     * @param default_z Fallback z elevation when terrain elevation is unavailable
+     * @return MarkerArray of LINE_STRIP markers for visualization
+     */
     static visualization_msgs::msg::MarkerArray make_samples_marker(const std_msgs::msg::Header& header,
                                                                     const std::vector<std::vector<state_t>>& sample_path,
                                                                     const std::vector<double>& cost,

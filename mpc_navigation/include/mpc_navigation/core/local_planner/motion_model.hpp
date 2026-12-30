@@ -15,6 +15,12 @@ namespace mpc_nav_core {
     Ackermann,
   };
 
+  /**
+   * @brief Parse a motion model type from a string identifier
+   * @param s Motion model name string (case-insensitive)
+   * @param fallback_holonomic If true, fall back to Holonomic instead of DiffDrive on unrecognized names
+   * @return Parsed MotionModelType value
+   */
   inline MotionModelType parse_motion_model(std::string s, bool fallback_holonomic = false) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (s == "ackermann" || s == "bicycle" || s == "car") {
@@ -29,6 +35,11 @@ namespace mpc_nav_core {
     return fallback_holonomic ? MotionModelType::Holonomic : MotionModelType::DiffDrive;
   }
 
+  /**
+   * @brief Convert a MotionModelType enum value to its canonical string name
+   * @param type Motion model type to convert
+   * @return Canonical string representation of the motion model
+   */
   inline std::string motion_model_to_string(MotionModelType type) {
     switch (type) {
       case MotionModelType::Holonomic:
@@ -69,21 +80,57 @@ namespace mpc_nav_core {
     using FxMat     = Eigen::Matrix<Scalar, 6, 6>;
     using FuMat     = Eigen::Matrix<Scalar, 6, 3>;
 
+    /**
+     * @brief Default constructor initializing default kinematic parameters
+     */
     KinematicModel() = default;
+
+    /**
+     * @brief Construct a kinematic model with the specified configuration
+     * @param cfg Motion model configuration parameters
+     */
     explicit KinematicModel(const MotionModelConfig& cfg) : cfg_(cfg) { sanitize_config(); }
 
+    /**
+     * @brief Update and sanitize the motion model configuration
+     * @param cfg New motion model configuration
+     */
     void set_config(const MotionModelConfig& cfg) {
       cfg_ = cfg;
       sanitize_config();
     }
 
+    /**
+     * @brief Get the current motion model configuration
+     * @return Const reference to the active MotionModelConfig
+     */
     const MotionModelConfig& config() const { return cfg_; }
+
+    /**
+     * @brief Get the active motion model type
+     * @return Configured MotionModelType
+     */
     MotionModelType type() const { return cfg_.type; }
+
+    /**
+     * @brief Check whether the model is configured as an Ackermann vehicle
+     * @return True if the motion model type is Ackermann, false otherwise
+     */
     bool is_ackermann() const { return cfg_.type == MotionModelType::Ackermann; }
+
+    /**
+     * @brief Check whether the model is configured as a holonomic vehicle
+     * @return True if the motion model type is Holonomic, false otherwise
+     */
     bool is_holonomic() const { return cfg_.type == MotionModelType::Holonomic; }
 
     /**
-     * @brief Discrete-time kinematics x_{k+1} = f(x_k, u_k, dt) with optional 3D slope projection cos_pitch.
+     * @brief Propagate discrete-time kinematics x_{k+1} = f(x_k, u_k, dt) with optional 3D slope projection
+     * @param x_s Current 6-element state vector
+     * @param u_s Control input vector
+     * @param dt Integration time step in seconds
+     * @param cos_pitch Cosine of terrain pitch angle for horizontal projection
+     * @return Next state vector after time step dt
      */
     state_t step(const state_t& x_s, const control_t& u_s, Scalar dt, Scalar cos_pitch = static_cast<Scalar>(1.0)) const {
       const Scalar c    = std::cos(x_s(5));
@@ -125,7 +172,13 @@ namespace mpc_nav_core {
     }
 
     /**
-     * @brief Exact analytic Jacobians fx = df/dx and fu = df/du for iLQR.
+     * @brief Compute exact analytic Jacobians fx = df/dx and fu = df/du for iLQR
+     * @param x_s Current 6-element state vector
+     * @param u_s Control input vector
+     * @param dt Integration time step in seconds
+     * @param fx Output state Jacobian matrix (6x6)
+     * @param fu Output control Jacobian matrix (6x3)
+     * @param cos_pitch Cosine of terrain pitch angle for horizontal projection
      */
     void jacobian(const state_t& x_s, const control_t& u_s, Scalar dt, FxMat& fx, FuMat& fu,
                   Scalar cos_pitch = static_cast<Scalar>(1.0)) const {
@@ -199,7 +252,9 @@ namespace mpc_nav_core {
     }
 
     /**
-     * @brief Convert model control vector u to body-frame Twist [vx, vy, wz].
+     * @brief Convert model control vector u to body-frame Twist [vx, vy, wz]
+     * @param u_s Model control input vector
+     * @return Body-frame velocity vector [vx, vy, wz]
      */
     Eigen::Matrix<Scalar, 3, 1> control_to_twist(const control_t& u_s) const {
       Eigen::Matrix<Scalar, 3, 1> tw;
@@ -221,7 +276,12 @@ namespace mpc_nav_core {
     }
 
     /**
-     * @brief Estimate Ackermann steering angle [rad] from odometry (vx, wz) with low-speed fallback.
+     * @brief Estimate Ackermann steering angle from odometry (vx, wz) with low-speed fallback
+     * @param vx Forward linear velocity in m/s
+     * @param wz Yaw rate in rad/s
+     * @param fallback_steer Steering angle returned when speed is below min_speed
+     * @param min_speed Minimum speed threshold for kinematic estimation in m/s
+     * @return Clamped steering angle estimate in radians
      */
     Scalar estimate_steer_angle(Scalar vx, Scalar wz, Scalar fallback_steer = static_cast<Scalar>(0.0),
                                 Scalar min_speed = static_cast<Scalar>(0.05)) const {
@@ -233,6 +293,10 @@ namespace mpc_nav_core {
       return std::clamp(fallback_steer, -d_lim, d_lim);
     }
 
+    /**
+     * @brief Compute the minimum turning radius for the configured motion model
+     * @return Minimum turning radius in meters (0 for non-Ackermann models)
+     */
     Scalar min_turning_radius() const {
       if (cfg_.type != MotionModelType::Ackermann) return static_cast<Scalar>(0.0);
       const Scalar tan_max = std::tan(static_cast<Scalar>(safe_max_steer_));
@@ -244,6 +308,9 @@ namespace mpc_nav_core {
     MotionModelConfig cfg_;
     double safe_max_steer_ = 0.58;
 
+    /**
+     * @brief Clamp configuration parameters to safe, physically valid ranges
+     */
     void sanitize_config() {
       cfg_.lpf_xy_gain     = std::clamp(cfg_.lpf_xy_gain, 1e-4, 1.0);
       cfg_.lpf_theta_gain  = std::clamp(cfg_.lpf_theta_gain, 1e-4, 1.0);

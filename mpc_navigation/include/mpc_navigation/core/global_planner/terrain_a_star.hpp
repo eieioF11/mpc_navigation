@@ -21,6 +21,12 @@ namespace mpc_nav_core {
    */
   class TerrainAStar {
   public:
+    /**
+     * @brief Construct a TerrainAStar planner with cost/slope weights and optional path smoothing
+     * @param cost_weight Weight applied to normalized terrain obstacle/inflation cost
+     * @param slope_weight Weight applied to squared normalized terrain slope
+     * @param smooth_path If true, apply obstacle-aware smoothing to the planned path
+     */
     explicit TerrainAStar(double cost_weight = 5.0, double slope_weight = 2.0, bool smooth_path = true)
         : cost_weight_(cost_weight), slope_weight_(slope_weight), smooth_path_(smooth_path) {
       timer_ = []() -> double {
@@ -29,14 +35,43 @@ namespace mpc_nav_core {
       };
     }
 
+    /**
+     * @brief Set the 2.5D terrain map used for planning and path evaluation
+     * @param map Shared pointer to an immutable TerrainMap25D instance
+     */
     void set_map(std::shared_ptr<const TerrainMap25D> map) { map_ = std::move(map); }
+
+    /**
+     * @brief Set a custom timer callback for timeout monitoring
+     * @param t Callable returning current time in seconds
+     */
     void set_timer(const std::function<double()>& t) { timer_ = t; }
+
+    /**
+     * @brief Set the maximum planning timeout duration
+     * @param t Timeout duration in seconds
+     */
     void set_time_out(double t) { time_out_sec_ = t; }
+
+    /**
+     * @brief Enable or disable post-planning path smoothing
+     * @param enable True to smooth planned paths, false to keep raw grid waypoints
+     */
     void set_smooth_path(bool enable) { smooth_path_ = enable; }
+
+    /**
+     * @brief Check whether the last planning call exceeded the timeout
+     * @return True if the last planning call timed out, false otherwise
+     */
     bool time_out() const { return timed_out_; }
 
     /**
-     * @brief 既存経路が現在の 2.5D マップ上で衝突なく有効かを判定し、残余コストを算出する
+     * @brief Check if an existing 3D path remains valid and collision-free on the current 2.5D map and compute its remaining cost
+     * @param path Candidate 3D path to evaluate
+     * @param robot_pos Current robot 3D position [x, y, z]
+     * @param max_deviation Maximum allowed XY deviation from the path in meters
+     * @param remaining_cost_out Output parameter receiving the accumulated remaining path cost
+     * @return True if the path is valid and traversable from the nearest waypoint, false otherwise
      */
     bool evaluate_path(const std::vector<Eigen::Vector3d>& path, const Eigen::Vector3d& robot_pos, double max_deviation,
                        double& remaining_cost_out) const {
@@ -98,7 +133,9 @@ namespace mpc_nav_core {
     }
 
     /**
-     * @brief 任意の経路の総コストを評価（ヒステリシス比較用）
+     * @brief Compute the total terrain-weighted cost of a 3D path for hysteresis comparison
+     * @param path Sequence of 3D waypoints
+     * @return Total weighted path cost, or infinity if invalid or map is empty
      */
     double compute_path_cost(const std::vector<Eigen::Vector3d>& path) const {
       if (!map_ || map_->empty() || path.size() < 2) return std::numeric_limits<double>::infinity();
@@ -118,6 +155,12 @@ namespace mpc_nav_core {
       return total_cost;
     }
 
+    /**
+     * @brief Plan a 3D collision-free path over the 2.5D terrain map using A* search
+     * @param start Start 3D position in world coordinates [x, y, z]
+     * @param goal Goal 3D position in world coordinates [x, y, z]
+     * @return Sequence of 3D waypoints in world coordinates, or empty vector if unreachable
+     */
     std::vector<Eigen::Vector3d> planning(const Eigen::Vector3d& start, const Eigen::Vector3d& goal) {
       std::vector<Eigen::Vector3d> path;
       timed_out_ = false;
@@ -189,6 +232,12 @@ namespace mpc_nav_core {
       struct PQItem {
         double f;
         size_t idx;
+
+        /**
+         * @brief Compare two priority queue entries by f-score for min-heap ordering
+         * @param o Other priority queue item to compare against
+         * @return True if this item has a strictly greater f-score than o
+         */
         bool operator>(const PQItem& o) const { return f > o.f; }
       };
 
@@ -298,6 +347,10 @@ namespace mpc_nav_core {
     }
 
   private:
+    /**
+     * @brief Smooth a 3D path in place while preserving obstacle clearance and terrain elevation
+     * @param path Path waypoints modified in place
+     */
     void smooth_in_place(std::vector<Eigen::Vector3d>& path) const {
       const size_t n = path.size();
       if (n < 4 || !map_) return;
@@ -324,6 +377,15 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Find the closest obstacle-free grid cell within a square ring search radius
+     * @param cx Center cell X index
+     * @param cy Center cell Y index
+     * @param max_radius Maximum Chebyshev search radius in cells
+     * @param out_x Output parameter receiving the found free cell X index
+     * @param out_y Output parameter receiving the found free cell Y index
+     * @return True if a free cell was found within max_radius, false otherwise
+     */
     bool find_nearest_free_cell(int cx, int cy, int max_radius, int& out_x, int& out_y) const {
       for (int r = 1; r <= max_radius; ++r) {
         for (int dy = -r; dy <= r; ++dy) {

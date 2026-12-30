@@ -79,11 +79,19 @@ namespace mpc_nav_core {
     using control_t               = Eigen::Matrix<double, DIM_U, 1>;
     using state_t                 = Eigen::Matrix<double, DIM_X, 1>;
 
+    /**
+     * @brief Get the default mapping from state variable names to 6-state indices
+     * @return Const reference to the default state name-to-index map
+     */
     static const std::unordered_map<std::string, size_t>& default_vector_map() {
       static const std::unordered_map<std::string, size_t> kMap = {{"vx", 0}, {"vy", 1}, {"w", 2}, {"x", 3}, {"y", 4}, {"yaw", 5}};
       return kMap;
     }
 
+    /**
+     * @brief Construct the local MPC planner coordinator and initialize the active backend planner
+     * @param cfg Planner configuration including motion model, limits, and MPC parameters
+     */
     explicit MpcPlannerCore(const MpcPlannerConfig& cfg) : cfg_(cfg) {
       if (cfg_.mpc_param.vector_map.empty()) {
         cfg_.mpc_param.vector_map = default_vector_map();
@@ -112,14 +120,32 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Get the active planner configuration
+     * @return Const reference to MpcPlannerConfig
+     */
     const MpcPlannerConfig& config() const { return cfg_; }
+
+    /**
+     * @brief Get the underlying kinematic motion model
+     * @return Const reference to the configured KinematicModel
+     */
     const KinematicModel<double>& kinematic_model() const { return kinematic_model_; }
 
+    /**
+     * @brief Get the name of the currently active local planner backend
+     * @return Active planner type string
+     */
     std::string planner_type() const {
       std::lock_guard<std::mutex> lock(mutex_);
       return active_planner_type_;
     }
 
+    /**
+     * @brief Switch the active local planner backend at runtime
+     * @param planner_type Registered planner type name (e.g., "mppi", "ilqr")
+     * @return True if the planner was switched successfully, false if unsupported
+     */
     bool switch_planner(const std::string& planner_type) {
       if (!PlannerFactory<DIM_U, DIM_X>::is_supported(planner_type)) {
         return false;
@@ -137,12 +163,20 @@ namespace mpc_nav_core {
       return true;
     }
 
+    /**
+     * @brief Update the 2D occupancy or cost grid map used by the planner
+     * @param map Latest 2D grid map
+     */
     void set_grid_map(const GridMap& map) {
       std::lock_guard<std::mutex> lock(mutex_);
       latest_map_ = map;
       if (planner_) planner_->set_map(map);
     }
 
+    /**
+     * @brief Update the 2.5D terrain map and project it to a 2D grid map for planning
+     * @param terrain_map Shared pointer to the latest 2.5D terrain map
+     */
     void set_terrain_map(std::shared_ptr<const TerrainMap25D> terrain_map) {
       if (!terrain_map) return;
       GridMap gm = terrain_map->to_grid_map();
@@ -152,13 +186,19 @@ namespace mpc_nav_core {
       if (planner_) planner_->set_map(gm);
     }
 
+    /**
+     * @brief Get the most recently set 2.5D terrain map
+     * @return Shared pointer to the terrain map, or nullptr if unset
+     */
     std::shared_ptr<const TerrainMap25D> terrain_map() const {
       std::lock_guard<std::mutex> lock(mutex_);
       return latest_terrain_map_;
     }
 
     /**
-     * @brief Update target pose (auto-snapping z in 3D mode if z==0) and return the snapped target.
+     * @brief Update target pose (auto-snapping z in 3D mode if z==0) and return the snapped target
+     * @param target Desired target pose in the planning frame
+     * @return Target pose after optional 3D elevation snapping
      */
     MpcTargetPose set_target(MpcTargetPose target) {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -180,11 +220,18 @@ namespace mpc_nav_core {
       return target;
     }
 
+    /**
+     * @brief Check whether a target pose has been set
+     * @return True if a target is currently active, false otherwise
+     */
     bool has_target() const {
       std::lock_guard<std::mutex> lock(mutex_);
       return x_tar_.has_value();
     }
 
+    /**
+     * @brief Clear the active target, steering state, and internal planner buffers
+     */
     void reset() {
       std::lock_guard<std::mutex> lock(mutex_);
       x_tar_            = std::nullopt;
@@ -192,6 +239,12 @@ namespace mpc_nav_core {
       if (planner_) planner_->reset();
     }
 
+    /**
+     * @brief Solve for an optimal local trajectory given the current robot state
+     * @param state_in Current robot pose and velocity measurements
+     * @param include_samples If true, include sampled rollout paths and costs in the output
+     * @return Optimization result containing controls, body twists, and predicted trajectory
+     */
     MpcSolveOutput solve(const MpcRobotStateInput& state_in, bool include_samples = false) {
       MpcSolveOutput out;
       std::lock_guard<std::mutex> lock(mutex_);

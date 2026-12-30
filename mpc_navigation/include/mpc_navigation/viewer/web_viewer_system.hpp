@@ -29,6 +29,11 @@ namespace mpc_navigation {
     std::string path;
   };
 
+  /**
+   * @brief Expand a leading tilde (~) and common ROS workspace/home environment variables in a path
+   * @param path Raw filesystem path that may contain '~', $HOME, $ROS_WORKSPACE, or $ROS_WS
+   * @return Expanded filesystem path string
+   */
   inline std::string expandHomePath(const std::string& path) {
     if (path.empty()) return path;
     std::string result = path;
@@ -60,6 +65,10 @@ namespace mpc_navigation {
     return result;
   }
 
+  /**
+   * @brief Generate a local timestamp string formatted as YYYYMMDD_HHMMSS
+   * @return Formatted timestamp string
+   */
   inline std::string makeTimestampString() {
     auto now  = std::chrono::system_clock::now();
     auto t    = std::chrono::system_clock::to_time_t(now);
@@ -70,6 +79,11 @@ namespace mpc_navigation {
     return ss.str();
   }
 
+  /**
+   * @brief Filter a rosbag prefix string to keep only alphanumeric, underscore, and hyphen characters
+   * @param raw Unsanitized prefix string
+   * @return Sanitized prefix safe for directory naming
+   */
   inline std::string sanitizeBagPrefix(const std::string& raw) {
     std::string out;
     out.reserve(raw.size());
@@ -81,6 +95,11 @@ namespace mpc_navigation {
     return out;
   }
 
+  /**
+   * @brief Check whether a filename has a ROS 2 launch file extension (.launch.py/xml/yaml/yml)
+   * @param name Filename to check
+   * @return True if the filename ends with a recognized ROS 2 launch suffix, false otherwise
+   */
   inline bool isLaunchFilename(const std::string& name) {
     auto ends_with = [&](const std::string& suffix) {
       return name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
@@ -88,6 +107,11 @@ namespace mpc_navigation {
     return ends_with(".launch.py") || ends_with(".launch.xml") || ends_with(".launch.yaml") || ends_with(".launch.yml");
   }
 
+  /**
+   * @brief Scan one or more directories (including symlink-install sources) for ROS 2 launch files
+   * @param search_dirs List of directories to search for launch files
+   * @return Sorted vector of discovered launch file descriptors, deduplicated by filename
+   */
   inline std::vector<launch_file_info_t> scanLaunchFiles(const std::vector<std::string>& search_dirs) {
     namespace fs = std::filesystem;
     std::vector<fs::path> dirs_to_scan;
@@ -143,20 +167,47 @@ namespace mpc_navigation {
   public:
     using OutputCallback = std::function<void(const std::string& line)>;
 
+    /**
+     * @brief Default-construct an idle ManagedProcess
+     */
     ManagedProcess() = default;
+
+    /**
+     * @brief Destroy the ManagedProcess, stopping any running child and joining the output thread
+     */
     ~ManagedProcess() {
       stop(3000);
       joinOutputThread();
     }
 
+    /**
+     * @brief Deleted copy constructor (process handles cannot be copied)
+     */
     ManagedProcess(const ManagedProcess&)            = delete;
+
+    /**
+     * @brief Deleted copy assignment operator (process handles cannot be copied)
+     * @return Reference to this ManagedProcess
+     */
     ManagedProcess& operator=(const ManagedProcess&) = delete;
 
+    /**
+     * @brief Set the callback invoked for each line read from the child's stdout/stderr
+     * @param cb Line output callback function
+     */
     void setOutputCallback(OutputCallback cb) {
       std::lock_guard<std::mutex> lock(mtx_);
       output_cb_ = std::move(cb);
     }
 
+    /**
+     * @brief Fork and execute a child process in its own process group with captured stdout/stderr
+     * @param args Command and argument vector passed to execvp
+     * @param label Short display label identifying the managed process
+     * @param detail Additional detail string describing the invocation
+     * @param err_msg Output string populated with an error message on failure
+     * @return True if the child process was started successfully, false otherwise
+     */
     bool start(const std::vector<std::string>& args, const std::string& label, const std::string& detail, std::string& err_msg) {
       joinOutputThread();
 
@@ -247,6 +298,11 @@ namespace mpc_navigation {
       return true;
     }
 
+    /**
+     * @brief Stop the running child process group via SIGINT, escalating to SIGTERM and SIGKILL
+     * @param grace_ms Milliseconds to wait after SIGINT before escalating to SIGTERM
+     * @return True if a running process was stopped, false if no process was running
+     */
     bool stop(int grace_ms = 5000) {
       pid_t target_pid = -1;
       {
@@ -281,12 +337,20 @@ namespace mpc_navigation {
       return true;
     }
 
+    /**
+     * @brief Check whether the managed child process is currently running
+     * @return True if the child process is still active, false otherwise
+     */
     bool isRunning() {
       std::lock_guard<std::mutex> lock(mtx_);
       reapIfExitedLocked();
       return pid_ > 0;
     }
 
+    /**
+     * @brief Return the most recent output line captured from the child process
+     * @return Last captured output line string
+     */
     std::string getLastOutput() const {
       std::lock_guard<std::mutex> lock(mtx_);
       return last_error_;
@@ -299,6 +363,10 @@ namespace mpc_navigation {
       int elapsed_sec = 0;
     };
 
+    /**
+     * @brief Query the current running state, metadata, and elapsed runtime of the child process
+     * @return Snapshot of the managed process status
+     */
     status_t getStatus() {
       std::lock_guard<std::mutex> lock(mtx_);
       reapIfExitedLocked();
@@ -322,12 +390,19 @@ namespace mpc_navigation {
     OutputCallback output_cb_;
     std::thread output_thread_;
 
+    /**
+     * @brief Join the output reader thread if joinable and not called from the reader thread itself
+     */
     void joinOutputThread() {
       if (output_thread_.joinable() && output_thread_.get_id() != std::this_thread::get_id()) {
         output_thread_.join();
       }
     }
 
+    /**
+     * @brief Record a captured child output line and forward it to the registered callback
+     * @param line Single line of stdout/stderr text from the child process
+     */
     void handleOutputLine(const std::string& line) {
       OutputCallback cb;
       {
@@ -338,6 +413,9 @@ namespace mpc_navigation {
       if (cb) cb(line);
     }
 
+    /**
+     * @brief Non-blockingly reap the child process if it has exited; caller must hold mtx_
+     */
     void reapIfExitedLocked() {
       if (pid_ <= 0) return;
       int status = 0;
@@ -349,6 +427,12 @@ namespace mpc_navigation {
       }
     }
 
+    /**
+     * @brief Poll waitpid until the target process exits or the timeout expires
+     * @param pid Process ID to wait on
+     * @param timeout_ms Maximum wait duration in milliseconds
+     * @return True if the process exited before the deadline, false on timeout
+     */
     static bool waitForExit(pid_t pid, int timeout_ms) {
       auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
       while (std::chrono::steady_clock::now() < deadline) {
@@ -362,6 +446,10 @@ namespace mpc_navigation {
       return false;
     }
 
+    /**
+     * @brief Clear tracked process state if the current PID matches the expected PID
+     * @param expected_pid Process ID expected to be cleared
+     */
     void clearState(pid_t expected_pid) {
       std::lock_guard<std::mutex> lock(mtx_);
       if (pid_ == expected_pid) {
@@ -372,6 +460,12 @@ namespace mpc_navigation {
     }
   };
 
+  /**
+   * @brief Execute a shell command via popen and capture its combined stdout/stderr output
+   * @param cmd Shell command string to run
+   * @param output Output string populated with trimmed command output
+   * @return Process exit code, or -1 if popen failed
+   */
   inline int runCommandCapture(const std::string& cmd, std::string& output) {
     output.clear();
     std::string full_cmd = cmd + " 2>&1";
@@ -388,6 +482,12 @@ namespace mpc_navigation {
     return WIFEXITED(status) ? WEXITSTATUS(status) : status;
   }
 
+  /**
+   * @brief Execute a custom or fallback system shutdown/poweroff command
+   * @param custom_cmd Optional custom shutdown command; if empty, standard poweroff commands are tried
+   * @param out_msg Output status or error message describing the result
+   * @return True if a shutdown command exited with status 0, false otherwise
+   */
   inline bool executeShutdownCommand(const std::string& custom_cmd, std::string& out_msg) {
     std::string cmd_out;
     if (!custom_cmd.empty()) {
@@ -444,6 +544,11 @@ namespace mpc_navigation {
 
   class SystemMonitor {
   public:
+    /**
+     * @brief Sample CPU, memory, thermal, load average, and disk usage metrics
+     * @param disk_path Filesystem path used to query disk capacity and free space
+     * @return Snapshot of sampled system metrics
+     */
     system_metrics_t sample(const std::string& disk_path = "~") {
       std::lock_guard<std::mutex> lock(mtx_);
       system_metrics_t m;
@@ -466,6 +571,12 @@ namespace mpc_navigation {
     cpu_times_t prev_total_cpu_;
     std::vector<cpu_times_t> prev_core_cpus_;
 
+    /**
+     * @brief Parse a single /proc/stat CPU jiffies line into idle and total tick counts
+     * @param line Line read from /proc/stat starting with "cpu"
+     * @param out Output struct populated with idle and total CPU ticks
+     * @return True if the line was parsed successfully, false otherwise
+     */
     static bool parseCpuLine(const std::string& line, cpu_times_t& out) {
       std::istringstream iss(line);
       std::string label;
@@ -477,6 +588,12 @@ namespace mpc_navigation {
       return true;
     }
 
+    /**
+     * @brief Compute CPU utilization percentage between two consecutive tick snapshots
+     * @param prev Previous CPU tick snapshot
+     * @param curr Current CPU tick snapshot
+     * @return CPU usage percentage clamped to [0.0, 100.0]
+     */
     static double computeCpuPercent(const cpu_times_t& prev, const cpu_times_t& curr) {
       if (curr.total <= prev.total) return 0.0;
       uint64_t d_total = curr.total - prev.total;
@@ -485,6 +602,10 @@ namespace mpc_navigation {
       return std::clamp(100.0 * static_cast<double>(d_total - d_idle) / static_cast<double>(d_total), 0.0, 100.0);
     }
 
+    /**
+     * @brief Read /proc/stat and populate total and per-core CPU utilization; caller must hold mtx_
+     * @param m Metrics struct to populate with CPU percentages
+     */
     void sampleCpuLocked(system_metrics_t& m) {
       std::ifstream ifs("/proc/stat");
       if (!ifs) return;
@@ -526,6 +647,10 @@ namespace mpc_navigation {
       has_prev_cpu_   = true;
     }
 
+    /**
+     * @brief Read /proc/meminfo and populate total, used, and percentage memory metrics
+     * @param m Metrics struct to populate with memory usage
+     */
     static void sampleMemory(system_metrics_t& m) {
       std::ifstream ifs("/proc/meminfo");
       if (!ifs) return;
@@ -561,6 +686,10 @@ namespace mpc_navigation {
       m.mem_percent    = std::clamp(100.0 * static_cast<double>(used_kb) / static_cast<double>(total_kb), 0.0, 100.0);
     }
 
+    /**
+     * @brief Read Linux thermal zones under /sys/class/thermal to determine CPU temperature
+     * @param m Metrics struct to populate with temperature data if available
+     */
     static void sampleTemperature(system_metrics_t& m) {
       namespace fs = std::filesystem;
       std::error_code ec;
@@ -599,12 +728,21 @@ namespace mpc_navigation {
       }
     }
 
+    /**
+     * @brief Read 1-, 5-, and 15-minute system load averages from /proc/loadavg
+     * @param m Metrics struct to populate with load averages
+     */
     static void sampleLoadAvg(system_metrics_t& m) {
       std::ifstream ifs("/proc/loadavg");
       if (!ifs) return;
       ifs >> m.load_1m >> m.load_5m >> m.load_15m;
     }
 
+    /**
+     * @brief Query filesystem capacity and free space for the nearest existing ancestor of disk_path
+     * @param m Metrics struct to populate with disk usage in GiB and percentage
+     * @param disk_path Target filesystem path to check
+     */
     static void sampleDisk(system_metrics_t& m, const std::string& disk_path) {
       namespace fs = std::filesystem;
       fs::path target(expandHomePath(disk_path.empty() ? "~" : disk_path));
@@ -640,6 +778,12 @@ namespace mpc_navigation {
     bool is_recording        = false;
   };
 
+  /**
+   * @brief Convert a filesystem file_time_type to a local formatted timestamp string and Unix epoch seconds
+   * @param ftime Filesystem timestamp to format
+   * @param out_epoch Output Unix timestamp in seconds
+   * @return Formatted local time string (YYYY-MM-DD HH:MM:SS)
+   */
   inline std::string formatFileTime(const std::filesystem::file_time_type& ftime, int64_t& out_epoch) {
     using namespace std::chrono;
     auto sctp = time_point_cast<system_clock::duration>(ftime - std::filesystem::file_time_type::clock::now() + system_clock::now());
@@ -652,6 +796,12 @@ namespace mpc_navigation {
     return ss.str();
   }
 
+  /**
+   * @brief Scan a directory for rosbag subdirectories and collect their size, file count, and storage type
+   * @param dir_raw Base directory path to scan (defaults to "~/rosbag" if empty)
+   * @param active_recording_path Optional canonical path of a bag currently being recorded
+   * @return Vector of discovered rosbag entries sorted newest-first
+   */
   inline std::vector<rosbag_entry_t> scanRosbags(const std::string& dir_raw, const std::string& active_recording_path = "") {
     namespace fs = std::filesystem;
     std::vector<rosbag_entry_t> out;
@@ -714,6 +864,15 @@ namespace mpc_navigation {
     return out;
   }
 
+  /**
+   * @brief Safely delete a rosbag subdirectory after verifying path containment and recording status
+   * @param base_dir_raw Base rosbag directory path (defaults to "~/rosbag" if empty)
+   * @param bag_name Direct child directory name of the rosbag to delete
+   * @param active_recording_path Path of any currently active recording to protect from deletion
+   * @param freed_bytes Output count of bytes freed by deleting the directory
+   * @param err_msg Output error message populated on failure
+   * @return True if the rosbag directory was deleted, false otherwise
+   */
   inline bool deleteRosbagDirectory(const std::string& base_dir_raw, const std::string& bag_name, const std::string& active_recording_path,
                                     uint64_t& freed_bytes, std::string& err_msg) {
     namespace fs = std::filesystem;
@@ -788,6 +947,11 @@ namespace mpc_navigation {
     std::vector<data_log_file_t> files;
   };
 
+  /**
+   * @brief Validate that a filename or directory name is a safe direct child without path traversal or hidden prefix
+   * @param name Candidate child entry name
+   * @return True if the name is safe to join as a direct child path, false otherwise
+   */
   inline bool isSafeChildName(const std::string& name) {
     if (name.empty() || name == "." || name == ".." || name[0] == '.') return false;
     if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
@@ -797,6 +961,11 @@ namespace mpc_navigation {
     return true;
   }
 
+  /**
+   * @brief Check case-insensitively whether a filename ends with the ".csv" extension
+   * @param name Filename to inspect
+   * @return True if the filename has a ".csv" suffix, false otherwise
+   */
   inline bool isCsvFilename(const std::string& name) {
     if (name.size() <= 4) return false;
     std::string ext = name.substr(name.size() - 4);
@@ -806,6 +975,12 @@ namespace mpc_navigation {
     return ext == ".csv";
   }
 
+  /**
+   * @brief Resolve the default data_log directory from explicit config, package share path, or workspace env vars
+   * @param configured_dir Explicitly configured directory path, returned directly if non-empty
+   * @param pkg_share_dir Optional ROS package share directory used to infer the workspace root
+   * @return Resolved data_log directory path
+   */
   inline std::string resolveDefaultDataLogDir(const std::string& configured_dir, const std::string& pkg_share_dir = "") {
     if (!configured_dir.empty()) return configured_dir;
     namespace fs = std::filesystem;
@@ -839,6 +1014,11 @@ namespace mpc_navigation {
     return "~/data_log";
   }
 
+  /**
+   * @brief Scan a data_log base directory for session subdirectories and their CSV log files
+   * @param dir_raw Base directory path to scan (defaults to "~/data_log" if empty)
+   * @return Vector of discovered data log sessions sorted newest-first
+   */
   inline std::vector<data_log_session_t> scanDataLogs(const std::string& dir_raw) {
     namespace fs = std::filesystem;
     std::vector<data_log_session_t> out;
@@ -911,6 +1091,15 @@ namespace mpc_navigation {
     return out;
   }
 
+  /**
+   * @brief Safely resolve and validate the canonical filesystem path of a CSV file inside a data_log session
+   * @param base_dir_raw Base data_log directory path (defaults to "~/data_log" if empty)
+   * @param session_name Direct child session directory name
+   * @param file_name Direct child CSV filename inside the session directory
+   * @param out_path Output canonical path to the validated CSV file
+   * @param err_msg Output error message populated on failure
+   * @return True if the CSV file exists and passes containment checks, false otherwise
+   */
   inline bool resolveDataLogFilePath(const std::string& base_dir_raw, const std::string& session_name, const std::string& file_name,
                                      std::filesystem::path& out_path, std::string& err_msg) {
     namespace fs = std::filesystem;
@@ -946,6 +1135,14 @@ namespace mpc_navigation {
     return true;
   }
 
+  /**
+   * @brief Safely delete an entire data_log session directory after verifying containment
+   * @param base_dir_raw Base data_log directory path (defaults to "~/data_log" if empty)
+   * @param session_name Direct child session directory name to delete
+   * @param freed_bytes Output count of bytes freed by deleting the session
+   * @param err_msg Output error message populated on failure
+   * @return True if the session directory was deleted, false otherwise
+   */
   inline bool deleteDataLogSession(const std::string& base_dir_raw, const std::string& session_name, uint64_t& freed_bytes,
                                    std::string& err_msg) {
     namespace fs = std::filesystem;
@@ -989,6 +1186,17 @@ namespace mpc_navigation {
     return true;
   }
 
+  /**
+   * @brief Safely delete a single CSV file inside a data_log session and optionally prune an empty session folder
+   * @param base_dir_raw Base data_log directory path (defaults to "~/data_log" if empty)
+   * @param session_name Direct child session directory name
+   * @param file_name Direct child CSV filename to delete
+   * @param freed_bytes Output size in bytes of the deleted file
+   * @param err_msg Output error message populated on failure
+   * @param remove_empty_dir If true, remove the parent session directory when it becomes empty
+   * @param out_dir_removed Optional output flag set to true if the parent session directory was also removed
+   * @return True if the file was deleted successfully, false otherwise
+   */
   inline bool deleteDataLogFile(const std::string& base_dir_raw, const std::string& session_name, const std::string& file_name,
                                 uint64_t& freed_bytes, std::string& err_msg, bool remove_empty_dir = false, bool* out_dir_removed = nullptr) {
     namespace fs = std::filesystem;
@@ -1043,6 +1251,11 @@ namespace mpc_navigation {
     std::string comment;
   };
 
+  /**
+   * @brief Check case-insensitively whether a filename ends with ".yaml" or ".yml"
+   * @param name Filename to inspect
+   * @return True if the filename has a YAML extension, false otherwise
+   */
   inline bool isYamlFilename(const std::string& name) {
     std::string lower = name;
     for (char& c : lower) {
@@ -1054,6 +1267,11 @@ namespace mpc_navigation {
     return ends_with(".yaml") || ends_with(".yml");
   }
 
+  /**
+   * @brief Return a copy of a string with leading and trailing ASCII whitespace removed
+   * @param s Input string to trim
+   * @return Trimmed string copy
+   */
   inline std::string trimCopy(const std::string& s) {
     size_t b = 0;
     while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
@@ -1062,6 +1280,11 @@ namespace mpc_navigation {
     return s.substr(b, e - b);
   }
 
+  /**
+   * @brief Recursively scan configuration directories (including symlink-install sources) for YAML parameter files
+   * @param search_dirs List of directories to scan for YAML config files
+   * @return Sorted vector of discovered YAML configuration file descriptors, deduplicated by relative path
+   */
   inline std::vector<config_file_info_t> scanConfigFiles(const std::vector<std::string>& search_dirs) {
     namespace fs         = std::filesystem;
     const auto iter_opts = fs::directory_options::skip_permission_denied | fs::directory_options::follow_directory_symlink;
@@ -1164,6 +1387,12 @@ namespace mpc_navigation {
     return results;
   }
 
+  /**
+   * @brief Infer a simple YAML scalar/array type label ("bool", "int", "float", "array", or "string")
+   * @param raw Raw trimmed YAML value token
+   * @param was_quoted True if the token was wrapped in single or double quotes
+   * @return Inferred type name string
+   */
   inline std::string inferYamlValueType(const std::string& raw, bool was_quoted) {
     if (was_quoted) return "string";
     if (raw == "true" || raw == "false" || raw == "True" || raw == "False") return "bool";
@@ -1180,6 +1409,12 @@ namespace mpc_navigation {
     return "string";
   }
 
+  /**
+   * @brief Split the right-hand side of a YAML key-value line into its value token and inline comment
+   * @param rhs Substring following the ':' delimiter on a YAML line
+   * @param out_val Output trimmed value token before any unquoted inline '#' comment
+   * @param out_comment Output trimmed inline comment text without the leading '#'
+   */
   inline void splitYamlValueAndComment(const std::string& rhs, std::string& out_val, std::string& out_comment) {
     out_val.clear();
     out_comment.clear();
@@ -1214,6 +1449,12 @@ namespace mpc_navigation {
     }
   }
 
+  /**
+   * @brief Parse leaf key-value parameters from a ROS 2 YAML configuration file while capturing line metadata
+   * @param file_path Path to the YAML file to parse
+   * @param raw_content_out Output string populated with the normalized raw file contents
+   * @return Vector of parsed YAML parameter items with full/display keys, types, and inline comments
+   */
   inline std::vector<yaml_param_item_t> parseYamlParameters(const std::string& file_path, std::string& raw_content_out) {
     std::vector<yaml_param_item_t> items;
     raw_content_out.clear();
@@ -1310,6 +1551,14 @@ namespace mpc_navigation {
     return items;
   }
 
+  /**
+   * @brief Update specified YAML parameter values in place while preserving indentation, quoting, and comments
+   * @param file_path Path to the YAML file to modify
+   * @param updates Vector of (key, new_value) pairs matching either full_key or display_key
+   * @param updated_count Output count of lines whose content actually changed
+   * @param err_msg Output error message populated on read/write failure
+   * @return True if the file was updated and written successfully, false otherwise
+   */
   inline bool updateYamlParametersInPlace(const std::string& file_path,
                                           const std::vector<std::pair<std::string, std::string>>& updates,
                                           size_t& updated_count, std::string& err_msg) {

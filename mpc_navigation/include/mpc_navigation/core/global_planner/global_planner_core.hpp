@@ -60,6 +60,10 @@ namespace mpc_nav_core {
    */
   class GlobalPlannerCore {
   public:
+    /**
+     * @brief Construct GlobalPlannerCore with the given configuration and initialize the backend planner
+     * @param cfg Global planner configuration parameters
+     */
     explicit GlobalPlannerCore(const GlobalPlannerConfig& cfg = GlobalPlannerConfig()) : cfg_(cfg) {
       cfg_.replan_hysteresis_ratio = std::clamp(cfg_.replan_hysteresis_ratio, 0.0, 0.9);
       cfg_.path_deviation_thresh   = std::max(0.1, cfg_.path_deviation_thresh);
@@ -67,28 +71,56 @@ namespace mpc_nav_core {
       init_planner();
     }
 
+    /**
+     * @brief Get the active global planner configuration
+     * @return Const reference to GlobalPlannerConfig
+     */
     const GlobalPlannerConfig& config() const { return cfg_; }
 
+    /**
+     * @brief Check whether the configured 2D or 2.5D planner backend is initialized
+     * @return True if the active planner backend is ready, false otherwise
+     */
     bool is_ready() const { return cfg_.use_3d_map ? static_cast<bool>(terrain_planner_) : static_cast<bool>(planner_2d_); }
 
+    /**
+     * @brief Set the clock callback used for planning timeout and duration measurement
+     * @param timer Callable returning current time in seconds
+     */
     void set_timer(const std::function<double()>& timer) {
       timer_ = timer;
       if (terrain_planner_) terrain_planner_->set_timer(timer);
       if (planner_2d_) planner_2d_->set_timer(timer);
     }
 
+    /**
+     * @brief Set the 2D occupancy/cost grid map used for 2D path planning
+     * @param map 2D grid map
+     */
     void set_grid_map(const GridMap& map) {
       latest_grid_map_ = map;
       if (planner_2d_) planner_2d_->set_map(map);
     }
 
+    /**
+     * @brief Set the 2.5D terrain map used for 3D terrain path planning
+     * @param map Shared pointer to an immutable TerrainMap25D instance
+     */
     void set_terrain_map(std::shared_ptr<const TerrainMap25D> map) {
       terrain_map_ = std::move(map);
       if (terrain_planner_) terrain_planner_->set_map(terrain_map_);
     }
 
+    /**
+     * @brief Get the currently assigned 2.5D terrain map
+     * @return Shared pointer to the active TerrainMap25D, or nullptr if unset
+     */
     std::shared_ptr<const TerrainMap25D> terrain_map() const { return terrain_map_; }
 
+    /**
+     * @brief Set a new navigation goal, invalidating cached paths if the goal moved beyond threshold
+     * @param new_goal Target 3D position [x, y, z]
+     */
     void set_goal(const Eigen::Vector3d& new_goal) {
       if (!goal_ || (new_goal - goal_.value()).norm() > cfg_.goal_change_thresh) {
         goal_changed_ = true;
@@ -98,9 +130,21 @@ namespace mpc_nav_core {
       goal_ = new_goal;
     }
 
+    /**
+     * @brief Check whether a navigation goal is currently set
+     * @return True if a goal is set, false otherwise
+     */
     bool has_goal() const { return goal_.has_value(); }
+
+    /**
+     * @brief Get the currently set navigation goal
+     * @return Const reference to the optional 3D goal position
+     */
     const std::optional<Eigen::Vector3d>& goal() const { return goal_; }
 
+    /**
+     * @brief Reset goal, cached active paths, timing state, and underlying 2D planner state
+     */
     void reset() {
       goal_ = std::nullopt;
       active_path_3d_.clear();
@@ -111,11 +155,22 @@ namespace mpc_nav_core {
       if (planner_2d_) planner_2d_->reset();
     }
 
+    /**
+     * @brief Get the currently active 2D global path
+     * @return Const reference to the active 2D waypoint vector
+     */
     const std::vector<Eigen::Vector2d>& active_path_2d() const { return active_path_2d_; }
+
+    /**
+     * @brief Get the currently active 3D global path
+     * @return Const reference to the active 3D waypoint vector
+     */
     const std::vector<Eigen::Vector3d>& active_path_3d() const { return active_path_3d_; }
 
     /**
-     * @brief Compute tangent pitch & yaw along a 3D path (matching RViz / ROS orientation conventions).
+     * @brief Compute tangent pitch and yaw orientations along a 3D path
+     * @param path Sequence of 3D path positions
+     * @return Sequence of PathWaypoint3D containing position, pitch, and yaw
      */
     static std::vector<PathWaypoint3D> compute_waypoints_3d(const std::vector<Eigen::Vector3d>& path) {
       std::vector<PathWaypoint3D> out;
@@ -144,7 +199,10 @@ namespace mpc_nav_core {
     }
 
     /**
-     * @brief Run one global planning cycle with replan period, deviation check, and cost hysteresis.
+     * @brief Run one global planning cycle with replan period, deviation check, and cost hysteresis
+     * @param start Current robot 3D start position [x, y, z]
+     * @param now_sec Current timestamp in seconds
+     * @return GlobalPlanResult containing update/republish flags and planned path data
      */
     GlobalPlanResult plan(const Eigen::Vector3d& start, double now_sec) {
       GlobalPlanResult res;
@@ -249,6 +307,11 @@ namespace mpc_nav_core {
       return res;
     }
 
+    /**
+     * @brief Compute the total Euclidean length of a 2D polyline path
+     * @param path Sequence of 2D waypoints
+     * @return Total path length in meters
+     */
     static double path_length_2d(const std::vector<Eigen::Vector2d>& path) {
       double len = 0.0;
       for (size_t i = 0; i + 1 < path.size(); ++i) {
@@ -257,6 +320,14 @@ namespace mpc_nav_core {
       return len;
     }
 
+    /**
+     * @brief Validate a 2D path against robot deviation and current grid map obstacles and compute remaining length
+     * @param path Candidate 2D path to evaluate
+     * @param robot_xy Current 2D robot position [x, y]
+     * @param max_dev Maximum allowed lateral deviation from the path in meters
+     * @param rem_len Output parameter receiving the remaining path length from the nearest waypoint
+     * @return True if the path is valid and collision-free, false otherwise
+     */
     bool evaluate_path_2d(const std::vector<Eigen::Vector2d>& path, const Eigen::Vector2d& robot_xy, double max_dev, double& rem_len) const {
       rem_len = std::numeric_limits<double>::infinity();
       if (path.size() < 2) return false;
@@ -286,6 +357,9 @@ namespace mpc_nav_core {
     }
 
   private:
+    /**
+     * @brief Instantiate and configure the selected 2D or 2.5D path planner backend
+     */
     void init_planner() {
       if (cfg_.use_3d_map) {
         terrain_planner_ = std::make_shared<TerrainAStar>(cfg_.terrain_cost_weight, cfg_.terrain_slope_weight, cfg_.smooth_path);

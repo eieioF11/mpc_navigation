@@ -41,6 +41,14 @@ namespace mpc_nav_core {
     using StageCostFn    = std::function<Scalar(size_t, const state_t&, const control_t&, const state_t&, const std::shared_ptr<GridMap>&)>;
     using TerminalCostFn = std::function<Scalar(const state_t&, const state_t&, const std::shared_ptr<GridMap>&)>;
 
+    /**
+     * @brief Construct an iLQR local path planner with dynamics and optional extra cost/Jacobian callbacks
+     * @param param MPC and iLQR parameter configuration
+     * @param f Discrete-time system dynamics function
+     * @param extra_stage_cost Optional additional stage cost callback
+     * @param extra_terminal_cost Optional additional terminal cost callback
+     * @param dynamics_jac Optional analytic dynamics Jacobian callback
+     */
     iLQRPathPlanner(const param_t<DIM_U, DIM_X>& param, DynamicsFn f, StageCostFn extra_stage_cost = nullptr,
                     TerminalCostFn extra_terminal_cost = nullptr, DynamicsJacFn dynamics_jac = nullptr)
         : param_(param), f_(std::move(f)), extra_stage_cost_(std::move(extra_stage_cost)), extra_terminal_cost_(std::move(extra_terminal_cost)),
@@ -124,20 +132,40 @@ namespace mpc_nav_core {
       allocate_buffers(param_.T);
     }
 
+    /**
+     * @brief Get the identifier name of this planner
+     * @return Planner name string ("ilqr")
+     */
     std::string name() const override { return "ilqr"; }
 
+    /**
+     * @brief Set lower and upper control input limits
+     * @param min Minimum allowed control input values
+     * @param max Maximum allowed control input values
+     */
     void set_u_limit(std::array<Scalar, DIM_U> min, std::array<Scalar, DIM_U> max) override {
       VEL_MIN = min;
       VEL_MAX = max;
     }
 
+    /**
+     * @brief Set the grid map and rebuild the cached signed distance field
+     * @param map Occupancy or cost grid map
+     */
     void set_map(const GridMap& map) override {
       map_ = std::make_shared<GridMap>(map);
       estimate_map_resolution();
     }
 
+    /**
+     * @brief Set a nominal control sequence used to initialize the next solve
+     * @param u Nominal control trajectory
+     */
     void set_nominal_sequence(const std::vector<control_t>& u) override { u_nominal_ = u; }
 
+    /**
+     * @brief Reset control buffers, cost history, and terminal/reverse mode flags
+     */
     void reset() override {
       std::fill(u_bar_.begin(), u_bar_.end(), control_t::Zero());
       std::fill(u_cand_.begin(), u_cand_.end(), control_t::Zero());
@@ -149,13 +177,28 @@ namespace mpc_nav_core {
       has_prev_goal_    = false;
     }
 
+    /**
+     * @brief Set the analytic dynamics Jacobian callback used during trajectory linearization
+     * @param jac_fn Callback computing state and control Jacobians
+     */
     void set_dynamics_jacobian(DynamicsJacFn jac_fn) override { dynamics_jac_ = std::move(jac_fn); }
 
+    /**
+     * @brief Set optional user-defined stage and terminal cost callbacks
+     * @param stage_fn Additional stage cost callback
+     * @param terminal_fn Additional terminal cost callback
+     */
     void set_extra_costs(StageCostFn stage_fn, TerminalCostFn terminal_fn) {
       extra_stage_cost_    = std::move(stage_fn);
       extra_terminal_cost_ = std::move(terminal_fn);
     }
 
+    /**
+     * @brief Solve the finite-horizon trajectory optimization problem using iterative LQR
+     * @param x_t Current robot state vector
+     * @param x_tar Target robot state vector
+     * @return Optimized control sequence over the planning horizon
+     */
     std::vector<control_t> solve(state_t x_t, state_t x_tar) override {
       const double ts = wall_time_sec();
       const size_t N  = param_.T;
@@ -463,17 +506,45 @@ namespace mpc_nav_core {
       return result;
     }
 
+    /**
+     * @brief Get the wall-clock duration of the last solve call
+     * @return Solve time in seconds
+     */
     Scalar get_solve_time() const override { return solve_time_; }
+
+    /**
+     * @brief Get the optimized predicted state trajectory
+     * @return Const reference to the optimal state sequence
+     */
     const std::vector<state_t>& get_opt_path() const override { return opt_path_; }
+
+    /**
+     * @brief Get the sampled rollout trajectories (empty for deterministic iLQR)
+     * @return Const reference to an empty vector of sample paths
+     */
     const std::vector<std::vector<state_t>>& get_sample_path() const override { return empty_sample_path_; }
+
+    /**
+     * @brief Get the per-iteration trajectory cost history from the last solve
+     * @return Const reference to the vector of recorded costs
+     */
     const std::vector<Scalar>& get_cost() const override { return cost_history_; }
 
   private:
+    /**
+     * @brief Read current monotonic wall-clock time in seconds
+     * @return Steady clock timestamp in seconds
+     */
     static double wall_time_sec() {
       using clock = std::chrono::steady_clock;
       return std::chrono::duration<double>(clock::now().time_since_epoch()).count();
     }
 
+    /**
+     * @brief Check whether a square matrix has negligible off-diagonal entries
+     * @param m Matrix to inspect
+     * @return True if all off-diagonal entries are near zero, false otherwise
+     */
     template <typename Mat>
     static bool is_diagonal_matrix(const Mat& m) {
       Mat off_diag = m;
@@ -481,6 +552,9 @@ namespace mpc_nav_core {
       return off_diag.isZero(static_cast<Scalar>(1e-12));
     }
 
+    /**
+     * @brief Extract map geometry metadata and build the signed distance field cache
+     */
     void estimate_map_resolution() {
       map_resolution_ = static_cast<Scalar>(0.05);
       inv_2h_         = static_cast<Scalar>(10.0);
@@ -514,6 +588,9 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Compute a 2D Euclidean-approximated signed distance field from the grid map via chamfer passes
+     */
     void build_signed_distance_field() {
       const size_t n_cells = static_cast<size_t>(map_w_) * static_cast<size_t>(map_h_);
       const int8_t* data   = map_->data.data();
@@ -583,6 +660,15 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Bilinearly sample the signed distance field and its spatial gradient at world coordinates
+     * @param x World x-coordinate in meters
+     * @param y World y-coordinate in meters
+     * @param sdf_out Output interpolated signed distance in meters
+     * @param gx_out Output spatial gradient along x
+     * @param gy_out Output spatial gradient along y
+     * @return True if (x, y) lies within the valid SDF bounds, false otherwise
+     */
     inline bool sample_sdf(double x, double y, Scalar& sdf_out, Scalar& gx_out, Scalar& gy_out) const {
       if (!has_obstacles_ || map_w_ < 2 || map_h_ < 2 || sdf_.empty()) return false;
       const double fx = (x - map_origin_x_) * map_inv_res_ - 0.5;
@@ -606,6 +692,10 @@ namespace mpc_nav_core {
       return true;
     }
 
+    /**
+     * @brief Wrap configured angular components of a state vector into [-pi, pi]
+     * @param x State vector to normalize in place
+     */
     inline void angle_normalize(state_t& x) const {
       if (!param_.angle_normalization) return;
       for (const size_t idx : angle_index_) {
@@ -613,12 +703,23 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Compute the angle-normalized difference between a state and a target state
+     * @param x_s Current state vector
+     * @param x_tar Target state vector
+     * @return Normalized state error vector (x_s - x_tar)
+     */
     inline state_t state_error(const state_t& x_s, const state_t& x_tar) const {
       state_t err = x_s - x_tar;
       angle_normalize(err);
       return err;
     }
 
+    /**
+     * @brief Clamp each component of a control vector to the configured bounds
+     * @param v Unclamped control input vector
+     * @return Control vector clamped to [VEL_MIN, VEL_MAX]
+     */
     inline control_t clamp(const control_t& v) const {
       control_t res;
       for (size_t i = 0; i < DIM_U; ++i) {
@@ -627,6 +728,13 @@ namespace mpc_nav_core {
       return res;
     }
 
+    /**
+     * @brief Look up the normalized obstacle occupancy level at grid cell indices
+     * @param map_data Pointer to raw grid map cell data
+     * @param gx Grid x cell index
+     * @param gy Grid y cell index
+     * @return Normalized obstacle level in [0, 1]
+     */
     inline Scalar raw_obstacle_level_idx(const int8_t* map_data, int gx, int gy) const {
       if (gx < 0 || gx >= map_w_ || gy < 0 || gy >= map_h_) return static_cast<Scalar>(0.0);
       const int8_t raw = map_data[static_cast<size_t>(gy) * static_cast<size_t>(map_w_) + static_cast<size_t>(gx)];
@@ -634,6 +742,13 @@ namespace mpc_nav_core {
       return obs_level_lut_[static_cast<size_t>(raw <= 100 ? raw : 100)];
     }
 
+    /**
+     * @brief Evaluate a 3x3 Gaussian-smoothed obstacle occupancy level at world coordinates
+     * @param x World x-coordinate in meters
+     * @param y World y-coordinate in meters
+     * @param map_data Pointer to raw grid map cell data
+     * @return Smoothed obstacle level in [0, 1]
+     */
     inline Scalar smoothed_obstacle_level(double x, double y, const int8_t* map_data) const {
       if (!map_data) return static_cast<Scalar>(0.0);
       const int gx = static_cast<int>(std::floor((x - map_origin_x_) * map_inv_res_));
@@ -651,6 +766,13 @@ namespace mpc_nav_core {
       return acc * static_cast<Scalar>(0.0625);
     }
 
+    /**
+     * @brief Evaluate the obstacle penalty cost at a single 2D world point
+     * @param px World x-coordinate in meters
+     * @param py World y-coordinate in meters
+     * @param map_data Pointer to raw grid map cell data
+     * @return Combined SDF and cost-map obstacle cost at (px, py)
+     */
     inline Scalar eval_point_obstacle_cost(double px, double py, const int8_t* map_data) const {
       Scalar cost = static_cast<Scalar>(0.0);
       Scalar sd = static_cast<Scalar>(0.0), gx = static_cast<Scalar>(0.0), gy = static_cast<Scalar>(0.0);
@@ -671,6 +793,12 @@ namespace mpc_nav_core {
       return cost;
     }
 
+    /**
+     * @brief Evaluate the total map obstacle cost for a robot state (including front axle for Ackermann)
+     * @param x_s Robot state vector
+     * @param map_data Pointer to raw grid map cell data
+     * @return Total obstacle cost for the robot pose
+     */
     inline Scalar map_obstacle_cost(const state_t& x_s, const int8_t* map_data) const {
       if (!map_data || x_idx_ >= DIM_X || y_idx_ >= DIM_X) return static_cast<Scalar>(0.0);
       const double px = static_cast<double>(x_s(static_cast<Eigen::Index>(x_idx_)));
@@ -685,6 +813,17 @@ namespace mpc_nav_core {
       return cost;
     }
 
+    /**
+     * @brief Compute the first- and Gauss-Newton second-order spatial derivatives of obstacle cost at a 2D point
+     * @param px World x-coordinate in meters
+     * @param py World y-coordinate in meters
+     * @param map_data Pointer to raw grid map cell data
+     * @param out_gx Output partial derivative with respect to x
+     * @param out_gy Output partial derivative with respect to y
+     * @param out_hxx Output second partial derivative with respect to x twice
+     * @param out_hxy Output mixed second partial derivative with respect to x and y
+     * @param out_hyy Output second partial derivative with respect to y twice
+     */
     void eval_point_obstacle_derivatives(double px, double py, const int8_t* map_data, Scalar& out_gx, Scalar& out_gy, Scalar& out_hxx,
                                          Scalar& out_hxy, Scalar& out_hyy) const {
       out_gx = out_gy = out_hxx = out_hxy = out_hyy = static_cast<Scalar>(0.0);
@@ -749,6 +888,13 @@ namespace mpc_nav_core {
       out_hyy += w2_soft * dr_dy * dr_dy;
     }
 
+    /**
+     * @brief Accumulate map obstacle cost gradient and Hessian contributions into state derivatives
+     * @param x_s Robot state vector
+     * @param map_data Pointer to raw grid map cell data
+     * @param grad_x State cost gradient vector to update in place
+     * @param hess_xx State cost Hessian matrix to update in place
+     */
     void add_map_obstacle_derivatives(const state_t& x_s, const int8_t* map_data, state_t& grad_x, StateMat& hess_xx) const {
       if (!map_data || x_idx_ >= DIM_X || y_idx_ >= DIM_X) return;
       const Eigen::Index ix = static_cast<Eigen::Index>(x_idx_);
@@ -798,6 +944,12 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Compute the quadratic control-rate smoothness penalty between command and velocity state
+     * @param x_s Current robot state vector
+     * @param u_s Control input vector
+     * @return Control smoothness cost scalar
+     */
     inline Scalar control_smoothness_cost(const state_t& x_s, const control_t& u_s) const {
       if (u_diff_weight_ <= static_cast<Scalar>(0.0)) return static_cast<Scalar>(0.0);
       Scalar acc = static_cast<Scalar>(0.0);
@@ -811,6 +963,15 @@ namespace mpc_nav_core {
       return u_diff_weight_ * acc;
     }
 
+    /**
+     * @brief Evaluate the total running stage cost at horizon step k
+     * @param k Horizon step index
+     * @param x_s State vector at step k
+     * @param u_s Control vector at step k
+     * @param x_tar Target state vector
+     * @param map_data Pointer to raw grid map cell data
+     * @return Total stage cost including quadratic, smoothness, obstacle, and extra terms
+     */
     inline Scalar total_stage_cost(size_t k, const state_t& x_s, const control_t& u_s, const state_t& x_tar, const int8_t* map_data) const {
       const state_t err   = state_error(x_s, x_tar);
       const Scalar x_cost = is_Q_diag_ ? (err.array().square() * Q_cur_diag_.array()).sum() : (err.transpose() * Q_cur_ * err)(0, 0);
@@ -822,6 +983,13 @@ namespace mpc_nav_core {
       return c;
     }
 
+    /**
+     * @brief Evaluate the total terminal cost at the end of the horizon
+     * @param x_s Terminal state vector
+     * @param x_tar Target state vector
+     * @param map_data Pointer to raw grid map cell data
+     * @return Total terminal cost including quadratic, obstacle, and extra terms
+     */
     inline Scalar total_terminal_cost(const state_t& x_s, const state_t& x_tar, const int8_t* map_data) const {
       const state_t err   = state_error(x_s, x_tar);
       const Scalar x_cost = is_QT_diag_ ? (err.array().square() * QT_cur_diag_.array()).sum() : (err.transpose() * QT_cur_ * err)(0, 0);
@@ -832,6 +1000,10 @@ namespace mpc_nav_core {
       return c;
     }
 
+    /**
+     * @brief Allocate and zero-initialize trajectory, linearization, and gain buffers for horizon length N
+     * @param N Planning horizon length in discrete steps
+     */
     void allocate_buffers(size_t N) {
       x_traj_.assign(N + 1, state_t::Zero());
       x_cand_.assign(N + 1, state_t::Zero());
@@ -850,6 +1022,16 @@ namespace mpc_nav_core {
       K_fb_.assign(N, GainMat::Zero());
     }
 
+    /**
+     * @brief Generate a heuristic biased detour control seed for differential-drive robots
+     * @param N Planning horizon length
+     * @param x_t Initial robot state
+     * @param x_tar Target robot state
+     * @param w_bias Angular velocity bias applied during the initial steps
+     * @param v_scale Linear speed scaling factor relative to maximum speed
+     * @param bias_steps Number of initial steps to hold the angular bias
+     * @param u_out Output control sequence buffer
+     */
     void build_detour_seed(size_t N, const state_t& x_t, const state_t& x_tar, Scalar w_bias, Scalar v_scale, size_t bias_steps,
                            std::vector<control_t>& u_out) const {
       u_out.assign(N, control_t::Zero());
@@ -883,6 +1065,17 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Generate a heuristic pure-pursuit or biased-steer control seed for Ackermann vehicles
+     * @param N Planning horizon length
+     * @param x_t Initial robot state
+     * @param x_tar Target robot state
+     * @param steer_bias Steering angle bias applied during the initial steps
+     * @param v_bias_frac Signed fraction of max forward or reverse speed during bias steps
+     * @param bias_steps Number of initial steps to apply the bias command
+     * @param use_reverse_follow If true, follow the target in reverse after bias steps
+     * @param u_out Output control sequence buffer
+     */
     void build_ackermann_seed(size_t N, const state_t& x_t, const state_t& x_tar, Scalar steer_bias, Scalar v_bias_frac, size_t bias_steps,
                               bool use_reverse_follow, std::vector<control_t>& u_out) const {
       u_out.assign(N, control_t::Zero());
@@ -925,6 +1118,11 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Compute the minimum signed distance to obstacles along a state trajectory
+     * @param traj Sequence of predicted states
+     * @return Minimum signed distance in meters along the trajectory
+     */
     Scalar min_sdf_along_traj(const std::vector<state_t>& traj) const {
       if (!has_obstacles_ || x_idx_ >= DIM_X || y_idx_ >= DIM_X) return static_cast<Scalar>(1e6);
       const Eigen::Index ix   = static_cast<Eigen::Index>(x_idx_);
@@ -947,6 +1145,13 @@ namespace mpc_nav_core {
       return min_sd;
     }
 
+    /**
+     * @brief Initialize or re-seed the nominal control sequence prior to iLQR iterations
+     * @param N Planning horizon length
+     * @param x_t Initial robot state
+     * @param x_tar Target robot state
+     * @param obstacle_blocking True if the direct line to the target is obstructed
+     */
     void init_control_sequence(size_t N, const state_t& x_t, const state_t& x_tar, bool obstacle_blocking) {
       if (!u_nominal_.empty()) {
         for (size_t k = 0; k < N; ++k) {
@@ -1060,6 +1265,14 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Roll out a control sequence through the dynamics and accumulate total trajectory cost
+     * @param x0 Initial robot state
+     * @param u_seq Control sequence to simulate
+     * @param x_out Output state trajectory of length N + 1
+     * @param x_tar Target state vector
+     * @return Total trajectory cost (stage costs plus terminal cost)
+     */
     Scalar rollout(const state_t& x0, const std::vector<control_t>& u_seq, std::vector<state_t>& x_out, const state_t& x_tar) const {
       const size_t N         = param_.T;
       const Scalar dt        = static_cast<Scalar>(param_.dt);
@@ -1075,6 +1288,17 @@ namespace mpc_nav_core {
       return total;
     }
 
+    /**
+     * @brief Execute an iLQR forward pass with feedback gains and feedforward step size alpha
+     * @param x0 Initial robot state
+     * @param x_tar Target state vector
+     * @param N Planning horizon length
+     * @param alpha Line-search step size scaling the feedforward term
+     * @param cost_limit Current best cost threshold for optional early abort
+     * @param u_out Output candidate control sequence
+     * @param x_out Output candidate state trajectory
+     * @return Total cost of the candidate rollout
+     */
     Scalar forward_line_search(const state_t& x0, const state_t& x_tar, size_t N, Scalar alpha, Scalar cost_limit,
                                std::vector<control_t>& u_out, std::vector<state_t>& x_out) const {
       const Scalar dt        = static_cast<Scalar>(param_.dt);
@@ -1097,6 +1321,10 @@ namespace mpc_nav_core {
       return total;
     }
 
+    /**
+     * @brief Linearize dynamics and compute quadratic cost approximations along the current trajectory
+     * @param N Planning horizon length
+     */
     void linearize_trajectory(size_t N) {
       const Scalar eps       = static_cast<Scalar>(param_.ilqr.fd_eps);
       const Scalar inv_eps   = static_cast<Scalar>(1.0) / eps;
@@ -1211,6 +1439,12 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Run the regularized Riccati backward pass with box-constrained control clamping
+     * @param N Planning horizon length
+     * @param reg Levenberg-Marquardt regularization factor added to Q_uu
+     * @return True if all Q_uu Cholesky factorizations succeeded, false otherwise
+     */
     bool backward_pass(size_t N, Scalar reg) {
       const state_t& xN      = x_traj_[N];
       const state_t err_N    = state_error(xN, x_tar_cur_);

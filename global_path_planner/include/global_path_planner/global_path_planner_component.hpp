@@ -35,7 +35,16 @@ namespace mpc_navigation {
    */
   class GlobalPathPlanning : public ext_rclcpp::ExtensionNode {
   public:
+    /**
+     * @brief Construct a GlobalPathPlanning node with the given ROS 2 node options
+     * @param options ROS 2 node options for component composition
+     */
     GlobalPathPlanning(const rclcpp::NodeOptions& options) : GlobalPathPlanning("", options) {}
+    /**
+     * @brief Construct a GlobalPathPlanning node with an optional namespace and ROS 2 node options
+     * @param name_space Namespace for the ROS 2 node
+     * @param options ROS 2 node options
+     */
     GlobalPathPlanning(const std::string& name_space = "", const rclcpp::NodeOptions& options = rclcpp::NodeOptions())
         : ext_rclcpp::ExtensionNode("global_path_planner_node", name_space, options), tf_buffer_(get_clock()), listener_(tf_buffer_) {
       RCLCPP_INFO(this->get_logger(), "start global_path_planner_node");
@@ -328,6 +337,11 @@ namespace mpc_navigation {
     rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr reset_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr end_srv_;
 
+    /**
+     * @brief Parse a log level name string into a spdlog level enumeration
+     * @param level_str Case-insensitive log level name (e.g., DEBUG, INFO, WARN)
+     * @return Corresponding spdlog log level, defaulting to spdlog::level::info
+     */
     static spdlog::level::level_enum parse_log_level(std::string level_str) {
       std::transform(level_str.begin(), level_str.end(), level_str.begin(),
                      [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
@@ -341,6 +355,12 @@ namespace mpc_navigation {
       return spdlog::level::info;
     }
 
+    /**
+     * @brief Retrieve or create a named spdlog console logger and set its verbosity level
+     * @param name Logger identifier
+     * @param level_str Desired log level name string
+     * @return Shared pointer to the configured spdlog logger
+     */
     static std::shared_ptr<spdlog::logger> init_logger(const std::string& name, const std::string& level_str) {
       auto logger = spdlog::get(name);
       if (!logger) {
@@ -352,6 +372,11 @@ namespace mpc_navigation {
       return logger;
     }
 
+    /**
+     * @brief Convert a 2D global path into a ROS nav_msgs::msg::Path message
+     * @param path Sequence of 2D world-frame positions
+     * @return Constructed ROS Path message in the map frame
+     */
     nav_msgs::msg::Path make_path_2d(const std::vector<Eigen::Vector2d>& path) {
       nav_msgs::msg::Path path_msg;
       const auto header = ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now());
@@ -369,6 +394,11 @@ namespace mpc_navigation {
       return path_msg;
     }
 
+    /**
+     * @brief Convert 3D terrain waypoints with pitch and yaw into a ROS nav_msgs::msg::Path message
+     * @param waypoints Sequence of 3D waypoints with position, pitch, and yaw
+     * @return Constructed ROS Path message in the map frame
+     */
     nav_msgs::msg::Path make_path_3d(const std::vector<mpc_nav_core::PathWaypoint3D>& waypoints) {
       nav_msgs::msg::Path path_msg;
       const auto header = ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now());

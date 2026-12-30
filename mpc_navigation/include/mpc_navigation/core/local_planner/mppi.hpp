@@ -101,11 +101,19 @@ namespace mpc_nav_core {
     // スレッドごとに独立した乱数生成器（OpenMP 並列時のデータ競合・キャッシュ競合を防止）
     std::vector<std::mt19937_64> thread_rngs_;
 
+    /**
+     * @brief Read current monotonic wall-clock time in seconds
+     * @return Steady clock timestamp in seconds
+     */
     static double wall_time_sec() {
       using clock = std::chrono::steady_clock;
       return std::chrono::duration<double>(clock::now().time_since_epoch()).count();
     }
 
+    /**
+     * @brief Query the maximum number of OpenMP threads available
+     * @return Maximum OpenMP thread count (1 when OpenMP is disabled)
+     */
     static int max_omp_threads() {
 #ifdef _OPENMP
       return omp_get_max_threads();
@@ -114,6 +122,10 @@ namespace mpc_nav_core {
 #endif
     }
 
+    /**
+     * @brief Query the zero-based index of the current OpenMP thread
+     * @return Current OpenMP thread index (0 when OpenMP is disabled)
+     */
     static int current_omp_thread() {
 #ifdef _OPENMP
       return omp_get_thread_num();
@@ -122,6 +134,11 @@ namespace mpc_nav_core {
 #endif
     }
 
+    /**
+     * @brief Check whether a square matrix has negligible off-diagonal entries
+     * @param m Matrix to inspect
+     * @return True if all off-diagonal entries are near zero, false otherwise
+     */
     template <typename Mat>
     static bool is_diagonal_matrix(const Mat& m) {
       Mat off_diag = m;
@@ -129,6 +146,10 @@ namespace mpc_nav_core {
       return off_diag.isZero(static_cast<Scalar>(1e-12));
     }
 
+    /**
+     * @brief Wrap configured angular components of a state vector into [-pi, pi]
+     * @param x State vector to normalize in place
+     */
     inline void angle_normalize(state_t& x) const {
       if (!param_.angle_normalization) return;
       for (const size_t index : angle_index_) {
@@ -136,6 +157,11 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Clamp each component of a control vector to the configured bounds
+     * @param v Unclamped control input vector
+     * @return Control vector clamped to [VEL_MIN, VEL_MAX]
+     */
     inline control_t clamp(const control_t& v) const {
       control_t res;
       for (size_t i = 0; i < DIM_U; ++i) {
@@ -144,6 +170,9 @@ namespace mpc_nav_core {
       return res;
     }
 
+    /**
+     * @brief Compute effective nominal and exploratory noise standard deviations bounded by control limits
+     */
     void update_effective_noise_std() {
       for (size_t i = 0; i < DIM_U; ++i) {
         const Eigen::Index idx = static_cast<Eigen::Index>(i);
@@ -159,6 +188,14 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Draw a scaled Gaussian control perturbation vector
+     * @param rng Thread-local pseudo-random number generator
+     * @param dist Standard normal distribution
+     * @param std_diag Per-dimension standard deviations used when sigma is diagonal
+     * @param scale Additional scalar multiplier for the sampled noise
+     * @return Sampled control noise vector
+     */
     inline control_t sample_noise(std::mt19937_64& rng, std::normal_distribution<Scalar>& dist, const control_t& std_diag, Scalar scale) const {
       control_t n;
       for (size_t i = 0; i < DIM_U; ++i) {
@@ -170,6 +207,9 @@ namespace mpc_nav_core {
       return scale * (sigma_chol_L_ * n);
     }
 
+    /**
+     * @brief Compute a 2D signed distance field from the grid map using two-pass chamfer transforms
+     */
     void build_signed_distance_field() {
       const size_t n_cells = static_cast<size_t>(map_w_) * static_cast<size_t>(map_h_);
       const int8_t* data   = map_->data.data();
@@ -237,6 +277,13 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Bilinearly sample the signed distance field at world coordinates
+     * @param x World x-coordinate in meters
+     * @param y World y-coordinate in meters
+     * @param sdf_out Output interpolated signed distance in meters
+     * @return True if (x, y) lies within the valid SDF bounds, false otherwise
+     */
     inline bool sample_sdf(double x, double y, Scalar& sdf_out) const {
       if (!has_obstacles_ || map_w_ < 2 || map_h_ < 2 || sdf_.empty()) return false;
       const double fx = (x - map_origin_x_) * map_inv_res_ - 0.5;
@@ -258,6 +305,13 @@ namespace mpc_nav_core {
       return true;
     }
 
+    /**
+     * @brief Evaluate the obstacle penalty cost at a single 2D world point
+     * @param px World x-coordinate in meters
+     * @param py World y-coordinate in meters
+     * @param map_data Pointer to raw grid map cell data
+     * @return Combined SDF and occupancy-map obstacle cost at (px, py)
+     */
     inline Scalar eval_point_obstacle_cost(double px, double py, const int8_t* map_data) const {
       Scalar cost = static_cast<Scalar>(0.0);
       Scalar sd   = static_cast<Scalar>(0.0);
@@ -282,6 +336,12 @@ namespace mpc_nav_core {
       return cost;
     }
 
+    /**
+     * @brief Evaluate the total map obstacle cost for a robot state (including front axle for Ackermann)
+     * @param x_s Robot state vector
+     * @param map_data Pointer to raw grid map cell data
+     * @return Total obstacle cost for the robot pose
+     */
     inline Scalar map_obstacle_cost(const state_t& x_s, const int8_t* map_data) const {
       if (!map_data || x_idx_ >= DIM_X || y_idx_ >= DIM_X) return static_cast<Scalar>(0.0);
       const double px = static_cast<double>(x_s(static_cast<Eigen::Index>(x_idx_)));
@@ -296,6 +356,18 @@ namespace mpc_nav_core {
       return cost;
     }
 
+    /**
+     * @brief Evaluate the MPPI running stage cost for a state-control pair
+     * @param x_s Current state vector
+     * @param u_s Current control input vector
+     * @param u_prev Previous control input vector for smoothness regularization
+     * @param u_nom Nominal reference control input vector
+     * @param x_tar Target state vector
+     * @param map_data Pointer to raw grid map cell data
+     * @param q_diag_eff Effective diagonal state cost weights
+     * @param q_mat_eff Effective full state cost weight matrix
+     * @return Total stage cost scalar
+     */
     inline Scalar C(const state_t& x_s, const control_t& u_s, const control_t& u_prev, const control_t& u_nom, const state_t& x_tar,
                     const int8_t* map_data, const state_t& q_diag_eff, const StateMat& q_mat_eff) const {
       state_t diff_x = x_s - x_tar;
@@ -310,6 +382,15 @@ namespace mpc_nav_core {
       return stage_cost;
     }
 
+    /**
+     * @brief Evaluate the MPPI terminal state cost at the end of the horizon
+     * @param x_s Terminal state vector
+     * @param x_tar Target state vector
+     * @param map_data Pointer to raw grid map cell data
+     * @param qt_diag_eff Effective diagonal terminal state weights
+     * @param qt_mat_eff Effective full terminal state weight matrix
+     * @return Total terminal cost scalar
+     */
     inline Scalar phi(const state_t& x_s, const state_t& x_tar, const int8_t* map_data, const state_t& qt_diag_eff,
                       const StateMat& qt_mat_eff) const {
       state_t diff_x = x_s - x_tar;
@@ -320,6 +401,10 @@ namespace mpc_nav_core {
       return terminal_cost;
     }
 
+    /**
+     * @brief Compute normalized exponential importance weights from rollout costs with optional lambda auto-tuning
+     * @param s Vector of total rollout costs across all K samples
+     */
     void calc_weight(const std::vector<Scalar>& s) {
       const size_t K = param_.mppi.K;
       if (K == 0) return;
@@ -384,6 +469,11 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Smooth a control sequence in place using a centered prefix-sum moving average filter
+     * @param xx Control sequence to filter in place
+     * @param window_size Requested moving average window length
+     */
     void moving_average_inplace(std::vector<control_t>& xx, size_t window_size) {
       const size_t n = xx.size();
       if (n == 0) return;
@@ -405,6 +495,11 @@ namespace mpc_nav_core {
     }
 
   public:
+    /**
+     * @brief Construct an MPPI local path planner and allocate rollout buffers and per-thread RNGs
+     * @param param MPC and MPPI parameter configuration
+     * @param f Discrete-time system dynamics function
+     */
     MPPIPathPlanner(const param_t<DIM_U, DIM_X>& param, DynamicsFn f)
         : f_(std::move(f)), param_(param), lambda_auto_tuning_(param.mppi.lambda_auto_tuning) {
       lambda_        = static_cast<Scalar>(std::max(0.1, param_.mppi.lambda));
@@ -499,14 +594,27 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Get the identifier name of this planner
+     * @return Planner name string ("mppi")
+     */
     std::string name() const override { return "mppi"; }
 
+    /**
+     * @brief Set lower and upper control input limits and update effective noise scales
+     * @param min Minimum allowed control input values
+     * @param max Maximum allowed control input values
+     */
     void set_u_limit(std::array<Scalar, DIM_U> min, std::array<Scalar, DIM_U> max) override {
       VEL_MIN = min;
       VEL_MAX = max;
       update_effective_noise_std();
     }
 
+    /**
+     * @brief Set the occupancy or cost grid map and rebuild the signed distance field cache
+     * @param map Grid map representing the environment
+     */
     void set_map(const GridMap& map) override {
       map_           = std::make_shared<GridMap>(map);
       has_obstacles_ = false;
@@ -529,8 +637,15 @@ namespace mpc_nav_core {
       }
     }
 
+    /**
+     * @brief Set the nominal reference control sequence for regularization
+     * @param u Nominal control trajectory over the horizon
+     */
     void set_nominal_sequence(const std::vector<control_t>& u) override { u_nominal_ = u; }
 
+    /**
+     * @brief Reset control buffers, temperature parameter, and terminal zone hysteresis state
+     */
     void reset() override {
       std::fill(u_.begin(), u_.end(), control_t::Zero());
       std::fill(u_pre_.begin(), u_pre_.end(), control_t::Zero());
@@ -542,6 +657,12 @@ namespace mpc_nav_core {
       has_prev_goal_    = false;
     }
 
+    /**
+     * @brief Solve the finite-horizon stochastic optimal control problem using MPPI sampling
+     * @param x_t Current robot state vector
+     * @param x_tar Target robot state vector
+     * @return Optimized control sequence over the planning horizon
+     */
     std::vector<control_t> solve(state_t x_t, state_t x_tar) override {
       const double ts = wall_time_sec();
       const size_t K  = param_.mppi.K;
@@ -963,9 +1084,28 @@ namespace mpc_nav_core {
       return result;
     }
 
+    /**
+     * @brief Get the wall-clock duration of the last solve call
+     * @return Solve time in seconds
+     */
     Scalar get_solve_time() const override { return solve_time_; }
+
+    /**
+     * @brief Get the predicted state trajectory for the optimal control sequence
+     * @return Const reference to the optimal state sequence
+     */
     const std::vector<state_t>& get_opt_path() const override { return opt_path_; }
+
+    /**
+     * @brief Get all K sampled rollout state trajectories from the last solve
+     * @return Const reference to the collection of sampled trajectories
+     */
     const std::vector<std::vector<state_t>>& get_sample_path() const override { return sample_path_; }
+
+    /**
+     * @brief Get the evaluated total costs of all K sampled rollouts from the last solve
+     * @return Const reference to the vector of sample costs
+     */
     const std::vector<Scalar>& get_cost() const override { return cost_; }
   };
 

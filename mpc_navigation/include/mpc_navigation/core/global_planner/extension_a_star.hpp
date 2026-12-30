@@ -8,9 +8,23 @@ namespace mpc_nav_core {
     double weight_ = 0.04;
 
   public:
+    /**
+     * @brief Default constructor for ExtensionAStar with default cost weight
+     */
     ExtensionAStar() : GridPathPlanner() {}
+
+    /**
+     * @brief Construct an ExtensionAStar planner with a custom obstacle-cost weight
+     * @param weight Scaling weight applied to grid cell cost values during search
+     */
     explicit ExtensionAStar(double weight) : GridPathPlanner(), weight_(weight) {}
 
+    /**
+     * @brief Plan a 2D collision-free path from start to end using cost-weighted A* search
+     * @param start Start position in world coordinates [x, y]
+     * @param end Goal position in world coordinates [x, y]
+     * @return Sequence of 2D waypoints in world coordinates, or empty vector if unreachable
+     */
     std::vector<Eigen::Vector2d> planning(const Eigen::Vector2d& start, const Eigen::Vector2d& end) override {
       std::vector<Eigen::Vector2d> path;
       if (!map_ || map_->empty()) {

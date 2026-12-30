@@ -55,7 +55,17 @@ namespace mpc_navigation {
 
   class WebViewer : public ext_rclcpp::ExtensionNode {
   public:
+    /**
+     * @brief Construct a WebViewer component node with ROS 2 node options
+     * @param options ROS 2 node options
+     */
     WebViewer(const rclcpp::NodeOptions& options) : WebViewer("", options) {}
+
+    /**
+     * @brief Construct a WebViewer component node, load parameters, initialize ROS interfaces, and start the HTTP/WebSocket server
+     * @param name_space Namespace for the ROS 2 node
+     * @param options ROS 2 node options
+     */
     WebViewer(const std::string& name_space = "", const rclcpp::NodeOptions& options = rclcpp::NodeOptions())
         : ext_rclcpp::ExtensionNode("web_viewer", name_space, options) {
       RCLCPP_INFO(this->get_logger(), "Starting mpc_navigation Web Viewer Component...");
@@ -441,6 +451,9 @@ namespace mpc_navigation {
       }
     }
 
+    /**
+     * @brief Destroy the WebViewer node, publish a zero manual velocity command, stop the web server, and terminate managed subprocesses
+     */
     ~WebViewer() {
       RCLCPP_INFO(this->get_logger(), "Shutting down mpc_navigation Web Viewer...");
       shutting_down_ = true;
@@ -610,6 +623,10 @@ namespace mpc_navigation {
     rclcpp::TimerBase::SharedPtr system_timer_;
     rclcpp::TimerBase::SharedPtr data_log_stream_timer_;
 
+    /**
+     * @brief Collect candidate directories to search for ROS 2 launch files
+     * @return Ordered list of launch file search directory paths
+     */
     std::vector<std::string> getLaunchSearchDirs() {
       std::vector<std::string> dirs;
       std::string custom;
@@ -631,6 +648,10 @@ namespace mpc_navigation {
       return dirs;
     }
 
+    /**
+     * @brief Collect candidate directories to search for YAML configuration files
+     * @return Ordered list of configuration file search directory paths
+     */
     std::vector<std::string> getConfigSearchDirs() {
       std::vector<std::string> dirs;
       std::string custom;
@@ -654,6 +675,11 @@ namespace mpc_navigation {
       return dirs;
     }
 
+    /**
+     * @brief Resolve a relative configuration file path to its full filesystem path
+     * @param rel_file Relative path of the configuration file
+     * @return Resolved full path if found, or an empty string otherwise
+     */
     std::string resolveConfigFilePath(const std::string& rel_file) {
       auto files = scanConfigFiles(getConfigSearchDirs());
       for (const auto& f : files) {
@@ -662,6 +688,9 @@ namespace mpc_navigation {
       return "";
     }
 
+    /**
+     * @brief Scan configuration directories and broadcast the available YAML file list to connected web clients
+     */
     void publishConfigList() {
       auto search_dirs = getConfigSearchDirs();
       auto files       = scanConfigFiles(search_dirs);
@@ -692,6 +721,12 @@ namespace mpc_navigation {
       server_->broadcastJson(ss.str());
     }
 
+    /**
+     * @brief Parse a YAML configuration file and broadcast its parameters and raw text to web clients
+     * @param rel_file Relative path of the configuration file to read
+     * @param err_msg Output error message populated if the file cannot be resolved
+     * @return True if the configuration file was found and broadcast, false otherwise
+     */
     bool publishConfigData(const std::string& rel_file, std::string& err_msg) {
       std::string full_path = resolveConfigFilePath(rel_file);
       if (full_path.empty()) {
@@ -716,6 +751,9 @@ namespace mpc_navigation {
       return true;
     }
 
+    /**
+     * @brief Register navigation-related WebSocket actions such as goal setting, planner control, twist switching, E-STOP, and manual teleoperation
+     */
     void registerNavigationActions() {
       // 1. ゴール位置・姿勢送信 (/goal_pose)
       server_->registerAction({"set_goal", "Set Goal", "primary", "system"},
@@ -987,6 +1025,9 @@ namespace mpc_navigation {
                               });
     }
 
+    /**
+     * @brief Register system-management WebSocket actions including launch control, rosbag recording, data log management, config editing, and shutdown
+     */
     void registerSystemActions() {
       // 1. Navigation Launch 起動
       server_->registerAction({"nav_start", "Start Nav", "primary", "system"},
@@ -1441,6 +1482,9 @@ namespace mpc_navigation {
                               });
     }
 
+    /**
+     * @brief Gather process status, system metrics, ROS topics, peer viewers, and data logger state, and update the server system state JSON
+     */
     void publishSystemState() {
       auto launch_files = scanLaunchFiles(getLaunchSearchDirs());
       auto nav_st       = nav_proc_.getStatus();
@@ -1545,6 +1589,10 @@ namespace mpc_navigation {
       server_->updateSystemStateJson(ss.str());
     }
 
+    /**
+     * @brief Scan the rosbag directory for recorded bags and disk usage, and broadcast the list to web clients
+     * @param dir_override Optional directory path overriding the active rosbag directory
+     */
     void publishRosbagList(const std::string& dir_override = "") {
       std::string target_dir = dir_override;
       if (target_dir.empty()) {
@@ -1588,6 +1636,9 @@ namespace mpc_navigation {
       server_->broadcastJson(ss.str());
     }
 
+    /**
+     * @brief Register HTTP GET routes for downloading and live-tailing data logger CSV files
+     */
     void registerDataLogHttpRoutes() {
       server_->registerHttpGetHandler(
           "/api/data_log/csv", [this](const std::string& /*path*/, const std::unordered_map<std::string, std::string>& query) -> http_get_response_t {
@@ -1710,6 +1761,10 @@ namespace mpc_navigation {
           });
     }
 
+    /**
+     * @brief Check whether a data_logger node is currently present in the ROS 2 node graph
+     * @return True if any active ROS 2 node name contains "data_logger", false otherwise
+     */
     bool isDataLoggerNodeRunning() const {
       try {
         auto names = this->get_node_names();
@@ -1721,6 +1776,9 @@ namespace mpc_navigation {
       return false;
     }
 
+    /**
+     * @brief Flush buffered live data logger rows and broadcast them to connected web clients as JSON
+     */
     void flushDataLogStream() {
       if (shutting_down_ || !server_ || server_->clientCount() == 0) return;
       std::unordered_map<std::string, data_log_stream_batch_t> batches;
@@ -1750,6 +1808,10 @@ namespace mpc_navigation {
       }
     }
 
+    /**
+     * @brief Scan data log sessions and disk usage and broadcast the session list to web clients
+     * @param dir_override Optional directory path overriding the active data log directory
+     */
     void publishDataLogList(const std::string& dir_override = "") {
       std::string target_dir = dir_override;
       if (target_dir.empty()) {
@@ -1841,6 +1903,12 @@ namespace mpc_navigation {
       server_->broadcastJson(ss.str());
     }
 
+    /**
+     * @brief Look up the latest TF transform from a source frame to the map frame
+     * @param src_frame Source coordinate frame ID
+     * @param ok Optional output flag set to true on success and false on TF lookup failure
+     * @return 4x4 homogeneous transform matrix to the map frame, or identity on failure
+     */
     Eigen::Matrix4f lookupToMap(const std::string& src_frame, bool* ok = nullptr) const {
       if (ok) *ok = true;
       if (src_frame.empty() || src_frame == map_frame_id_) return Eigen::Matrix4f::Identity();
@@ -1853,6 +1921,11 @@ namespace mpc_navigation {
       }
     }
 
+    /**
+     * @brief Extract 3D points from a PointCloud2 message and transform them into the map frame
+     * @param msg Input PointCloud2 message
+     * @return Shared pointer to the extracted points in the map frame, or nullptr if TF lookup fails
+     */
     std::shared_ptr<std::vector<Eigen::Vector3f>> extractCloudToMap(const sensor_msgs::msg::PointCloud2& msg) {
       const std::string src_frame = msg.header.frame_id.empty() ? map_frame_id_ : msg.header.frame_id;
       geometry_msgs::msg::TransformStamped tf_cloud;
@@ -1868,6 +1941,10 @@ namespace mpc_navigation {
       return std::make_shared<std::vector<Eigen::Vector3f>>(mpc_terrain::extract_points_from_pointcloud2(msg, tf_ptr));
     }
 
+    /**
+     * @brief Downsample and publish the fused map and scan point clouds and rebuild the 2.5D terrain map layer
+     * @param force_send If true, bypass rate-limiting intervals and immediately publish both layers
+     */
     void publishFusedCloudAndTerrain(bool force_send) {
       auto now           = std::chrono::steady_clock::now();
       bool send_cloud    = force_send || (cloud_min_period_ <= 0.0 || last_cloud_time_.time_since_epoch().count() == 0 ||
@@ -1958,6 +2035,10 @@ namespace mpc_navigation {
       }
     }
 
+    /**
+     * @brief Handle incoming global map PointCloud2 messages, cache map points, and trigger a cloud and terrain refresh
+     * @param msg Incoming global map PointCloud2 message
+     */
     void mapPointCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
       auto pts = extractCloudToMap(*msg);
       if (!pts) return;
@@ -1972,6 +2053,10 @@ namespace mpc_navigation {
       publishFusedCloudAndTerrain(true);
     }
 
+    /**
+     * @brief Handle incoming live scan PointCloud2 messages with rate limiting and update cached scan points
+     * @param msg Incoming sensor PointCloud2 message
+     */
     void pointCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
       if (server_->clientCount() == 0) return;
       auto now           = std::chrono::steady_clock::now();
@@ -1990,6 +2075,10 @@ namespace mpc_navigation {
       publishFusedCloudAndTerrain(false);
     }
 
+    /**
+     * @brief Handle incoming OccupancyGrid messages and update the binary grid map layer on the web server
+     * @param msg Incoming OccupancyGrid message
+     */
     void gridMapCallback(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg) {
       const uint32_t w = msg->info.width;
       const uint32_t h = msg->info.height;
@@ -2001,6 +2090,10 @@ namespace mpc_navigation {
       server_->updateBinaryLayer(WebBinaryType::GRID_MAP, std::move(frame));
     }
 
+    /**
+     * @brief Handle incoming global Path messages and update the global path binary layer
+     * @param msg Incoming global Path message
+     */
     void globalPathCallback(const nav_msgs::msg::Path::SharedPtr msg) {
       std::vector<float> xyz;
       xyz.reserve(msg->poses.size() * 3);
@@ -2014,6 +2107,10 @@ namespace mpc_navigation {
       server_->updateBinaryLayer(WebBinaryType::GLOBAL_PATH, packPointCloudFrame(WebBinaryType::GLOBAL_PATH, xyz.data(), pt_count));
     }
 
+    /**
+     * @brief Handle incoming optimized trajectory Path messages and update the optimized path binary layer
+     * @param msg Incoming optimized Path message
+     */
     void optiPathCallback(const nav_msgs::msg::Path::SharedPtr msg) {
       std::vector<float> xyz;
       xyz.reserve(msg->poses.size() * 3);
@@ -2027,6 +2124,10 @@ namespace mpc_navigation {
       server_->updateBinaryLayer(WebBinaryType::OPTI_PATH, packPointCloudFrame(WebBinaryType::OPTI_PATH, xyz.data(), pt_count));
     }
 
+    /**
+     * @brief Handle incoming MPPI sample trajectory MarkerArray messages and update the colored lines binary layer
+     * @param msg Incoming MarkerArray message containing sampled trajectories
+     */
     void samplePathCallback(const visualization_msgs::msg::MarkerArray::SharedPtr msg) {
       // DELETEALL の場合は即座にクライアント側のサンプルを消去
       for (const auto& mk : msg->markers) {
@@ -2086,6 +2187,10 @@ namespace mpc_navigation {
       server_->updateBinaryLayer(WebBinaryType::MPPI_SAMPLES, packColoredLinesFrame(WebBinaryType::MPPI_SAMPLES, verts.data(), vertex_cnt));
     }
 
+    /**
+     * @brief Forward ROS 2 /rosout log messages to the web viewer log buffer
+     * @param msg Incoming ROS 2 log message
+     */
     void rosoutCallback(const rcl_interfaces::msg::Log::SharedPtr msg) {
       web_log_entry_t entry;
       switch (msg->level) {
@@ -2101,6 +2206,11 @@ namespace mpc_navigation {
       server_->pushLog(entry);
     }
 
+    /**
+     * @brief Serialize a 4x4 Eigen matrix in column-major order as a JSON array into an output string stream
+     * @param ss Output string stream to append the JSON array to
+     * @param m 4x4 matrix to serialize
+     */
     static void appendMat4Json(std::ostringstream& ss, const Eigen::Matrix4f& m) {
       ss << "[";
       const float* d = m.data();
@@ -2111,6 +2221,9 @@ namespace mpc_navigation {
       ss << "]";
     }
 
+    /**
+     * @brief Enforce the manual teleop deadman watchdog, query the robot TF pose, and publish pose, navigation, twist, and telemetry JSON to web clients
+     */
     void publishPoseAndStats() {
       // 手動操作デッドマン監視: 入力途絶やクライアント全切断時に /manual/cmd_vel を安全停止（常時実行）
       {
