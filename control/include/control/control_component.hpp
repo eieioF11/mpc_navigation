@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cctype>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -82,14 +83,27 @@ namespace mpc_navigation {
 
       // subscriber
       odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-          ODOM_TOPIC, rclcpp::QoS(10), [&](nav_msgs::msg::Odometry::SharedPtr msg) { odom_vel_ = msg->twist.twist; });
+          ODOM_TOPIC, rclcpp::QoS(10), [&](nav_msgs::msg::Odometry::SharedPtr msg) {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            odom_vel_ = msg->twist.twist;
+          });
       command_sub_ = create_subscription<mpc_msgs::msg::ControlCommand>(
           "/mpc_nav/control_command", rclcpp::QoS(10).reliable(),
-          [&](mpc_msgs::msg::ControlCommand::SharedPtr msg) { core_.set_command(from_ros_command(*msg)); });
+          [&](mpc_msgs::msg::ControlCommand::SharedPtr msg) {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            core_.set_command(from_ros_command(*msg));
+          });
 
       // timer
       timer_ = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
-        if (!core_.has_command() && !core_.config().enable_altitude_control) {
+        bool should_run = false;
+        geometry_msgs::msg::Twist cur_odom;
+        {
+          std::lock_guard<std::mutex> lock(state_mutex_);
+          should_run = core_.has_command() || core_.config().enable_altitude_control;
+          cur_odom   = odom_vel_;
+        }
+        if (!should_run) {
           return;
         }
         if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0), tf2::durationFromSec(0.0))) {
@@ -98,8 +112,8 @@ namespace mpc_navigation {
         }
         auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
         mpc_nav_core::RobotState3D robot;
-        robot.linear_vel = Eigen::Vector3d(odom_vel_.linear.x, odom_vel_.linear.y, odom_vel_.linear.z);
-        robot.yaw_rate   = odom_vel_.angular.z;
+        robot.linear_vel = Eigen::Vector3d(cur_odom.linear.x, cur_odom.linear.y, cur_odom.linear.z);
+        robot.yaw_rate   = cur_odom.angular.z;
         if (map_to_base_link) {
           const auto& tf = map_to_base_link.value().transform;
           robot.position = Eigen::Vector3d(tf.translation.x, tf.translation.y, tf.translation.z);
@@ -109,8 +123,14 @@ namespace mpc_navigation {
           log_.set("w", robot.yaw_rate);
         }
 
-        const bool had_cmd = core_.has_command();
-        const auto res     = core_.step(robot, this->get_now().seconds());
+        const double now_sec = this->get_now().seconds();
+        bool had_cmd         = false;
+        mpc_nav_core::ControlStepResult res;
+        {
+          std::lock_guard<std::mutex> lock(state_mutex_);
+          had_cmd = core_.has_command();
+          res     = core_.step(robot, now_sec);
+        }
         if (had_cmd) {
           control_time_pub_->publish(ros2_utils::make_float32(static_cast<float>(res.control_time)));
         }
@@ -145,14 +165,19 @@ namespace mpc_navigation {
     }
 
     /**
-     * @brief Destructor that publishes a zero-velocity stop command
+     * @brief Destructor that publishes a zero-velocity stop command if the ROS context is still active
      */
-    ~Control() { cmd_vel_pub_->publish(ros2_utils::stop()); }
+    ~Control() {
+      if (rclcpp::ok() && cmd_vel_pub_) {
+        cmd_vel_pub_->publish(ros2_utils::stop());
+      }
+    }
 
   private:
     std::string MAP_FRAME;
     std::string ROBOT_FRAME;
     double PLANNING_PERIOD = 0.1;
+    std::mutex state_mutex_;
     mpc_nav_core::ControlCore core_;
     std::shared_ptr<spdlog::logger> logger_;
     tf2_ros::Buffer tf_buffer_;
@@ -215,7 +240,6 @@ namespace mpc_navigation {
       }
       const auto level = parse_log_level(level_str);
       logger->set_level(level);
-      spdlog::set_level(level);
       return logger;
     }
 

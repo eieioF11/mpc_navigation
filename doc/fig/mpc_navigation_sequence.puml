@@ -1,0 +1,54 @@
+@startuml mpc_navigation_sequence
+title mpc_navigation - End-to-End Navigation Sequence
+skinparam shadowing false
+
+actor "User / WebViewer" as USER
+participant "GlobalPathPlanning\n(GlobalPlannerCore)" as GPP
+participant "SubGoalGenerator\n(SubGoalGeneratorCore)" as SGG
+participant "MPCPathPlanning\n(MpcPlannerCore)" as MPC
+participant "Control\n(ControlCore)" as CTRL
+participant "TwistSwitcher\n(twist_bridge_node)" as SW
+participant "Robot / Sim" as ROBOT
+
+== Navigation Start ==
+USER -> GPP : /goal_pose (PoseStamped)
+USER -> SGG : /goal_pose (PoseStamped)
+
+loop Global Planning Cycle (default 1.0 Hz)
+  GPP -> GPP : Rebuild TerrainMap25D\n(map_cloud + scan_cloud)
+  GPP -> GPP : evaluate_path + hysteresis\nTerrainAStar + 4-iter smooth
+  GPP -> SGG : /global_path_planning/path (Path)\n/global_path_planning/terrain_cost_map (OccupancyGrid)
+end
+
+loop Sub-Goal Cycle (default 10 Hz)
+  SGG -> SGG : Nearest point + ahead curvature\nAdaptive lookahead + LPF\nObstacle-cell skip
+  SGG -> MPC : /mpc_nav/sub_goal (PoseStamped)
+end
+
+loop Local MPC Cycle (default 10 Hz)
+  MPC -> MPC : Update local TerrainMap25D -> GridMap + ESDF\nSolve iLQR or MPPI (6-state / 3-input)
+  MPC -> CTRL : /mpc_nav/control_clock (1 kHz synced clock)\n/mpc_nav/control_command (ControlCommand)
+  MPC -> USER : /mpc/opti_path, /mpc/sample_path\n/mpc_nav/solve_time, /mpc_nav/nav_status
+end
+
+loop Control Cycle (default 50 Hz)
+  CTRL -> CTRL : ctrl_t = get_now() - cmd.stamp\nLinear interp optimal_twists\n+ Optional Drone Z PD
+  CTRL -> SW : /auto/cmd_vel (Twist)
+  SW -> ROBOT : /cmd_vel (Twist, if Auto & !EMS)
+end
+
+== Goal Reached ==
+CTRL -> CTRL : pos, angle, speed, yaw_rate < threshold
+CTRL -> SW : /auto/cmd_vel = 0 (or hover vz)
+CTRL -> MPC : service /planner/end (Trigger)
+MPC -> CTRL : control_enabled = false
+MPC -> SGG : service /mpc_nav/sub_goal_generator/end
+MPC -> GPP : service /mpc_nav/global_path_planning/end
+
+== Emergency Stop / Mode Switch ==
+opt Operator triggers E-STOP or Manual Mode
+  USER -> SW : /twist_bridge/ems (SetBool=true)\nor /twist_bridge/switch ("/manual/cmd_vel")
+  SW -> ROBOT : /cmd_vel = 0 (or /manual/cmd_vel)
+  SW -> USER : /twist_bridge/ems_state, /twist_bridge/current_topic
+end
+@enduml

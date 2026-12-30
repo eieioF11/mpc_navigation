@@ -230,8 +230,8 @@ namespace mpc_navigation {
       }
 
       timer_ = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
-        if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0), tf2::durationFromSec(1.0))) {
-          RCLCPP_WARN(get_logger(), "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
+        if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0), tf2::durationFromSec(0.0))) {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
           return;
         }
         Eigen::Vector3d start = Eigen::Vector3d::Zero();
@@ -341,7 +341,6 @@ namespace mpc_navigation {
       }
       const auto level = parse_log_level(level_str);
       logger->set_level(level);
-      spdlog::set_level(level);
       return logger;
     }
 
@@ -352,7 +351,7 @@ namespace mpc_navigation {
      */
     nav_msgs::msg::Path make_path_3d(const std::vector<mpc_nav_core::PathWaypoint3D>& waypoints) {
       nav_msgs::msg::Path path_msg;
-      const auto header = ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now());
+      const auto header = ros2_utils::make_header(MAP_FRAME, this->now());
       path_msg.header   = header;
       path_msg.poses.reserve(waypoints.size());
       for (const auto& wp : waypoints) {

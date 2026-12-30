@@ -211,16 +211,22 @@ namespace mpc_navigation {
             core_.set_target(
                 Eigen::Vector4d(msg->pose.position.x, msg->pose.position.y, msg->pose.position.z, tf2::getYaw(msg->pose.orientation)));
           });
-      map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
-          MAP_TOPIC, rclcpp::QoS(10).reliable(), [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
-            std::lock_guard<std::mutex> lock(core_mutex_);
-            core_.set_grid_map(mpc_terrain::from_occupancy_grid(*msg));
-          });
+      {
+        rclcpp::SubscriptionOptions map_sub_opts;
+        map_sub_opts.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
+        map_sub_                            = create_subscription<nav_msgs::msg::OccupancyGrid>(
+            MAP_TOPIC, rclcpp::QoS(1).transient_local().reliable(),
+            [&](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+              std::lock_guard<std::mutex> lock(core_mutex_);
+              core_.set_grid_map(mpc_terrain::from_occupancy_grid(*msg));
+            },
+            map_sub_opts);
+      }
 
       // timer
       timer_ = this->create_wall_timer(1s * PERIOD, [&]() {
-        if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0), tf2::durationFromSec(1.0))) {
-          RCLCPP_WARN(get_logger(), "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
+        if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0), tf2::durationFromSec(0.0))) {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
           return;
         }
         auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
@@ -316,7 +322,6 @@ namespace mpc_navigation {
       }
       const auto level = parse_log_level(level_str);
       logger->set_level(level);
-      spdlog::set_level(level);
       return logger;
     }
   };

@@ -229,7 +229,14 @@ namespace mpc_navigation {
 
       // subscribers
       auto rebuild_local_terrain = [this]() {
-          double cx = last_robot_x_, cy = last_robot_y_, cz = last_robot_z_, cyaw = last_robot_yaw_;
+          double cx = 0.0, cy = 0.0, cz = 0.0, cyaw = 0.0;
+          {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            cx   = last_robot_x_;
+            cy   = last_robot_y_;
+            cz   = last_robot_z_;
+            cyaw = last_robot_yaw_;
+          }
           auto map_to_base = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
           if (map_to_base) {
             const auto& tf = map_to_base.value().transform;
@@ -276,15 +283,18 @@ namespace mpc_navigation {
             CLOUD_TOPIC, rclcpp::QoS(5).best_effort(),
             [this, extract_to_map, rebuild_local_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
               const auto now_tp = std::chrono::steady_clock::now();
-              if (terrain_update_period_ > 0.0 && last_terrain_build_.time_since_epoch().count() > 0 &&
-                  std::chrono::duration<double>(now_tp - last_terrain_build_).count() < terrain_update_period_) {
-                return;
+              {
+                std::lock_guard<std::mutex> lock(cloud_mutex_);
+                if (terrain_update_period_ > 0.0 && last_terrain_build_.time_since_epoch().count() > 0 &&
+                    std::chrono::duration<double>(now_tp - last_terrain_build_).count() < terrain_update_period_) {
+                  return;
+                }
               }
               auto pts = extract_to_map(*msg);
               if (!pts) return;
-              last_terrain_build_ = now_tp;
               {
                 std::lock_guard<std::mutex> lock(cloud_mutex_);
+                last_terrain_build_ = now_tp;
                 cached_scan_points_ = std::move(pts);
               }
               rebuild_local_terrain();
@@ -298,16 +308,19 @@ namespace mpc_navigation {
               [this, extract_to_map, rebuild_local_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
                 auto pts = extract_to_map(*msg);
                 if (!pts) return;
-                bool first_map = false;
+                const auto now_tp = std::chrono::steady_clock::now();
+                bool should_build = false;
                 {
                   std::lock_guard<std::mutex> lock(cloud_mutex_);
-                  first_map          = !cached_map_points_;
-                  cached_map_points_ = std::move(pts);
+                  const bool first_map = !cached_map_points_;
+                  cached_map_points_   = std::move(pts);
+                  if (first_map || terrain_update_period_ <= 0.0 || last_terrain_build_.time_since_epoch().count() == 0 ||
+                      std::chrono::duration<double>(now_tp - last_terrain_build_).count() >= terrain_update_period_) {
+                    last_terrain_build_ = now_tp;
+                    should_build        = true;
+                  }
                 }
-                const auto now_tp = std::chrono::steady_clock::now();
-                if (first_map || terrain_update_period_ <= 0.0 || last_terrain_build_.time_since_epoch().count() == 0 ||
-                    std::chrono::duration<double>(now_tp - last_terrain_build_).count() >= terrain_update_period_) {
-                  last_terrain_build_ = now_tp;
+                if (should_build) {
                   rebuild_local_terrain();
                 }
               },
@@ -315,7 +328,10 @@ namespace mpc_navigation {
       }
 
       odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-          ODOM_TOPIC, rclcpp::QoS(10), [&](nav_msgs::msg::Odometry::SharedPtr msg) { odom_vel_ = msg->twist.twist; });
+          ODOM_TOPIC, rclcpp::QoS(10), [&](nav_msgs::msg::Odometry::SharedPtr msg) {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            odom_vel_ = msg->twist.twist;
+          });
 
       goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
           TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
@@ -328,7 +344,10 @@ namespace mpc_navigation {
 
             geometry_msgs::msg::Pose target_pose = msg->pose;
             target_pose.position.z               = snapped.z;
-            control_params_.target_pose          = target_pose;
+            {
+              std::lock_guard<std::mutex> lock(state_mutex_);
+              control_params_.target_pose = target_pose;
+            }
             log_.set("x_tar", snapped.x);
             log_.set("y_tar", snapped.y);
             log_.set("theta_tar", snapped.yaw);
@@ -364,12 +383,14 @@ namespace mpc_navigation {
           stop_cmd();
           return;
         }
-        control_params_.control_enabled = false;
-
         mpc_nav_core::MpcRobotStateInput state_in;
-        state_in.vx = odom_vel_.linear.x;
-        state_in.vy = odom_vel_.linear.y;
-        state_in.wz = odom_vel_.angular.z;
+        {
+          std::lock_guard<std::mutex> lock(state_mutex_);
+          control_params_.control_enabled = false;
+          state_in.vx                     = odom_vel_.linear.x;
+          state_in.vy                     = odom_vel_.linear.y;
+          state_in.wz                     = odom_vel_.angular.z;
+        }
         auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
         if (map_to_base_link) {
           const auto& tf = map_to_base_link.value().transform;
@@ -379,8 +400,9 @@ namespace mpc_navigation {
           tf2::Quaternion q(tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w);
           double roll = 0.0, pitch = 0.0, yaw = 0.0;
           tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
-          state_in.pitch  = pitch;
-          state_in.yaw    = yaw;
+          state_in.pitch = pitch;
+          state_in.yaw   = yaw;
+          std::lock_guard<std::mutex> lock(state_mutex_);
           last_robot_x_   = state_in.x;
           last_robot_y_   = state_in.y;
           last_robot_z_   = state_in.z;
@@ -394,7 +416,7 @@ namespace mpc_navigation {
         nav_status_pub_->publish(ros2_utils::make_string("running"));
 
         const bool need_sample_markers = (sample_path_marker_pub_->get_subscription_count() > 0);
-        const rclcpp::Time stamp       = rclcpp::Clock().now();
+        const rclcpp::Time stamp       = this->now();
         const auto res                 = core_->solve(state_in, need_sample_markers);
 
         log_.set("vx", res.x_t(0));
@@ -409,11 +431,14 @@ namespace mpc_navigation {
         if (!res.valid) return;
 
         mpc_msgs::msg::ControlCommand cmd;
-        cmd.header                      = ros2_utils::make_header(ROBOT_FRAME, stamp);
-        control_params_.header          = cmd.header;
-        control_params_.control_enabled = true;
-        cmd.control_params              = control_params_;
-        cmd.optimal_twists              = make_twist_multi_array(cmd.header, res.twists);
+        cmd.header = ros2_utils::make_header(ROBOT_FRAME, stamp);
+        {
+          std::lock_guard<std::mutex> lock(state_mutex_);
+          control_params_.header          = cmd.header;
+          control_params_.control_enabled = true;
+          cmd.control_params              = control_params_;
+        }
+        cmd.optimal_twists = make_twist_multi_array(cmd.header, res.twists);
         command_pub_->publish(cmd);
 
         if (core_->kinematic_model().is_ackermann() && steering_angle_pub_) {
@@ -489,6 +514,7 @@ namespace mpc_navigation {
     rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr sub_goal_end_srv_;
     rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr global_planner_end_srv_;
 
+    std::mutex state_mutex_;
     geometry_msgs::msg::Twist odom_vel_;
     mpc_msgs::msg::ControlParams control_params_;
 
@@ -537,7 +563,6 @@ namespace mpc_navigation {
       }
       const auto level = parse_log_level(level_str);
       logger->set_level(level);
-      spdlog::set_level(level);
       return logger;
     }
 
@@ -557,10 +582,10 @@ namespace mpc_navigation {
      * @brief Publish a DELETEALL marker to clear previously visualized sample trajectories
      */
     void clear_samples_marker() {
-      if (!sample_path_marker_pub_) return;
+      if (!rclcpp::ok() || !sample_path_marker_pub_) return;
       visualization_msgs::msg::MarkerArray markers;
       visualization_msgs::msg::Marker marker;
-      marker.header = ros2_utils::make_header(MAP_FRAME, rclcpp::Clock().now());
+      marker.header = ros2_utils::make_header(MAP_FRAME, this->now());
       marker.ns     = "sample_path";
       marker.action = visualization_msgs::msg::Marker::DELETEALL;
       markers.markers.push_back(marker);
@@ -571,9 +596,9 @@ namespace mpc_navigation {
      * @brief Publish a disabled control command and signal sub-goal and global planners to stop
      */
     void stop_cmd() {
-      if (!command_pub_) return;
+      if (!rclcpp::ok() || !command_pub_) return;
       mpc_msgs::msg::ControlCommand cmd;
-      cmd.header                         = ros2_utils::make_header(ROBOT_FRAME, rclcpp::Clock().now());
+      cmd.header                         = ros2_utils::make_header(ROBOT_FRAME, this->now());
       cmd.control_params.control_enabled = false;
       command_pub_->publish(cmd);
       if (USE_SUB_GOAL) {

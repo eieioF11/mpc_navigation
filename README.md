@@ -397,6 +397,20 @@ control:
 
 ---
 
+## Design Documentation
+
+Detailed architecture and per-module design specifications are available in `doc/`:
+
+- [System Overview & Architecture (`doc/00_mpc_navigation_design.md`)](doc/00_mpc_navigation_design.md)
+- [TerrainMap25D & Footprint (`doc/01_terrain_map_design.md`)](doc/01_terrain_map_design.md)
+- [Global Path Planner (`doc/02_global_planner_design.md`)](doc/02_global_planner_design.md)
+- [Sub-Goal Generator (`doc/03_sub_goal_generator_design.md`)](doc/03_sub_goal_generator_design.md)
+- [MPC Path Planner — iLQR / MPPI (`doc/04_mpc_path_planner_design.md`)](doc/04_mpc_path_planner_design.md)
+- [Control & TwistSwitcher (`doc/05_control_design.md`)](doc/05_control_design.md)
+- [WebViewer (`doc/06_web_viewer_design.md`)](doc/06_web_viewer_design.md)
+
+---
+
 ## License
 
 See [LICENSE](LICENSE) for details.
