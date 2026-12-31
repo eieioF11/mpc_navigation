@@ -5,8 +5,8 @@
 
 #include <Eigen/Dense>
 
+#include "common_utils/utility/math_utils.hpp"
 #include "mpc_navigation/core/terrain/terrain_map_25d.hpp"
-#include "mpc_navigation/core/types/math_utils.hpp"
 
 using namespace mpc_nav_core;
 
@@ -104,7 +104,7 @@ namespace {
 
     // 10 deg gentle ramp (traversable)
     {
-      const float tan10 = std::tan(static_cast<float>(math::deg_to_rad(10.0)));
+      const float tan10 = std::tan(static_cast<float>(common_utils::deg_to_rad(10.0)));
       std::vector<Eigen::Vector3f> pts;
       for (float x = -3.0f; x <= 3.0f; x += 0.05f) {
         for (float y = -3.0f; y <= 3.0f; y += 0.05f) {
@@ -122,7 +122,7 @@ namespace {
 
     // 40 deg steep ramp (non-traversable)
     {
-      const float tan40 = std::tan(static_cast<float>(math::deg_to_rad(40.0)));
+      const float tan40 = std::tan(static_cast<float>(common_utils::deg_to_rad(40.0)));
       std::vector<Eigen::Vector3f> pts;
       for (float x = -3.0f; x <= 3.0f; x += 0.05f) {
         for (float y = -3.0f; y <= 3.0f; y += 0.05f) {

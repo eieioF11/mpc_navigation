@@ -49,7 +49,7 @@ namespace {
       pts.emplace_back(x, 0.0, 0.0, 0.0);
     }
     for (double y = 0.1; y <= 3.0; y += 0.1) {
-      pts.emplace_back(1.0, y, 0.0, math::kPi * 0.5);
+      pts.emplace_back(1.0, y, 0.0, common_utils::PI * 0.5);
     }
     return pts;
   }
@@ -84,7 +84,7 @@ namespace {
     {
       SubGoalGeneratorCore gen(cfg);
       gen.set_path(make_l_turn_path());
-      gen.set_target(Eigen::Vector4d(1.0, 3.0, 0.0, math::kPi * 0.5));
+      gen.set_target(Eigen::Vector4d(1.0, 3.0, 0.0, common_utils::PI * 0.5));
       const auto out = gen.compute(Eigen::Vector3d(0.2, 0.0, 0.0), 0.1);
       check(out.valid, "L-turn sub-goal must be valid");
       check(out.effective_curvature > 0.5, "L-turn ahead curvature must be high");

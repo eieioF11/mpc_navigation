@@ -7,7 +7,7 @@
 
 #include <Eigen/Dense>
 
-#include "mpc_navigation/core/types/math_utils.hpp"
+#include "common_utils/utility/math_utils.hpp"
 
 namespace mpc_nav_core {
 
@@ -186,12 +186,13 @@ namespace mpc_nav_core {
       const double dy          = h.target.y() - robot.position.y();
       const double dz          = x_tar_z - cur_z;
       out.target_dist          = cfg_.use_3d ? std::sqrt(dx * dx + dy * dy + dz * dz) : std::hypot(dx, dy);
-      out.target_diff_angle    = std::abs(math::normalize_angle(h.target(3) - robot.yaw));
+      out.target_diff_angle    = std::abs(common_utils::normalize_angle(h.target(3) - robot.yaw));
       out.speed                = std::hypot(robot.linear_vel.x(), robot.linear_vel.y());
       out.angular_speed        = std::abs(robot.yaw_rate);
 
       if (out.target_dist < cfg_.goal_pos_range && out.target_diff_angle < cfg_.goal_angle_range_rad &&
-          math::approx_zero(out.speed, cfg_.goal_min_vel_range) && math::approx_zero(out.angular_speed, cfg_.goal_min_angular_range)) {
+          common_utils::approx_zero(out.speed, cfg_.goal_min_vel_range) &&
+          common_utils::approx_zero(out.angular_speed, cfg_.goal_min_angular_range)) {
         horizon_.reset();
         out.goal_reached    = true;
         out.command_cleared = true;

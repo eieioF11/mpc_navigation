@@ -38,7 +38,6 @@
 #include "common_utils/common_utils.hpp"
 // pure C++ core + ROS adapters
 #include "mpc_navigation/core/local_planner/mpc_planner_core.hpp"
-#include "mpc_navigation/core/types/math_utils.hpp"
 #include "mpc_navigation/ros/footprint_ros_param.hpp"
 #include "mpc_navigation/ros/terrain_ros_adapter.hpp"
 
@@ -714,7 +713,7 @@ namespace mpc_navigation {
         marker.scale.x            = 0.01;
         marker.color.a            = 0.3f;
         marker.color.g            = 0.5f;
-        const double s            = mpc_nav_core::math::transform_range<double>(cost[i], min_cost, max_cost, 0.0, 1.0);
+        const double s            = common_utils::transform_range_clamped<double>(cost[i], min_cost, max_cost, 0.0, 1.0);
         marker.color.r            = static_cast<float>(1.0 - s);
         marker.color.b            = static_cast<float>(s);
         marker.points.reserve(sample_path[i].size());

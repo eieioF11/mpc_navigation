@@ -261,7 +261,7 @@ mpc_navigation/
 │   │   │   ├── sub_goal/              # sub_goal_generator_core.hpp
 │   │   │   ├── local_planner/         # mpc_planner_core.hpp, motion_model.hpp, ilqr.hpp, mppi.hpp, ...
 │   │   │   ├── control/               # control_core.hpp
-│   │   │   └── types/                 # grid_map.hpp, math_utils.hpp
+│   │   │   └── types/                 # grid_map.hpp（数学ユーティリティは common_utils/utility/math_utils.hpp を共有）
 │   │   ├── ros/                       # PointCloud2 / OccupancyGrid / Footprint パラメータ変換
 │   │   └── viewer/                    # web_viewer_component.hpp, web_viewer_server.hpp, web_viewer_system.hpp
 │   ├── test/                          # ROS 非依存 CTest 単体テスト (5 スイート)

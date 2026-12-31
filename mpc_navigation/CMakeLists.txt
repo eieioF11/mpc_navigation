@@ -28,6 +28,36 @@ target_include_directories(mpc_navigation_core INTERFACE
 )
 target_link_libraries(mpc_navigation_core INTERFACE Eigen3::Eigen)
 
+# Resolve common_utils::common_utils_core (supports ROS 2 colcon, standalone CMake install, or sibling checkout)
+set(MPC_NAV_USE_COMMON_UTILS_TARGET FALSE)
+if(NOT TARGET common_utils::common_utils_core)
+  find_package(common_utils QUIET)
+endif()
+
+if(TARGET common_utils::common_utils_core)
+  target_link_libraries(mpc_navigation_core INTERFACE common_utils::common_utils_core)
+  set(MPC_NAV_USE_COMMON_UTILS_TARGET TRUE)
+else()
+  set(COMMON_UTILS_INCLUDE_DIR "" CACHE PATH "Path to common_utils/include (for standalone pure-CMake builds)")
+  if(NOT COMMON_UTILS_INCLUDE_DIR)
+    foreach(_cand
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../ros2_common_tools/common_utils/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../../ros2_common_tools/common_utils/include"
+    )
+      if(EXISTS "${_cand}/common_utils/utility/math_utils.hpp")
+        get_filename_component(COMMON_UTILS_INCLUDE_DIR "${_cand}" ABSOLUTE)
+        break()
+      endif()
+    endforeach()
+  endif()
+  if(NOT EXISTS "${COMMON_UTILS_INCLUDE_DIR}/common_utils/utility/math_utils.hpp")
+    message(FATAL_ERROR "Could not locate common_utils/utility/math_utils.hpp. Install common_utils or pass -DCOMMON_UTILS_INCLUDE_DIR=<path>.")
+  endif()
+  target_include_directories(mpc_navigation_core INTERFACE
+    $<BUILD_INTERFACE:${COMMON_UTILS_INCLUDE_DIR}>
+  )
+endif()
+
 if(MPC_NAV_USE_OPENMP AND OpenMP_CXX_FOUND)
   target_link_libraries(mpc_navigation_core INTERFACE OpenMP::OpenMP_CXX)
 endif()
@@ -136,7 +166,7 @@ if(MPC_NAV_BUILD_ROS2 AND ament_cmake_FOUND)
     EXPORT export_mpc_navigation_core
   )
   ament_export_targets(export_mpc_navigation_core HAS_LIBRARY_TARGET)
-  ament_export_dependencies(Eigen3)
+  ament_export_dependencies(Eigen3 common_utils)
   if(MPC_NAV_USE_OPENMP AND OpenMP_CXX_FOUND)
     ament_export_dependencies(OpenMP)
   endif()

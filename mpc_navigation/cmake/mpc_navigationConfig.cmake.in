@@ -3,6 +3,10 @@
 include(CMakeFindDependencyMacro)
 find_dependency(Eigen3 NO_MODULE)
 
+if(@MPC_NAV_USE_COMMON_UTILS_TARGET@)
+  find_dependency(common_utils)
+endif()
+
 if(@MPC_NAV_USE_OPENMP@ AND @OpenMP_CXX_FOUND@)
   find_dependency(OpenMP)
 endif()

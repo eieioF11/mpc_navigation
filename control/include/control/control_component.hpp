@@ -67,7 +67,7 @@ namespace mpc_navigation {
       cfg.altitude_kd             = param<double>("control.altitude_kd", 0.35);
       cfg.max_vz                  = param<double>("control.max_vz", 0.8);
       cfg.goal_pos_range          = param<double>("control.goal.pos_range", 0.01);
-      cfg.goal_angle_range_rad    = mpc_nav_core::math::deg_to_rad(param<double>("control.goal.angle_range", 0.1));
+      cfg.goal_angle_range_rad    = common_utils::deg_to_rad(param<double>("control.goal.angle_range", 0.1));
       cfg.goal_min_vel_range      = param<double>("control.goal.min_vel_range", 0.001);
       cfg.goal_min_angular_range  = param<double>("control.goal.min_angular_range", 0.001);
       // Preserve parameter declarations for YAML compatibility

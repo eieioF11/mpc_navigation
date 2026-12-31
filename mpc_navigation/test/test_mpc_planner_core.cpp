@@ -125,7 +125,7 @@ namespace {
       st.wz             = core.kinematic_model().control_to_twist(out.controls[0])(2);
       st.x              = x_next(3);
       st.y              = x_next(4);
-      st.yaw            = math::normalize_angle(x_next(5));
+      st.yaw            = common_utils::normalize_angle(x_next(5));
     }
 
     const double final_dist = std::hypot(2.0 - st.x, 0.5 - st.y);

@@ -10,7 +10,7 @@
 #include <Eigen/Dense>
 
 #include "mpc_navigation/core/types/grid_map.hpp"
-#include "mpc_navigation/core/types/math_utils.hpp"
+#include "common_utils/utility/math_utils.hpp"
 
 namespace mpc_nav_core {
 
@@ -242,8 +242,8 @@ namespace mpc_nav_core {
         const double alpha   = std::clamp(dt / (dt + cfg_.smoothing_tau), 0.05, 1.0);
         Eigen::Vector4d prev = smoothed_sub_goal_.value();
         x_tar.head<3>()      = prev.head<3>() + alpha * (x_tar.head<3>() - prev.head<3>());
-        const double dyaw    = math::normalize_angle(x_tar(3) - prev(3));
-        x_tar(3)             = math::normalize_angle(prev(3) + alpha * dyaw);
+        const double dyaw    = common_utils::normalize_angle(x_tar(3) - prev(3));
+        x_tar(3)             = common_utils::normalize_angle(prev(3) + alpha * dyaw);
       }
       smoothed_sub_goal_ = x_tar;
 

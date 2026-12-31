@@ -20,7 +20,7 @@
 #include "mpc_navigation/core/local_planner/base_path_planner.hpp"
 #include "mpc_navigation/core/local_planner/param.hpp"
 #include "mpc_navigation/core/types/grid_map.hpp"
-#include "mpc_navigation/core/types/math_utils.hpp"
+#include "common_utils/utility/math_utils.hpp"
 
 namespace mpc_nav_core {
 
@@ -153,7 +153,7 @@ namespace mpc_nav_core {
     inline void angle_normalize(state_t& x) const {
       if (!param_.angle_normalization) return;
       for (const size_t index : angle_index_) {
-        x(static_cast<Eigen::Index>(index)) = math::normalize_angle(x(static_cast<Eigen::Index>(index)));
+        x(static_cast<Eigen::Index>(index)) = common_utils::normalize_angle(x(static_cast<Eigen::Index>(index)));
       }
     }
 
@@ -700,7 +700,7 @@ namespace mpc_nav_core {
         }
 
         if (is_ackermann_) {
-          const Scalar yaw_err = std::abs(math::normalize_angle(x_tar(iyaw) - x_t(iyaw)));
+          const Scalar yaw_err = std::abs(common_utils::normalize_angle(x_tar(iyaw) - x_t(iyaw)));
           if (dist_g < enter_dist && (!align_yaw || yaw_err < yaw_tol)) {
             std::fill(u_.begin(), u_.end(), control_t::Zero());
             std::fill(u_pre_.begin(), u_pre_.end(), control_t::Zero());
@@ -730,7 +730,7 @@ namespace mpc_nav_core {
             in_terminal_zone_ = false;
           }
           if (in_terminal_zone_) {
-            const Scalar yaw_err = math::normalize_angle(x_tar(iyaw) - x_t(iyaw));
+            const Scalar yaw_err = common_utils::normalize_angle(x_tar(iyaw) - x_t(iyaw));
             const bool yaw_done  = !align_yaw || (std::abs(yaw_err) < yaw_tol);
             if (yaw_done) {
               std::fill(u_.begin(), u_.end(), control_t::Zero());
@@ -744,7 +744,7 @@ namespace mpc_nav_core {
               const Scalar kp = static_cast<Scalar>(2.0);
               state_t x_sim   = x_t;
               for (size_t t = 0; t < T; ++t) {
-                const Scalar e = math::normalize_angle(x_tar(iyaw) - x_sim(iyaw));
+                const Scalar e = common_utils::normalize_angle(x_tar(iyaw) - x_sim(iyaw));
                 control_t u_k  = control_t::Zero();
                 if (std::abs(e) >= static_cast<Scalar>(0.5) * yaw_tol) {
                   u_k(2) = std::clamp(kp * e, VEL_MIN[2], VEL_MAX[2]);

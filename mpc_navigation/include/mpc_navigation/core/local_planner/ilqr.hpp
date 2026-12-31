@@ -19,7 +19,7 @@
 #include "mpc_navigation/core/local_planner/base_path_planner.hpp"
 #include "mpc_navigation/core/local_planner/param.hpp"
 #include "mpc_navigation/core/types/grid_map.hpp"
-#include "mpc_navigation/core/types/math_utils.hpp"
+#include "common_utils/utility/math_utils.hpp"
 
 namespace mpc_nav_core {
 
@@ -244,7 +244,7 @@ namespace mpc_nav_core {
         }
 
         if (is_ackermann_) {
-          const Scalar yaw_err = math::normalize_angle(x_tar(iyaw) - x_t(iyaw));
+          const Scalar yaw_err = common_utils::normalize_angle(x_tar(iyaw) - x_t(iyaw));
           const bool yaw_done  = !align_final_yaw || (std::abs(yaw_err) < yaw_stop_tol);
           if (dist < enter_dist && yaw_done) {
             std::fill(u_bar_.begin(), u_bar_.end(), control_t::Zero());
@@ -263,7 +263,7 @@ namespace mpc_nav_core {
           }
           if (dist < std::max(static_cast<Scalar>(1.5), static_cast<Scalar>(2.0) * min_r) && VEL_MIN[0] < static_cast<Scalar>(-1e-3)) {
             const Scalar heading     = std::atan2(dy, dx);
-            const Scalar abs_err_fwd = std::abs(math::normalize_angle(heading - x_t(iyaw)));
+            const Scalar abs_err_fwd = std::abs(common_utils::normalize_angle(heading - x_t(iyaw)));
             if (!reverse_mode_ && abs_err_fwd > kRevEnterAngle) {
               reverse_mode_ = true;
             } else if (reverse_mode_ && abs_err_fwd < kRevExitAngle) {
@@ -281,7 +281,7 @@ namespace mpc_nav_core {
 
           if (in_terminal_zone_) {
             reverse_mode_        = false;
-            const Scalar yaw_err = math::normalize_angle(x_tar(iyaw) - x_t(iyaw));
+            const Scalar yaw_err = common_utils::normalize_angle(x_tar(iyaw) - x_t(iyaw));
             const bool yaw_done  = !align_final_yaw || (std::abs(yaw_err) < yaw_stop_tol);
             if (yaw_done) {
               std::fill(u_bar_.begin(), u_bar_.end(), control_t::Zero());
@@ -296,7 +296,7 @@ namespace mpc_nav_core {
               const Scalar kp = static_cast<Scalar>(2.0);
               state_t x_sim   = x_t;
               for (size_t k = 0; k < N; ++k) {
-                const Scalar e = math::normalize_angle(x_tar(iyaw) - x_sim(iyaw));
+                const Scalar e = common_utils::normalize_angle(x_tar(iyaw) - x_sim(iyaw));
                 control_t u_k  = control_t::Zero();
                 if (std::abs(e) >= static_cast<Scalar>(0.5) * yaw_stop_tol) {
                   u_k(2) = std::clamp(kp * e, VEL_MIN[2], VEL_MAX[2]);
@@ -313,7 +313,7 @@ namespace mpc_nav_core {
           } else {
             Scalar heading = std::atan2(dy, dx);
             if (dist < reverse_dist && VEL_MIN[0] < static_cast<Scalar>(-1e-3)) {
-              const Scalar abs_err_fwd = std::abs(math::normalize_angle(heading - x_t(iyaw)));
+              const Scalar abs_err_fwd = std::abs(common_utils::normalize_angle(heading - x_t(iyaw)));
               if (!reverse_mode_ && abs_err_fwd > kRevEnterAngle) {
                 reverse_mode_ = true;
               } else if (reverse_mode_ && abs_err_fwd < kRevExitAngle) {
@@ -323,7 +323,7 @@ namespace mpc_nav_core {
               reverse_mode_ = false;
             }
             if (reverse_mode_) {
-              heading = math::normalize_angle(heading + kPi);
+              heading = common_utils::normalize_angle(heading + kPi);
             }
             x_tar(iyaw) = heading;
 
@@ -699,7 +699,7 @@ namespace mpc_nav_core {
     inline void angle_normalize(state_t& x) const {
       if (!param_.angle_normalization) return;
       for (const size_t idx : angle_index_) {
-        x(static_cast<Eigen::Index>(idx)) = math::normalize_angle(x(static_cast<Eigen::Index>(idx)));
+        x(static_cast<Eigen::Index>(idx)) = common_utils::normalize_angle(x(static_cast<Eigen::Index>(idx)));
       }
     }
 
@@ -1053,8 +1053,8 @@ namespace mpc_nav_core {
           u_k(0) = std::clamp(dir * std::min(d, v_scale * max_v), VEL_MIN[0], VEL_MAX[0]);
         } else {
           Scalar tgt_yaw = std::atan2(dy, dx);
-          if (reverse_mode_) tgt_yaw = math::normalize_angle(tgt_yaw + static_cast<Scalar>(3.14159265358979323846));
-          const Scalar e_yaw = math::normalize_angle(tgt_yaw - x_sim(iyaw));
+          if (reverse_mode_) tgt_yaw = common_utils::normalize_angle(tgt_yaw + static_cast<Scalar>(3.14159265358979323846));
+          const Scalar e_yaw = common_utils::normalize_angle(tgt_yaw - x_sim(iyaw));
           u_k(2)             = std::clamp(static_cast<Scalar>(1.6) * e_yaw, VEL_MIN[2], VEL_MAX[2]);
           const Scalar align = std::max(static_cast<Scalar>(0.15), std::cos(e_yaw));
           u_k(0)             = std::clamp(dir * std::min(static_cast<Scalar>(0.6) * d, v_scale * max_v) * align, VEL_MIN[0], VEL_MAX[0]);
@@ -1098,14 +1098,14 @@ namespace mpc_nav_core {
           u_k(0)             = std::clamp(v_cmd, VEL_MIN[0], VEL_MAX[0]);
           u_k(2)             = std::clamp(steer_bias, VEL_MIN[2], VEL_MAX[2]);
         } else if (use_reverse_follow && v_rev_mag > static_cast<Scalar>(1e-3)) {
-          const Scalar alpha_rev = math::normalize_angle(std::atan2(dy, dx) - (x_sim(iyaw) + kPi));
+          const Scalar alpha_rev = common_utils::normalize_angle(std::atan2(dy, dx) - (x_sim(iyaw) + kPi));
           const Scalar ld        = std::max(static_cast<Scalar>(0.45), d);
           const Scalar delta     = std::atan2(-static_cast<Scalar>(2.0) * wheelbase_ * std::sin(alpha_rev), ld);
           const Scalar v_mag     = std::min(static_cast<Scalar>(0.75) * d, static_cast<Scalar>(0.75) * v_rev_mag);
           u_k(0)                 = std::clamp(-v_mag, VEL_MIN[0], static_cast<Scalar>(0.0));
           u_k(2)                 = std::clamp(delta, VEL_MIN[2], VEL_MAX[2]);
         } else {
-          const Scalar alpha = math::normalize_angle(std::atan2(dy, dx) - x_sim(iyaw));
+          const Scalar alpha = common_utils::normalize_angle(std::atan2(dy, dx) - x_sim(iyaw));
           const Scalar ld    = std::max(static_cast<Scalar>(0.45), d);
           const Scalar delta = std::atan2(static_cast<Scalar>(2.0) * wheelbase_ * std::sin(alpha), ld);
           const Scalar v_mag = std::min(static_cast<Scalar>(0.75) * d, static_cast<Scalar>(0.75) * v_fwd_max);
