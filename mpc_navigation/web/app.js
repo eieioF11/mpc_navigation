@@ -125,6 +125,8 @@
       points: [[0.45, 0.38], [0.45, -0.38], [-0.45, -0.38], [-0.45, 0.38]],
     },
     hasPose: false,
+    poseReady: false,
+    poseReason: "no_localization_source",
     mapPose: identityMat4(),
     robotPos: [0, 0, 0],
     robotYaw: 0,
@@ -2115,6 +2117,16 @@
     autoBtn.classList.toggle("active", tw.mode !== "manual");
     manualBtn.classList.toggle("active", tw.mode === "manual");
 
+    // Auto-show joystick when entering MANUAL mode, auto-hide when switching to AUTO
+    if (tw.mode !== state.joystick.lastTwistMode) {
+      state.joystick.lastTwistMode = tw.mode;
+      if (tw.mode === "manual" && !state.joystick.open) {
+        setJoystickOpen(true);
+      } else if (tw.mode !== "manual" && state.joystick.open) {
+        setJoystickOpen(false);
+      }
+    }
+
     // Inactive twist output conflict warning (MANUAL w/ /auto/cmd_vel active, or AUTO w/ /manual/cmd_vel active)
     const warnBanner = document.getElementById("twist-warn-banner");
     const warnText = document.getElementById("twist-warn-text");
@@ -2345,7 +2357,6 @@
   function setJoystickOpen(open) {
     state.joystick.open = Boolean(open);
     document.getElementById("joystick-overlay").classList.toggle("hidden", !state.joystick.open);
-    document.getElementById("btn-joystick-toggle").classList.toggle("active", state.joystick.open);
     if (state.joystick.open) {
       updateTwistControlUi();
       restoreJoystickPosition();
@@ -2363,8 +2374,10 @@
   }
 
   function switchTwistMode(mode) {
-    if (mode !== "manual") {
-      stopJoystickNow(false);
+    if (mode === "manual") {
+      setJoystickOpen(true);
+    } else {
+      setJoystickOpen(false);
     }
     sendServerAction("twist_switch", { source: mode });
   }
@@ -2388,9 +2401,6 @@
   document.getElementById("btn-twist-auto").addEventListener("click", () => switchTwistMode("auto"));
   document.getElementById("btn-twist-manual").addEventListener("click", () => switchTwistMode("manual"));
 
-  document.getElementById("btn-joystick-toggle").addEventListener("click", () => {
-    setJoystickOpen(!state.joystick.open);
-  });
   document.getElementById("btn-joystick-close").addEventListener("click", () => {
     setJoystickOpen(false);
   });
@@ -2641,6 +2651,7 @@
     syncHorizonOverlayVisibility();
     syncAltitudeDockVisibility();
     syncDataLogTimers();
+    updatePoseLockUi();
     resizeAllCanvases();
   }
 
@@ -3320,6 +3331,15 @@
         break;
       case "pose":
         state.hasPose = Boolean(msg.has_pose);
+        if (typeof msg.pose_ready === "boolean") {
+          state.poseReady = msg.pose_ready;
+        } else {
+          state.poseReady = state.hasPose;
+        }
+        if (typeof msg.pose_reason === "string") {
+          state.poseReason = msg.pose_reason;
+        }
+        updatePoseLockUi();
         state.tfSource = msg.source || "waiting...";
         if (typeof msg.aerial_mode === "boolean") {
           const prevAerial = state.aerialMode;
@@ -3526,8 +3546,9 @@
   // =========================================================================
   const CURRENT_VIEWER_ID = "mpc_navigation";
   const DEFAULT_VIEWERS = [
-    { id: "simple_slam",    label: "simple_slam",    description: "SLAM / Mapping",   defaultPort: 8080 },
-    { id: "mpc_navigation", label: "mpc_navigation", description: "Navigation / MPC", defaultPort: 8081 },
+    { id: "simple_slam",         label: "simple_slam",         description: "SLAM / Mapping",             defaultPort: 8080 },
+    { id: "mpc_navigation",      label: "mpc_navigation",      description: "Navigation / MPC",           defaultPort: 8081 },
+    { id: "simple_localization", label: "simple_localization", description: "Localization / Initial Pose", defaultPort: 8082 },
   ];
 
   function buildViewerUrl(port) {
@@ -3564,6 +3585,8 @@
         current: isCurrent,
         status,
         rosConfirmed: Boolean(ros && ros.online),
+        launchRunning: Boolean(ros && ros.launch_running),
+        launchFile: (ros && ros.launch_file) || "",
       };
     };
 
@@ -3643,8 +3666,14 @@
 
     for (const v of entries) {
       const url = buildViewerUrl(v.port);
+      const isSlamRun = (v.id === "simple_slam") && (v.launchRunning || state.system.activeMode === "slam");
+      const isLocRun = (v.id === "simple_localization") && (v.launchRunning || state.system.activeMode === "localization");
       const row = document.createElement("div");
-      row.className = "viewer-item" + (v.current ? " current" : "") + (v.status === "offline" ? " offline" : "");
+      row.className = "viewer-item"
+        + (v.current ? " current" : "")
+        + (v.status === "offline" ? " offline" : "")
+        + (isSlamRun ? " running-slam" : "")
+        + (isLocRun ? " running-loc" : "");
 
       const mainBtn = document.createElement("button");
       mainBtn.type = "button";
@@ -3664,6 +3693,20 @@
       name.className = "viewer-item-name";
       name.textContent = v.label;
 
+      head.appendChild(name);
+
+      if (isSlamRun) {
+        const runBadge = document.createElement("span");
+        runBadge.className = "viewer-badge running-slam";
+        runBadge.textContent = "実行中";
+        head.appendChild(runBadge);
+      } else if (isLocRun) {
+        const runBadge = document.createElement("span");
+        runBadge.className = "viewer-badge running-loc";
+        runBadge.textContent = "実行中";
+        head.appendChild(runBadge);
+      }
+
       const badge = document.createElement("span");
       if (v.current) {
         badge.className = "viewer-badge current";
@@ -3679,12 +3722,11 @@
         badge.textContent = "Offline";
       }
 
-      head.appendChild(name);
       head.appendChild(badge);
 
       const meta = document.createElement("div");
       meta.className = "viewer-item-meta";
-      meta.textContent = `${v.description} • :${v.port}`;
+      meta.textContent = `${v.description} • :${v.port}` + ((isSlamRun || isLocRun) && v.launchFile ? ` • ${v.launchFile}` : "");
 
       info.appendChild(head);
       info.appendChild(meta);
@@ -3824,6 +3866,24 @@
       if (state.system.memHistory.length > 60) state.system.memHistory.shift();
       updateSysmonUi();
     }
+
+    if (typeof msg.active_mode === "string") {
+      state.system.activeMode = msg.active_mode;
+      const badge = document.getElementById("active-mode-badge");
+      const lbl = document.getElementById("active-mode-label");
+      if (badge && lbl) {
+        const m = msg.active_mode;
+        badge.className = "active-mode-badge " + (m === "slam" ? "slam" : (m === "localization" ? "localization" : "idle"));
+        lbl.textContent = m === "slam" ? "SLAM 実行中" : (m === "localization" ? "Localization 実行中" : "待機中");
+      }
+    }
+    if (typeof msg.pose_ready === "boolean") {
+      state.poseReady = msg.pose_ready;
+    }
+    if (typeof msg.pose_reason === "string") {
+      state.poseReason = msg.pose_reason;
+    }
+    updatePoseLockUi();
 
     if (Array.isArray(msg.viewers)) {
       const map = new Map();
@@ -4262,6 +4322,10 @@
 
     if (e.key === "g" || e.key === "G") {
       if (state.activeTab === "nav3d" || state.activeTab === "grid") {
+        if (!state.poseReady) {
+          showToast("自己位置が確定していないためゴールを指定できません。", "error");
+          return;
+        }
         setGoalMode(!state.goalMode);
       }
     }
@@ -6887,6 +6951,76 @@
 
     requestAnimationFrame(tick);
   }
+
+  function updatePoseLockUi() {
+    const overlay = document.getElementById("pose-lock-overlay");
+    const titleEl = document.getElementById("pose-lock-title");
+    const subEl = document.getElementById("pose-lock-sub");
+    const btnSlam = document.getElementById("btn-pose-goto-slam");
+    const btnLoc = document.getElementById("btn-pose-goto-loc");
+    const btnSetGoal = document.getElementById("btn-set-goal-mode");
+    const btnGoalXy = document.getElementById("btn-goal-popover");
+
+    const ready = Boolean(state.poseReady);
+    const onMapTab = (state.activeTab === "nav3d" || state.activeTab === "grid");
+
+    if (btnSetGoal) btnSetGoal.disabled = !ready;
+    if (btnGoalXy) btnGoalXy.disabled = !ready;
+    if (!ready && state.goalMode) {
+      setGoalMode(false);
+    }
+    if (!ready) {
+      const popGoal = document.getElementById("popover-goal");
+      if (popGoal) popGoal.classList.add("hidden");
+    }
+
+    if (!overlay) return;
+    if (ready || !onMapTab) {
+      overlay.classList.add("hidden");
+      return;
+    }
+
+    const reason = state.poseReason || "no_localization_source";
+    if (reason === "localization_no_map") {
+      if (titleEl) titleEl.textContent = "事前地図が読み込まれていません";
+      if (subEl) subEl.textContent = "Localization 画面で事前地図を読み込み、初期位置合わせを完了してから自律移動を開始してください。";
+      if (btnSlam) btnSlam.className = "solid-btn";
+      if (btnLoc) btnLoc.className = "solid-btn primary";
+    } else if (reason === "localization_uninitialized") {
+      if (titleEl) titleEl.textContent = "初期位置合わせが未完了です";
+      if (subEl) subEl.textContent = "Localization 画面で初期位置合わせ（PF）を完了してから自律移動を開始してください。";
+      if (btnSlam) btnSlam.className = "solid-btn";
+      if (btnLoc) btnLoc.className = "solid-btn primary";
+    } else if (reason === "slam_waiting_tf") {
+      if (titleEl) titleEl.textContent = "SLAM の自己位置を待機中";
+      if (subEl) subEl.textContent = "SLAM からの自己位置（map -> base_link）が確定するまで自律移動を開始できません。SLAM 画面で状態を確認してください。";
+      if (btnSlam) btnSlam.className = "solid-btn primary";
+      if (btnLoc) btnLoc.className = "solid-btn";
+    } else {
+      if (titleEl) titleEl.textContent = "自己位置が確定していません";
+      if (subEl) subEl.textContent = "SLAM または Localization が起動していないか自己位置が未確定です。どちらかの画面へ移動して起動・位置合わせを行ってください。";
+      if (btnSlam) btnSlam.className = "solid-btn primary";
+      if (btnLoc) btnLoc.className = "solid-btn primary";
+    }
+    overlay.classList.remove("hidden");
+  }
+
+  (function bindPoseLockButtons() {
+    const btnSlam = document.getElementById("btn-pose-goto-slam");
+    const btnLoc = document.getElementById("btn-pose-goto-loc");
+    if (btnSlam) {
+      btnSlam.addEventListener("click", () => {
+        const peer = state.system.viewers.rosPeers.get("simple_slam");
+        window.location.href = buildViewerUrl((peer && peer.port) || 8080);
+      });
+    }
+    if (btnLoc) {
+      btnLoc.addEventListener("click", () => {
+        const peer = state.system.viewers.rosPeers.get("simple_localization");
+        window.location.href = buildViewerUrl((peer && peer.port) || 8082);
+      });
+    }
+  })();
 
   // Boot
   buildViewTabs();

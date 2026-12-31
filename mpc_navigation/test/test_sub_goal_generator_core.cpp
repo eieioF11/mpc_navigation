@@ -101,13 +101,13 @@ namespace {
     cfg.target_distance = 1.0;
     cfg.smoothing_tau   = 0.0;
 
-    GridMap gm(50, 20);
+    ext::GridMap gm(50, 20);
     gm.info.resolution = 0.2;
     gm.info.origin     = Eigen::Vector3d(-1.0, -2.0, 0.0);
     std::fill(gm.data.begin(), gm.data.end(), static_cast<int8_t>(0));
     // Place an obstacle at x=1.0, y=0.0
     const Eigen::Vector2d gp = gm.get_grid_pos(1.0, 0.0);
-    gm.set(gp, GridMap::WALL_VALUE);
+    gm.set(gp, ext::GridMap::WALL_VALUE);
 
     SubGoalGeneratorCore gen(cfg);
     gen.set_grid_map(gm);

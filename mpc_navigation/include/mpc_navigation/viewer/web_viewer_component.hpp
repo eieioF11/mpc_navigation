@@ -427,14 +427,25 @@ namespace mpc_navigation {
             int port       = extractJsonIntField(msg->data, "port", 0);
             if (id.empty() || id == "mpc_navigation" || port <= 0 || port > 65535) return;
             peer_viewer_info_t info;
-            info.id          = id;
-            info.label       = extractJsonStringField(msg->data, "label");
-            info.description = extractJsonStringField(msg->data, "description");
+            info.id             = id;
+            info.label          = extractJsonStringField(msg->data, "label");
+            info.description    = extractJsonStringField(msg->data, "description");
             if (info.label.empty()) info.label = id;
-            info.port      = static_cast<uint16_t>(port);
-            info.last_seen = std::chrono::steady_clock::now();
+            info.port           = static_cast<uint16_t>(port);
+            info.launch_running = extractJsonBoolField(msg->data, "launch_running", false);
+            info.launch_file    = extractJsonStringField(msg->data, "launch_file");
+            info.last_seen      = std::chrono::steady_clock::now();
             std::lock_guard<std::mutex> lock(peer_mtx_);
             peer_viewers_[id] = std::move(info);
+          });
+
+      loc_status_sub_ = this->create_subscription<std_msgs::msg::String>(
+          "/simple_localization/status", rclcpp::QoS(10), [this](const std_msgs::msg::String::SharedPtr msg) {
+            if (!msg) return;
+            std::lock_guard<std::mutex> lock(nav_mtx_);
+            loc_initialized_      = extractJsonBoolField(msg->data, "initialized", false);
+            loc_map_loaded_       = extractJsonBoolField(msg->data, "map_loaded", false);
+            last_loc_status_time_ = std::chrono::steady_clock::now();
           });
 
       auto pose_period       = std::chrono::milliseconds(static_cast<int>(1000.0 / std::max(1.0, pose_rate_hz)));
@@ -450,6 +461,12 @@ namespace mpc_navigation {
         RCLCPP_INFO(this->get_logger(), "mpc_navigation Web Viewer ready! Open http://<host-ip>:%u in browser (web_root=%s)",
                     server_cfg.port, server_cfg.web_root.c_str());
       }
+
+      this->get_node_base_interface()->get_context()->add_pre_shutdown_callback([this]() {
+        shutting_down_ = true;
+        rosbag_proc_.stop(3000);
+        nav_proc_.stop(3000);
+      });
     }
 
     /**
@@ -490,7 +507,9 @@ namespace mpc_navigation {
       std::string id;
       std::string label;
       std::string description;
-      uint16_t port = 0;
+      uint16_t port       = 0;
+      bool launch_running = false;
+      std::string launch_file;
       std::chrono::steady_clock::time_point last_seen;
     };
     std::mutex peer_mtx_;
@@ -620,6 +639,14 @@ namespace mpc_navigation {
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr data_log_topic_sub_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr viewer_registry_pub_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr viewer_registry_sub_;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr loc_status_sub_;
+    std::string active_mode_ = "none";
+    bool loc_initialized_    = false;
+    bool loc_map_loaded_     = false;
+    std::chrono::steady_clock::time_point last_loc_status_time_{};
+    int64_t last_tf_stamp_ns_ = -1;
+    std::chrono::steady_clock::time_point last_tf_update_wall_{};
+    bool has_live_tf_ = false;
     rclcpp::TimerBase::SharedPtr pose_timer_;
     rclcpp::TimerBase::SharedPtr system_timer_;
     rclcpp::TimerBase::SharedPtr data_log_stream_timer_;
@@ -753,12 +780,75 @@ namespace mpc_navigation {
     }
 
     /**
+     * @brief Evaluate whether robot localization pose is confirmed and ready for autonomous navigation
+     * @param reason_out Output machine-readable reason code when pose is not ready
+     * @return True if pose is confirmed and navigation can start
+     */
+    bool evaluatePoseReadiness(std::string& reason_out) {
+      std::string mode;
+      bool has_live_tf = false;
+      bool loc_inited  = false;
+      bool loc_map     = false;
+      bool loc_fresh   = false;
+      {
+        const auto now_sc = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(nav_mtx_);
+        mode        = active_mode_;
+        has_live_tf = has_live_tf_ && last_tf_update_wall_.time_since_epoch().count() > 0 &&
+                      std::chrono::duration<double>(now_sc - last_tf_update_wall_).count() <= 3.0;
+        loc_fresh   = last_loc_status_time_.time_since_epoch().count() > 0 &&
+                      std::chrono::duration<double>(now_sc - last_loc_status_time_).count() <= 4.0;
+        loc_inited  = loc_fresh && loc_initialized_;
+        loc_map     = loc_fresh && loc_map_loaded_;
+      }
+
+      if (mode == "localization") {
+        if (!loc_map) {
+          reason_out = "localization_no_map";
+          return false;
+        }
+        if (!loc_inited) {
+          reason_out = "localization_uninitialized";
+          return false;
+        }
+        if (!has_live_tf) {
+          reason_out = "waiting_tf";
+          return false;
+        }
+        reason_out = "ready";
+        return true;
+      }
+
+      if (mode == "slam") {
+        if (!has_live_tf) {
+          reason_out = "slam_waiting_tf";
+          return false;
+        }
+        reason_out = "ready";
+        return true;
+      }
+
+      // mode == "none": allow external GT TF (e.g. sim_3d.launch.py) only when live TF is actively updating
+      if (!has_live_tf) {
+        reason_out = "no_localization_source";
+        return false;
+      }
+      reason_out = "ready";
+      return true;
+    }
+
+    /**
      * @brief Register navigation-related WebSocket actions such as goal setting, planner control, twist switching, E-STOP, and manual teleoperation
      */
     void registerNavigationActions() {
       // 1. ゴール位置・姿勢送信 (/goal_pose)
       server_->registerAction({"set_goal", "Set Goal", "primary", "system"},
                               [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+                                std::string pose_reason;
+                                if (!evaluatePoseReadiness(pose_reason)) {
+                                  respond(false, "自己位置が確定していないため自律移動を開始できません。SLAM または Localization で自己位置を確定してください。");
+                                  return;
+                                }
                                 bool has_x = false, has_y = false, has_z = false;
                                 double x   = extractJsonDoubleField(raw_json, "x", 0.0, &has_x);
                                 double y   = extractJsonDoubleField(raw_json, "y", 0.0, &has_y);
@@ -1536,6 +1626,33 @@ namespace mpc_navigation {
         }
       }
 
+      // Detect active backend mode (SLAM vs Localization) from peer registry + ROS graph nodes
+      bool slam_active = false;
+      bool loc_active  = false;
+      bool nav_nodes_active = nav_st.running;
+      for (const auto& pv : active_peers) {
+        if (pv.id == "simple_slam" && pv.launch_running) slam_active = true;
+        if (pv.id == "simple_localization" && pv.launch_running) loc_active = true;
+      }
+      try {
+        for (const auto& full : this->get_node_names()) {
+          std::string base = full;
+          auto slash       = base.find_last_of('/');
+          if (slash != std::string::npos) base = base.substr(slash + 1);
+          if (base == "pose_graph_optimizer" || base == "map_builder" || base == "loop_closure") slam_active = true;
+          else if (base == "map_localizer" || base == "initial_pose_estimator") loc_active = true;
+          else if (base == "mpc_path_planner_node" || base == "control_node") nav_nodes_active = true;
+        }
+      } catch (const std::exception&) {
+      }
+      const char* act_mode = slam_active ? "slam" : (loc_active ? "localization" : "none");
+      {
+        std::lock_guard<std::mutex> lock(nav_mtx_);
+        active_mode_ = act_mode;
+      }
+      std::string pose_reason;
+      const bool pose_ready = evaluatePoseReadiness(pose_reason);
+
       bool data_log_active = false;
       {
         std::lock_guard<std::mutex> lock(data_log_live_mtx_);
@@ -1547,7 +1664,10 @@ namespace mpc_navigation {
       const bool data_logger_running = isDataLoggerNodeRunning();
 
       std::ostringstream ss;
-      ss << "{\"type\":\"system_state\",\"launch_dir\":\"" << escapeJsonString(current_launch_dir) << "\",\"launch_files\":[";
+      ss << "{\"type\":\"system_state\",\"launch_dir\":\"" << escapeJsonString(current_launch_dir)
+         << "\",\"active_mode\":\"" << act_mode
+         << "\",\"pose_ready\":" << (pose_ready ? "true" : "false")
+         << ",\"pose_reason\":\"" << escapeJsonString(pose_reason) << "\",\"launch_files\":[";
       for (size_t i = 0; i < launch_files.size(); ++i) {
         if (i > 0) ss << ",";
         ss << "{\"name\":\"" << escapeJsonString(launch_files[i].name) << "\",\"path\":\"" << escapeJsonString(launch_files[i].path) << "\"}";
@@ -1581,10 +1701,14 @@ namespace mpc_navigation {
         ss << "{\"name\":\"" << escapeJsonString(kv.first) << "\",\"type\":\"" << escapeJsonString(type_name) << "\"}";
       }
       ss << "],\"viewers\":[{\"id\":\"mpc_navigation\",\"label\":\"mpc_navigation\",\"description\":\"Navigation / MPC\",\"port\":" << server_port_
-         << ",\"online\":true,\"current\":true}";
+         << ",\"online\":true,\"current\":true,\"launch_running\":" << (nav_nodes_active ? "true" : "false")
+         << ",\"launch_file\":\"" << escapeJsonString(nav_st.label) << "\"}";
       for (const auto& pv : active_peers) {
+        const bool pv_run = pv.launch_running || (pv.id == "simple_slam" && slam_active) ||
+                            (pv.id == "simple_localization" && loc_active);
         ss << ",{\"id\":\"" << escapeJsonString(pv.id) << "\",\"label\":\"" << escapeJsonString(pv.label) << "\",\"description\":\""
-           << escapeJsonString(pv.description) << "\",\"port\":" << pv.port << ",\"online\":true,\"current\":false}";
+           << escapeJsonString(pv.description) << "\",\"port\":" << pv.port << ",\"online\":true,\"current\":false,\"launch_running\":"
+           << (pv_run ? "true" : "false") << ",\"launch_file\":\"" << escapeJsonString(pv.launch_file) << "\"}";
       }
       ss << "]}";
       server_->updateSystemStateJson(ss.str());
@@ -2255,17 +2379,35 @@ namespace mpc_navigation {
         latest_pose                            = tf2::transformToEigen(t.transform).matrix().cast<float>();
         pose_source                            = map_frame_id_ + "->" + base_frame_id_;
         has_pose                               = true;
+        const int64_t stamp_ns                 = static_cast<int64_t>(t.header.stamp.sec) * 1000000000LL + static_cast<int64_t>(t.header.stamp.nanosec);
+        const auto now_sc                      = std::chrono::steady_clock::now();
         {
           std::lock_guard<std::mutex> lock(nav_mtx_);
           last_robot_pos_ = Eigen::Vector3d(t.transform.translation.x, t.transform.translation.y, t.transform.translation.z);
           last_robot_yaw_ = tf2::getYaw(t.transform.rotation);
+          if (stamp_ns == 0 || stamp_ns != last_tf_stamp_ns_) {
+            last_tf_stamp_ns_    = stamp_ns;
+            last_tf_update_wall_ = now_sc;
+            has_live_tf_         = true;
+          } else if (std::chrono::duration<double>(now_sc - last_tf_update_wall_).count() > 3.0) {
+            has_live_tf_ = false;
+            has_pose     = false;
+            pose_source  = "stale TF (" + map_frame_id_ + "->" + base_frame_id_ + ")";
+          }
         }
       } catch (const tf2::TransformException& ex) {
         if (++tf_warn_cnt_ % 200 == 1) {
           RCLCPP_DEBUG(this->get_logger(), "TF lookup failed (%s->%s): %s", map_frame_id_.c_str(), base_frame_id_.c_str(), ex.what());
         }
+        {
+          std::lock_guard<std::mutex> lock(nav_mtx_);
+          has_live_tf_ = false;
+        }
         pose_source = "waiting TF (" + map_frame_id_ + "->" + base_frame_id_ + ")";
       }
+
+      std::string pose_reason;
+      const bool pose_ready = evaluatePoseReadiness(pose_reason);
 
       if (pending_map_refresh_.exchange(false)) {
         publishFusedCloudAndTerrain(true);
@@ -2332,7 +2474,9 @@ namespace mpc_navigation {
       std::ostringstream ss;
       ss << std::fixed << std::setprecision(4);
       ss << "{\"type\":\"pose\",\"has_pose\":" << (has_pose ? "true" : "false")
-         << ",\"aerial_mode\":" << (terrain_config_.aerial_mode ? "true" : "false") << ",\"source\":\"" << escapeJsonString(pose_source)
+         << ",\"pose_ready\":" << (pose_ready ? "true" : "false")
+         << ",\"pose_reason\":\"" << escapeJsonString(pose_reason)
+         << "\",\"aerial_mode\":" << (terrain_config_.aerial_mode ? "true" : "false") << ",\"source\":\"" << escapeJsonString(pose_source)
          << "\",\"map_pose\":";
       appendMat4Json(ss, latest_pose);
       ss << ",\"nav\":{\"status\":\"" << escapeJsonString(status_copy) << "\",\"planner\":\"" << escapeJsonString(planner_copy)

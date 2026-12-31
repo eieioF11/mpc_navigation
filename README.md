@@ -142,6 +142,15 @@ ros2 launch mpc_navigation sim_3d.launch.py robot_type:=quadruped planner_type:=
 
 # Integrate with an external SLAM stack (e.g. simple_slam) by disabling GT TF and SDF map publisher
 ros2 launch mpc_navigation sim_3d.launch.py publish_gt_tf:=false publish_sim_map:=false
+
+# Unified Autonomous Navigation (Always-on 3 WebViewers: SLAM :8080, Nav :8081, Localization :8082)
+# SLAM and Localization are mutually exclusive; attempting to start one while the other is running shows a warning and lets you stop/switch safely.
+ros2 launch mpc_navigation autonomous_navigation.launch.py mode:=none robot_type:=ugv
+ros2 launch mpc_navigation autonomous_navigation.launch.py mode:=localization map_path:=~/map/<your_map_dir>/map.pcd
+
+# Unified Autonomous Navigation in Gazebo 3D Simulation
+ros2 launch mpc_navigation sim_3d_autonomous_navigation.launch.py robot_type:=ugv mode:=slam
+ros2 launch mpc_navigation sim_3d_autonomous_navigation.launch.py robot_type:=ugv mode:=localization map_path:=~/map/<your_map_dir>/map.pcd
 ```
 
 ### `sim_3d.launch.py` Arguments

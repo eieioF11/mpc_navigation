@@ -235,6 +235,9 @@ namespace mpc_navigation {
       }
       argv.push_back(nullptr);
 
+      long max_fd = ::sysconf(_SC_OPEN_MAX);
+      if (max_fd < 256 || max_fd > 65536) max_fd = 4096;
+
       pid_t child = ::fork();
       if (child < 0) {
         ::close(pipefd[0]);
@@ -260,6 +263,11 @@ namespace mpc_navigation {
         ::dup2(pipefd[1], STDOUT_FILENO);
         ::dup2(pipefd[1], STDERR_FILENO);
         if (pipefd[1] > 2) ::close(pipefd[1]);
+
+        // Close all inherited FDs (HTTP/WS listening sockets on :8080/:8081/:8082, DDS sockets, etc.)
+        for (int fd = 3; fd < static_cast<int>(max_fd); ++fd) {
+          ::close(fd);
+        }
 
         ::setenv("PYTHONUNBUFFERED", "1", 1);
         ::execvp(argv[0], argv.data());

@@ -138,14 +138,14 @@ namespace {
   void test_dynamic_planner_switching_and_obstacle_avoidance() {
     MpcPlannerCore core(make_default_mpc_config("ilqr"));
 
-    GridMap gm(40, 40);
+    ext::GridMap gm(40, 40);
     gm.info.resolution = 0.15;
     gm.info.origin     = Eigen::Vector3d(-3.0, -3.0, 0.0);
     std::fill(gm.data.begin(), gm.data.end(), static_cast<int8_t>(0));
     // Obstacle block directly between robot (0,0) and target (2.0,0)
     for (int gx = 25; gx <= 28; ++gx) {
       for (int gy = 18; gy <= 22; ++gy) {
-        gm(gx, gy) = GridMap::WALL_VALUE;
+        gm(gx, gy) = ext::GridMap::WALL_VALUE;
       }
     }
     core.set_grid_map(gm);

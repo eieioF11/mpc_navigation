@@ -260,8 +260,7 @@ mpc_navigation/
 │   │   │   ├── global_planner/        # global_planner_core.hpp, terrain_a_star.hpp
 │   │   │   ├── sub_goal/              # sub_goal_generator_core.hpp
 │   │   │   ├── local_planner/         # mpc_planner_core.hpp, motion_model.hpp, ilqr.hpp, mppi.hpp, ...
-│   │   │   ├── control/               # control_core.hpp
-│   │   │   └── types/                 # grid_map.hpp（数学ユーティリティは common_utils/utility/math_utils.hpp を共有）
+│   │   │   └── control/               # control_core.hpp（共通の math_utils / ext::GridMap は common_utils::core を利用）
 │   │   ├── ros/                       # PointCloud2 / OccupancyGrid / Footprint パラメータ変換
 │   │   └── viewer/                    # web_viewer_component.hpp, web_viewer_server.hpp, web_viewer_system.hpp
 │   ├── test/                          # ROS 非依存 CTest 単体テスト (5 スイート)

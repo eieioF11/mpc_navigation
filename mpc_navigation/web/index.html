@@ -20,6 +20,10 @@
           <span class="brand-title">mpc_navigation</span>
           <span class="brand-caret" aria-hidden="true">&#x25BE;</span>
         </button>
+        <span class="active-mode-badge idle" id="active-mode-badge" title="現在実行中の自己位置推定モード (SLAM / Localization)">
+          <span class="active-mode-dot"></span>
+          <span id="active-mode-label">待機中</span>
+        </span>
         <span class="conn-label" id="conn-label">Connecting...</span>
       </div>
 
@@ -29,9 +33,6 @@
       <!-- Top Action Controls -->
       <div class="action-strip" id="action-tabs" aria-label="Actions">
         <div class="tab-group" id="nav-quick-actions">
-          <button type="button" class="tab-action-btn" id="btn-joystick-toggle" title="Toggle Manual Joystick (/manual/cmd_vel)">
-            &#x2725; Joy
-          </button>
           <button class="tab-action-btn" id="btn-set-goal-mode" title="Click & drag on map to set goal pose (shortcut: G)">
             &#x2316; Set Goal
           </button>
@@ -264,6 +265,19 @@
 
     <!-- Main Workspace -->
     <main class="workspace">
+      <!-- Pose Not Confirmed Warning Overlay (blocks autonomous navigation until SLAM or Localization confirms pose) -->
+      <div class="pose-lock-overlay hidden" id="pose-lock-overlay" role="alertdialog" aria-modal="true" aria-labelledby="pose-lock-title">
+        <div class="pose-lock-card">
+          <div class="pose-lock-icon">&#x26A0;</div>
+          <div class="pose-lock-title" id="pose-lock-title">自己位置が確定していません</div>
+          <div class="pose-lock-sub" id="pose-lock-sub">SLAM または Localization で自己位置を確定するまで、自律移動を開始できません。</div>
+          <div class="pose-lock-actions">
+            <button type="button" class="solid-btn" id="btn-pose-goto-slam">SLAM 画面へ移動</button>
+            <button type="button" class="solid-btn primary" id="btn-pose-goto-loc">Localization 画面へ移動</button>
+          </div>
+        </div>
+      </div>
+
       <!-- Top-Left Twist Source Switcher + Round E-STOP (above PC Status JSK gauges) -->
       <div class="twist-mode-overlay" id="twist-mode-overlay" role="group" aria-label="Twist Mode & Emergency Stop">
         <div class="twist-switch-seg" id="twist-mode-pill" title="Switch Twist source (/twist_bridge/switch)">

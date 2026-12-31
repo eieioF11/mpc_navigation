@@ -9,7 +9,7 @@
 
 #include <Eigen/Dense>
 
-#include "mpc_navigation/core/types/grid_map.hpp"
+#include "common_utils/ext/grid_map.hpp"
 #include "common_utils/utility/math_utils.hpp"
 
 namespace mpc_nav_core {
@@ -115,7 +115,7 @@ namespace mpc_nav_core {
      * @brief Set the 2D occupancy/cost grid map used to skip obstacle cells during sub-goal selection
      * @param map 2D occupancy/cost grid map
      */
-    void set_grid_map(const GridMap& map) { grid_map_ = map; }
+    void set_grid_map(const ext::GridMap& map) { grid_map_ = map; }
 
     /**
      * @brief Clear the stored 2D grid map
@@ -325,7 +325,7 @@ namespace mpc_nav_core {
     std::optional<Eigen::Vector4d> target_;
     std::optional<Eigen::Vector4d> smoothed_sub_goal_;
     std::optional<double> smoothed_target_distance_;
-    std::optional<GridMap> grid_map_;
+    std::optional<ext::GridMap> grid_map_;
   };
 
 } // namespace mpc_nav_core

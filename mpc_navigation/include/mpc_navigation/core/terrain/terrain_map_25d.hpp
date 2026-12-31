@@ -9,8 +9,8 @@
 
 #include <Eigen/Dense>
 
+#include "common_utils/ext/grid_map.hpp"
 #include "mpc_navigation/core/terrain/footprint.hpp"
-#include "mpc_navigation/core/types/grid_map.hpp"
 
 namespace mpc_nav_core {
 
@@ -901,11 +901,11 @@ namespace mpc_nav_core {
     }
 
     /**
-     * @brief Convert the 2.5D terrain cost layer into a pure C++ 2D GridMap with values in [0, 100]
-     * @return GridMap containing quantized cost values and grid metadata
+     * @brief Convert the 2.5D terrain cost layer into a pure C++ 2D ext::GridMap with values in [0, 100]
+     * @return ext::GridMap containing quantized cost values and grid metadata
      */
-    GridMap to_grid_map() const {
-      MapInfo info;
+    ext::GridMap to_grid_map() const {
+      ext::map_info_t info;
       info.resolution = resolution_;
       info.width      = static_cast<uint32_t>(std::max(0, width_cells_));
       info.height     = static_cast<uint32_t>(std::max(0, height_cells_));
@@ -916,7 +916,7 @@ namespace mpc_nav_core {
         const int v = static_cast<int>(std::lround(std::clamp(cost_[i], 0.0f, 1.0f) * 100.0f));
         data[i]     = static_cast<int8_t>(std::clamp(v, 0, 100));
       }
-      return GridMap(info, data);
+      return ext::GridMap(info, data);
     }
 
   private:

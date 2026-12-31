@@ -18,7 +18,7 @@
 #include "mpc_navigation/core/local_planner/param.hpp"
 #include "mpc_navigation/core/local_planner/planner_factory.hpp"
 #include "mpc_navigation/core/terrain/terrain_map_25d.hpp"
-#include "mpc_navigation/core/types/grid_map.hpp"
+#include "common_utils/ext/grid_map.hpp"
 
 namespace mpc_nav_core {
 
@@ -167,7 +167,7 @@ namespace mpc_nav_core {
      * @brief Update the 2D occupancy or cost grid map used by the planner
      * @param map Latest 2D grid map
      */
-    void set_grid_map(const GridMap& map) {
+    void set_grid_map(const ext::GridMap& map) {
       std::lock_guard<std::mutex> lock(mutex_);
       latest_map_ = map;
       if (planner_) planner_->set_map(map);
@@ -179,7 +179,7 @@ namespace mpc_nav_core {
      */
     void set_terrain_map(std::shared_ptr<const TerrainMap25D> terrain_map) {
       if (!terrain_map) return;
-      GridMap gm = terrain_map->to_grid_map();
+      ext::GridMap gm = terrain_map->to_grid_map();
       std::lock_guard<std::mutex> lock(mutex_);
       latest_terrain_map_ = std::move(terrain_map);
       latest_map_         = gm;
@@ -305,7 +305,7 @@ namespace mpc_nav_core {
     mutable std::mutex mutex_;
     std::string active_planner_type_;
     std::shared_ptr<BasePathPlanner<DIM_U, DIM_X>> planner_;
-    std::optional<GridMap> latest_map_;
+    std::optional<ext::GridMap> latest_map_;
     std::shared_ptr<const TerrainMap25D> latest_terrain_map_;
     std::optional<state_t> x_tar_;
     double robot_z_          = 0.0;

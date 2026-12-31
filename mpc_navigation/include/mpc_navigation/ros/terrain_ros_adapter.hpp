@@ -14,8 +14,8 @@
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <std_msgs/msg/header.hpp>
 
+#include "common_utils/ext/grid_map.hpp"
 #include "mpc_navigation/core/terrain/terrain_map_25d.hpp"
-#include "mpc_navigation/core/types/grid_map.hpp"
 
 namespace mpc_terrain {
 
@@ -94,19 +94,19 @@ namespace mpc_terrain {
   }
 
   /**
-   * @brief Convert a ROS OccupancyGrid message into a pure C++ GridMap
+   * @brief Convert a ROS OccupancyGrid message into a pure C++ ext::GridMap
    * @param msg Input ROS OccupancyGrid message
-   * @return Pure C++ GridMap containing copied metadata and cell data
+   * @return Pure C++ ext::GridMap containing copied metadata and cell data
    */
-  inline mpc_nav_core::GridMap from_occupancy_grid(const nav_msgs::msg::OccupancyGrid& msg) {
-    mpc_nav_core::MapInfo info;
+  inline ext::GridMap from_occupancy_grid(const nav_msgs::msg::OccupancyGrid& msg) {
+    ext::map_info_t info;
     info.resolution  = static_cast<double>(msg.info.resolution);
     info.width       = msg.info.width;
     info.height      = msg.info.height;
     const auto& q    = msg.info.origin.orientation;
     const double yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
     info.origin      = Eigen::Vector3d(msg.info.origin.position.x, msg.info.origin.position.y, yaw);
-    return mpc_nav_core::GridMap(info, msg.data);
+    return ext::GridMap(info, msg.data);
   }
 
 } // namespace mpc_terrain

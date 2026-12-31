@@ -8,8 +8,8 @@
 
 #include <Eigen/Dense>
 
+#include "common_utils/ext/grid_map.hpp"
 #include "mpc_navigation/core/local_planner/param.hpp"
-#include "mpc_navigation/core/types/grid_map.hpp"
 
 namespace mpc_nav_core {
 
@@ -45,7 +45,7 @@ namespace mpc_nav_core {
      * @brief Set the occupancy or cost grid map used for obstacle avoidance
      * @param map Grid map representing the environment
      */
-    virtual void set_map(const GridMap& map)                                               = 0;
+    virtual void set_map(const ext::GridMap& map)                                          = 0;
 
     /**
      * @brief Set the nominal control sequence used to warm-start or regularize optimization

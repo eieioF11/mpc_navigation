@@ -18,7 +18,7 @@
 
 #include "mpc_navigation/core/local_planner/base_path_planner.hpp"
 #include "mpc_navigation/core/local_planner/param.hpp"
-#include "mpc_navigation/core/types/grid_map.hpp"
+#include "common_utils/ext/grid_map.hpp"
 #include "common_utils/utility/math_utils.hpp"
 
 namespace mpc_nav_core {
@@ -38,8 +38,8 @@ namespace mpc_nav_core {
 
     using DynamicsFn     = typename BasePathPlanner<DIM_U, DIM_X, Scalar>::DynamicsFn;
     using DynamicsJacFn  = typename BasePathPlanner<DIM_U, DIM_X, Scalar>::DynamicsJacFn;
-    using StageCostFn    = std::function<Scalar(size_t, const state_t&, const control_t&, const state_t&, const std::shared_ptr<GridMap>&)>;
-    using TerminalCostFn = std::function<Scalar(const state_t&, const state_t&, const std::shared_ptr<GridMap>&)>;
+    using StageCostFn    = std::function<Scalar(size_t, const state_t&, const control_t&, const state_t&, const std::shared_ptr<ext::GridMap>&)>;
+    using TerminalCostFn = std::function<Scalar(const state_t&, const state_t&, const std::shared_ptr<ext::GridMap>&)>;
 
     /**
      * @brief Construct an iLQR local path planner with dynamics and optional extra cost/Jacobian callbacks
@@ -73,7 +73,7 @@ namespace mpc_nav_core {
       is_ackermann_  = (param_.motion_model == MotionModelType::Ackermann);
       is_holonomic_  = param_.holonomic || (param_.motion_model == MotionModelType::Holonomic);
 
-      const Scalar inv_wall  = static_cast<Scalar>(1.0) / static_cast<Scalar>(GridMap::WALL_VALUE);
+      const Scalar inv_wall  = static_cast<Scalar>(1.0) / static_cast<Scalar>(ext::GridMap::WALL_VALUE);
       const Scalar min_v     = static_cast<Scalar>(param_.min_cost_map_value);
       const Scalar max_v     = static_cast<Scalar>(param_.max_cost_map_value);
       const Scalar inv_range = static_cast<Scalar>(1.0) / std::max(static_cast<Scalar>(1e-6), max_v - min_v);
@@ -89,7 +89,7 @@ namespace mpc_nav_core {
           }
         } else {
           obs_level_lut_[v] =
-              (static_cast<int>(v) > static_cast<int>(GridMap::WALL_VALUE - 1)) ? static_cast<Scalar>(1.0) : static_cast<Scalar>(0.0);
+              (static_cast<int>(v) > static_cast<int>(ext::GridMap::WALL_VALUE - 1)) ? static_cast<Scalar>(1.0) : static_cast<Scalar>(0.0);
         }
       }
 
@@ -152,8 +152,8 @@ namespace mpc_nav_core {
      * @brief Set the grid map and rebuild the cached signed distance field
      * @param map Occupancy or cost grid map
      */
-    void set_map(const GridMap& map) override {
-      map_ = std::make_shared<GridMap>(map);
+    void set_map(const ext::GridMap& map) override {
+      map_ = std::make_shared<ext::GridMap>(map);
       estimate_map_resolution();
     }
 
@@ -596,7 +596,7 @@ namespace mpc_nav_core {
       const int8_t* data   = map_->data.data();
       const int lethal_thr = param_.use_cost_map
                                  ? std::clamp(static_cast<int>(std::lround(param_.max_cost_map_value * 100.0)), 60, 100)
-                                 : static_cast<int>(GridMap::WALL_VALUE);
+                                 : static_cast<int>(ext::GridMap::WALL_VALUE);
 
       constexpr float kInf  = 1e6f;
       constexpr float kDiag = 1.41421356f;
@@ -1564,7 +1564,7 @@ namespace mpc_nav_core {
     bool is_ackermann_       = false;
     bool is_holonomic_       = false;
 
-    std::shared_ptr<GridMap> map_;
+    std::shared_ptr<ext::GridMap> map_;
     Scalar map_resolution_ = static_cast<Scalar>(0.05);
     Scalar inv_2h_         = static_cast<Scalar>(10.0);
     double map_inv_res_    = 20.0;

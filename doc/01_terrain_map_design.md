@@ -101,7 +101,7 @@ $$c_{\text{inf}} = \left(1 - \frac{d_m}{R_{\text{inf}}}\right)^2, \qquad c \left
 | `get_elevation(x, y, z_out)` | 周囲 4 セルの双線形補間による連続標高クエリ |
 | `get_gradient(x, y, dz_dx, dz_dy)` | 中央差分による地形勾配 $(\partial z/\partial x, \partial z/\partial y)$ |
 | `can_step(gx1, gy1, gx2, gy2, dist_3d, slope)` | `TerrainAStar` 向けの隣接セル遷移可否・3D 距離・傾斜角判定 |
-| `to_grid_map()` | コスト配列 `[0, 1]` を `[0, 100]` の Pure C++ `GridMap` へ変換 |
+| `to_grid_map()` | コスト配列 `[0, 1]` を `[0, 100]` の Pure C++ `ext::GridMap`（`common_utils`）へ変換 |
 | `mpc_terrain::to_occupancy_grid(...)` | ROS `nav_msgs/OccupancyGrid` へ変換（可視化および `SubGoalGenerator` 用） |
 
 ---
