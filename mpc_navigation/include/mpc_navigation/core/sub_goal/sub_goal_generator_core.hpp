@@ -196,7 +196,7 @@ namespace mpc_nav_core {
       x_tar(3)              = target_.value()(3);
 
       auto is_free_cell = [&](double wx, double wy) -> bool {
-        if (!grid_map_ || grid_map_->empty()) return true;
+        if (!grid_map_ || grid_map_->data.empty()) return true;
         const Eigen::Vector2d gpos = grid_map_->get_grid_pos(wx, wy);
         if (!grid_map_->is_contain(gpos)) return true;
         return !grid_map_->is_wall(gpos) && grid_map_->at(gpos) < cfg_.obstacle_cost_thresh;

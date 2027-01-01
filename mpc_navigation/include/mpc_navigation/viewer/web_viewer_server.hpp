@@ -183,6 +183,52 @@ namespace mpc_navigation {
           case 'n': result.push_back('\n'); break;
           case 'r': result.push_back('\r'); break;
           case 't': result.push_back('\t'); break;
+          case 'b': result.push_back('\b'); break;
+          case 'f': result.push_back('\f'); break;
+          case 'u': {
+            auto parse_hex4 = [&](size_t off, unsigned int& val) -> bool {
+              if (off + 4 > json.size()) return false;
+              val = 0;
+              for (size_t k = 0; k < 4; ++k) {
+                char h = json[off + k];
+                val <<= 4;
+                if (h >= '0' && h <= '9') val |= static_cast<unsigned int>(h - '0');
+                else if (h >= 'a' && h <= 'f') val |= static_cast<unsigned int>(h - 'a' + 10);
+                else if (h >= 'A' && h <= 'F') val |= static_cast<unsigned int>(h - 'A' + 10);
+                else return false;
+              }
+              return true;
+            };
+            unsigned int cp = 0;
+            if (parse_hex4(i + 1, cp)) {
+              i += 4;
+              if (cp >= 0xD800 && cp <= 0xDBFF && i + 6 < json.size() && json[i + 1] == '\\' && json[i + 2] == 'u') {
+                unsigned int lo = 0;
+                if (parse_hex4(i + 3, lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
+                  cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+                  i += 6;
+                }
+              }
+              if (cp <= 0x7F) {
+                result.push_back(static_cast<char>(cp));
+              } else if (cp <= 0x7FF) {
+                result.push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
+                result.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+              } else if (cp <= 0xFFFF) {
+                result.push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
+                result.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                result.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+              } else {
+                result.push_back(static_cast<char>(0xF0 | ((cp >> 18) & 0x07)));
+                result.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+                result.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                result.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+              }
+            } else {
+              result.push_back('u');
+            }
+            break;
+          }
           default: result.push_back(json[i]); break;
         }
       } else if (json[i] == '\"') {

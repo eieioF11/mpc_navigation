@@ -214,6 +214,34 @@
         pendingDeleteNames: [],
       },
       manageSubtab: "bags",
+      plugins: {
+        person_follower: {
+          available: false,
+          enabled: false,
+          status: "stopped",
+          backend: "",
+          locked_id: -1,
+          track_count: 0,
+          target_dist_m: 0.0,
+          has_target: false,
+          has_frame: false,
+          frame_seq: 0,
+        },
+        explorer: {
+          available: false,
+          state: "idle",
+        },
+        visible: {
+          person_follower: localStorage.getItem("mpc_nav_plugin_vis_person_follower") !== "false",
+          explorer: localStorage.getItem("mpc_nav_plugin_vis_explorer") !== "false",
+          slam_explorer: localStorage.getItem("mpc_nav_plugin_vis_slam_explorer") !== "false",
+        },
+        list: [],
+        configPath: "",
+        configRaw: "",
+        configParsed: null,
+        pfLarge: localStorage.getItem("mpc_nav_plugin_pf_large") === "true",
+      },
       dataLogMgr: {
         dirInitialized: false,
         dir: "",
@@ -3311,6 +3339,12 @@
       case "system_state":
         handleSystemState(msg);
         break;
+      case "plugin_state":
+        applyPluginsPayload(msg);
+        break;
+      case "plugins_config":
+        handlePluginsConfig(msg);
+        break;
       case "rosbag_list":
         handleRosbagList(msg);
         break;
@@ -3534,6 +3568,11 @@
     document.getElementById("btn-nav-panel").classList.remove("active");
     document.getElementById("btn-rosbag-panel").classList.remove("active");
     document.getElementById("btn-sysmon-panel").classList.remove("active");
+    const plugBtn = document.getElementById("btn-plugins-panel");
+    if (plugBtn) {
+      plugBtn.classList.remove("active");
+      plugBtn.setAttribute("aria-expanded", "false");
+    }
     const swBtn = document.getElementById("btn-viewer-switcher");
     if (swBtn) {
       swBtn.classList.remove("active");
@@ -3867,15 +3906,13 @@
       updateSysmonUi();
     }
 
+    if (msg.plugins || Array.isArray(msg.plugin_list)) {
+      applyPluginsPayload(msg);
+    }
+
     if (typeof msg.active_mode === "string") {
       state.system.activeMode = msg.active_mode;
-      const badge = document.getElementById("active-mode-badge");
-      const lbl = document.getElementById("active-mode-label");
-      if (badge && lbl) {
-        const m = msg.active_mode;
-        badge.className = "active-mode-badge " + (m === "slam" ? "slam" : (m === "localization" ? "localization" : "idle"));
-        lbl.textContent = m === "slam" ? "SLAM 実行中" : (m === "localization" ? "Localization 実行中" : "待機中");
-      }
+      updateActiveModeBadge();
     }
     if (typeof msg.pose_ready === "boolean") {
       state.poseReady = msg.pose_ready;
@@ -4653,12 +4690,15 @@
     document.getElementById("manage-panel-bags").classList.toggle("active", subtab === "bags");
     document.getElementById("manage-panel-datalog").classList.toggle("active", subtab === "datalog");
     document.getElementById("manage-panel-params").classList.toggle("active", subtab === "params");
+    const plugPanel = document.getElementById("manage-panel-plugins");
+    if (plugPanel) plugPanel.classList.toggle("active", subtab === "plugins");
 
     if (subtab === "bags") requestRosbagList();
     else if (subtab === "datalog") {
       requestDataLogList();
       requestAnimationFrame(() => renderDataLogPlot());
     } else if (subtab === "params") requestConfigList(false);
+    else if (subtab === "plugins") sendServerAction("plugins_config_get", {});
     syncDataLogTimers();
   }
 
@@ -7021,6 +7061,889 @@
       });
     }
   })();
+
+  // =========================================================================
+  // 8.6 Runtime Plugins Dropdown & Floating Viewers (person_follower / explorer)
+  // =========================================================================
+  let pfFrameTimer = null;
+  let pfFrameInFlight = false;
+  let pfLastObjectUrl = null;
+  let pfLastSeq = -1;
+  let pfFpsCount = 0;
+  let pfFpsLastMs = 0;
+
+  function updateActiveModeBadge() {
+    const badge = document.getElementById("active-mode-badge");
+    const lbl = document.getElementById("active-mode-label");
+    if (!badge || !lbl) return;
+    const m = state.system.activeMode || "none";
+    const pfAv = Boolean(state.system.plugins && state.system.plugins.person_follower && state.system.plugins.person_follower.available);
+    if (m === "slam") {
+      badge.className = "active-mode-badge slam";
+      lbl.textContent = pfAv ? "SLAM + 人追従" : "SLAM 実行中";
+    } else if (m === "localization") {
+      badge.className = "active-mode-badge localization";
+      lbl.textContent = "Localization 実行中";
+    } else if (pfAv) {
+      badge.className = "active-mode-badge slam";
+      lbl.textContent = "人追従 (ローカル)";
+    } else {
+      badge.className = "active-mode-badge idle";
+      lbl.textContent = "待機中";
+    }
+  }
+
+  function formatPfStatus(pf) {
+    const st = (pf && pf.status) || "stopped";
+    if (!pf || !pf.enabled || st === "stopped") {
+      return { text: "停止中", cls: "idle" };
+    }
+    if (st.startsWith("tracking")) {
+      return { text: pf.locked_id >= 0 ? `追従中 (ID:${pf.locked_id})` : "追従中", cls: "active" };
+    }
+    if (st.startsWith("holding")) {
+      return { text: pf.locked_id >= 0 ? `保持待機 (ID:${pf.locked_id})` : "保持待機", cls: "active" };
+    }
+    if (st.startsWith("coasting")) {
+      return { text: "予測追従", cls: "warn" };
+    }
+    if (st === "lost_waiting") {
+      return { text: "ロスト待機", cls: "warn" };
+    }
+    if (st === "no_image") {
+      return { text: "映像未受信", cls: "danger" };
+    }
+    return { text: "探索中", cls: "warn" };
+  }
+
+  function formatExplorerStatus(exp) {
+    const st = (exp && exp.state) || "idle";
+    switch (st) {
+      case "exploring": return { text: "探索中", cls: "active" };
+      case "initializing": return { text: "初期化中", cls: "warn" };
+      case "returning_home": return { text: "帰還中", cls: "warn" };
+      case "paused": return { text: "一時停止", cls: "warn" };
+      case "completed": return { text: "探索完了", cls: "active" };
+      default: return { text: "待機中", cls: "idle" };
+    }
+  }
+
+  function getPluginVisible(pluginKey, defaultVis = true) {
+    const p = state.system.plugins;
+    const norm = pluginKey === "slam_explorer" ? "explorer" : pluginKey;
+    if (typeof p.visible[norm] === "boolean") return p.visible[norm];
+    const saved = localStorage.getItem(`mpc_nav_plugin_vis_${norm}`);
+    const val = saved === null ? Boolean(defaultVis) : (saved !== "false");
+    p.visible[norm] = val;
+    return val;
+  }
+
+  function applyPluginsPayload(msg) {
+    const p = state.system.plugins;
+    if (msg.plugins) {
+      if (msg.plugins.person_follower) Object.assign(p.person_follower, msg.plugins.person_follower);
+      if (msg.plugins.explorer) Object.assign(p.explorer, msg.plugins.explorer);
+    }
+    if (Array.isArray(msg.plugin_list)) {
+      p.list = msg.plugin_list;
+    }
+    if (typeof msg.plugins_config_path === "string" && msg.plugins_config_path) {
+      p.configPath = msg.plugins_config_path;
+    }
+    updateActiveModeBadge();
+    updatePluginsUi();
+    if (state.activeTab === "manage" && state.system.manageSubtab === "plugins") {
+      renderPluginsManagerList();
+    }
+  }
+
+  function setPluginVisible(pluginKey, visible) {
+    const p = state.system.plugins;
+    const norm = pluginKey === "slam_explorer" ? "explorer" : pluginKey;
+    p.visible[norm] = Boolean(visible);
+    localStorage.setItem(`mpc_nav_plugin_vis_${norm}`, visible ? "true" : "false");
+    updatePluginsUi();
+  }
+
+  function positionPluginsPopover() {
+    const btn = document.getElementById("btn-plugins-panel");
+    const pop = document.getElementById("popover-plugins");
+    if (!btn || !pop) return;
+    const r = btn.getBoundingClientRect();
+    const w = Math.min(310, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
+    pop.style.left = `${left}px`;
+    pop.style.right = "auto";
+    pop.style.top = `${r.bottom + 6}px`;
+  }
+
+  function getAvailablePluginsList() {
+    const p = state.system.plugins;
+    if (Array.isArray(p.list) && p.list.length > 0) {
+      return p.list.filter((item) => Boolean(item.available));
+    }
+    const fallback = [];
+    if (p.person_follower.available) {
+      fallback.push({
+        id: "person_follower",
+        name: "人追従 (Person Follower)",
+        ui_type: "person_follower",
+        default_visible: true,
+        available: true,
+        enabled: p.person_follower.enabled,
+        status: p.person_follower.status,
+      });
+    }
+    if (p.explorer.available) {
+      fallback.push({
+        id: "slam_explorer",
+        name: "自動探索 (Auto Explorer)",
+        ui_type: "explorer",
+        default_visible: true,
+        available: true,
+        enabled: ["exploring", "initializing", "returning_home"].includes(p.explorer.state),
+        status: p.explorer.state,
+      });
+    }
+    return fallback;
+  }
+
+  function renderPluginsDropdown() {
+    const list = document.getElementById("plugin-dropdown-list");
+    if (!list) return;
+    const p = state.system.plugins;
+    const avail = getAvailablePluginsList();
+
+    list.innerHTML = "";
+    if (avail.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "topic-empty";
+      empty.textContent = "有効なプラグインはありません";
+      list.appendChild(empty);
+      return;
+    }
+
+    for (const item of avail) {
+      let subText = item.status || "idle";
+      let isActive = Boolean(item.enabled);
+      if (item.id === "person_follower") {
+        const st = formatPfStatus(p.person_follower);
+        subText = `${st.text} / ${p.person_follower.backend || "camera"}`;
+        isActive = Boolean(p.person_follower.enabled);
+      } else if (item.id === "slam_explorer") {
+        const st = formatExplorerStatus(p.explorer);
+        subText = st.text;
+        isActive = ["exploring", "initializing", "returning_home"].includes(p.explorer.state);
+      }
+
+      const row = document.createElement("div");
+      row.className = "plugin-row";
+
+      const info = document.createElement("div");
+      info.className = "plugin-row-info";
+      const title = document.createElement("div");
+      title.className = "plugin-row-title";
+      const dot = document.createElement("span");
+      dot.className = "mini-dot" + (isActive ? " running" : "");
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = item.name || item.id;
+      title.appendChild(dot);
+      title.appendChild(nameSpan);
+
+      const sub = document.createElement("div");
+      sub.className = "plugin-row-sub";
+      sub.textContent = subText;
+      info.appendChild(title);
+      info.appendChild(sub);
+
+      const sw = document.createElement("label");
+      sw.className = "plugin-switch";
+      sw.title = `${item.name || item.id} の表示を ON / OFF`;
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = getPluginVisible(item.id, item.default_visible !== false);
+      cb.addEventListener("change", () => {
+        setPluginVisible(item.id, cb.checked);
+      });
+      const slider = document.createElement("span");
+      slider.className = "plugin-switch-slider";
+      sw.appendChild(cb);
+      sw.appendChild(slider);
+
+      row.appendChild(info);
+      row.appendChild(sw);
+      list.appendChild(row);
+    }
+  }
+
+  function startPfFrameLoop() {
+    if (pfFrameTimer) return;
+    pfFpsCount = 0;
+    pfFpsLastMs = performance.now();
+    const poll = async () => {
+      const p = state.system.plugins;
+      const box = document.getElementById("plugin-person-follower");
+      const shouldRun = Boolean(p.person_follower.available && p.visible.person_follower && box && !box.classList.contains("hidden"));
+      if (!shouldRun) {
+        stopPfFrameLoop();
+        return;
+      }
+      if (!pfFrameInFlight) {
+        pfFrameInFlight = true;
+        try {
+          const res = await fetch(`/api/plugins/person_follower/frame.jpg?t=${Date.now()}`, { cache: "no-store" });
+          const imgEl = document.getElementById("pf-cam-img");
+          const phEl = document.getElementById("pf-cam-placeholder");
+          const fpsEl = document.getElementById("pf-fps-badge");
+          if (res.status === 200) {
+            const seq = Number(res.headers.get("X-Frame-Seq") || "-1");
+            const blob = await res.blob();
+            if (imgEl && blob.size > 0) {
+              const url = URL.createObjectURL(blob);
+              imgEl.src = url;
+              imgEl.classList.remove("hidden");
+              if (phEl) phEl.classList.add("hidden");
+              if (pfLastObjectUrl) URL.revokeObjectURL(pfLastObjectUrl);
+              pfLastObjectUrl = url;
+              if (seq !== pfLastSeq) {
+                pfLastSeq = seq;
+                pfFpsCount++;
+              }
+              const now = performance.now();
+              if (now - pfFpsLastMs >= 1000) {
+                const fps = Math.round((pfFpsCount * 1000) / (now - pfFpsLastMs));
+                if (fpsEl) {
+                  fpsEl.textContent = `${fps} fps`;
+                  fpsEl.classList.remove("hidden");
+                }
+                pfFpsCount = 0;
+                pfFpsLastMs = now;
+              }
+            }
+          } else if (res.status === 204) {
+            if (imgEl) imgEl.classList.add("hidden");
+            if (phEl) phEl.classList.remove("hidden");
+            if (fpsEl) fpsEl.classList.add("hidden");
+          }
+        } catch {
+          // ignore transient network errors
+        } finally {
+          pfFrameInFlight = false;
+        }
+      }
+    };
+    poll();
+    pfFrameTimer = setInterval(poll, 100);
+  }
+
+  function stopPfFrameLoop() {
+    if (pfFrameTimer) {
+      clearInterval(pfFrameTimer);
+      pfFrameTimer = null;
+    }
+    pfFrameInFlight = false;
+    if (pfLastObjectUrl) {
+      URL.revokeObjectURL(pfLastObjectUrl);
+      pfLastObjectUrl = null;
+    }
+  }
+
+  const customPluginFrameTimers = new Map();
+
+  function syncCustomPluginOverlays(availList) {
+    const host = document.getElementById("custom-plugins-host");
+    if (!host) return;
+    const customAvail = availList.filter((item) => item.id !== "person_follower" && item.id !== "slam_explorer");
+    const keepIds = new Set(customAvail.map((item) => item.id));
+
+    // Remove stale overlays
+    host.querySelectorAll(".plugin-custom-overlay").forEach((el) => {
+      const pid = el.dataset.pluginId;
+      if (!keepIds.has(pid)) {
+        const tm = customPluginFrameTimers.get(pid);
+        if (tm) {
+          clearInterval(tm.timer);
+          if (tm.url) URL.revokeObjectURL(tm.url);
+          customPluginFrameTimers.delete(pid);
+        }
+        el.remove();
+      }
+    });
+
+    for (const item of customAvail) {
+      const show = getPluginVisible(item.id, item.default_visible !== false);
+      let box = host.querySelector(`.plugin-custom-overlay[data-plugin-id="${item.id}"]`);
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "plugin-overlay plugin-custom-overlay";
+        box.dataset.pluginId = item.id;
+        box.id = `plugin-custom-${item.id}`;
+        box.innerHTML = `
+          <div class="plugin-drag-bar" id="drag-custom-${item.id}" title="ドラッグで移動">
+            <div class="plugin-title-wrap">
+              <span class="mini-dot" data-role="dot"></span>
+              <span class="plugin-title" data-role="title"></span>
+              <span class="plugin-state-pill idle" data-role="pill"></span>
+            </div>
+            <div class="plugin-header-actions">
+              <button type="button" class="icon-btn" data-role="close" title="非表示">&times;</button>
+            </div>
+          </div>
+          <div class="plugin-custom-desc hidden" data-role="desc"></div>
+          <div class="plugin-pf-video-wrap hidden" data-role="video-wrap">
+            <img data-role="img" class="hidden" alt="Plugin Camera Feed" />
+            <div class="plugin-pf-placeholder" data-role="ph">映像を待機中...</div>
+          </div>
+          <div class="plugin-btn-row" data-role="actions"></div>
+        `;
+        host.appendChild(box);
+        box.querySelector('[data-role="close"]').addEventListener("click", () => setPluginVisible(item.id, false));
+        makeDraggableOverlay(box.id, `drag-custom-${item.id}`);
+      }
+
+      box.classList.toggle("hidden", !show);
+      box.querySelector('[data-role="title"]').textContent = item.name || item.id;
+      const dot = box.querySelector('[data-role="dot"]');
+      dot.className = "mini-dot" + (item.enabled ? " running" : "");
+      const pill = box.querySelector('[data-role="pill"]');
+      pill.textContent = item.status || "idle";
+      pill.className = "plugin-state-pill " + (item.enabled ? "active" : "idle");
+
+      const descEl = box.querySelector('[data-role="desc"]');
+      if (item.description) {
+        descEl.textContent = item.description;
+        descEl.classList.remove("hidden");
+      } else {
+        descEl.classList.add("hidden");
+      }
+
+      const actsEl = box.querySelector('[data-role="actions"]');
+      const actsSig = (item.actions || []).map((a) => `${a.id}:${a.label}:${a.style}`).join("|");
+      if (actsEl.dataset.sig !== actsSig) {
+        actsEl.dataset.sig = actsSig;
+        actsEl.innerHTML = "";
+        for (const a of (item.actions || [])) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "solid-btn" + (a.style === "primary" ? " primary" : (a.style === "danger" ? " danger" : ""));
+          btn.textContent = a.label || a.id;
+          btn.addEventListener("click", () => {
+            sendServerAction("plugin_control", { plugin_id: item.id, cmd: a.id });
+          });
+          actsEl.appendChild(btn);
+        }
+      }
+
+      const vwrap = box.querySelector('[data-role="video-wrap"]');
+      const wantImg = Boolean(item.has_image && show);
+      vwrap.classList.toggle("hidden", !item.has_image);
+      if (wantImg) {
+        if (!customPluginFrameTimers.has(item.id)) {
+          const entry = { inFlight: false, url: null, timer: null };
+          const poll = async () => {
+            if (entry.inFlight) return;
+            entry.inFlight = true;
+            try {
+              const res = await fetch(`/api/plugins/frame.jpg?id=${encodeURIComponent(item.id)}&t=${Date.now()}`, { cache: "no-store" });
+              const imgEl = box.querySelector('[data-role="img"]');
+              const phEl = box.querySelector('[data-role="ph"]');
+              if (res.status === 200) {
+                const blob = await res.blob();
+                if (blob.size > 0 && imgEl) {
+                  const u = URL.createObjectURL(blob);
+                  imgEl.src = u;
+                  imgEl.classList.remove("hidden");
+                  if (phEl) phEl.classList.add("hidden");
+                  if (entry.url) URL.revokeObjectURL(entry.url);
+                  entry.url = u;
+                }
+              } else if (res.status === 204) {
+                if (imgEl) imgEl.classList.add("hidden");
+                if (phEl) phEl.classList.remove("hidden");
+              }
+            } catch {
+            } finally {
+              entry.inFlight = false;
+            }
+          };
+          poll();
+          entry.timer = setInterval(poll, 120);
+          customPluginFrameTimers.set(item.id, entry);
+        }
+      } else if (customPluginFrameTimers.has(item.id)) {
+        const entry = customPluginFrameTimers.get(item.id);
+        clearInterval(entry.timer);
+        if (entry.url) URL.revokeObjectURL(entry.url);
+        customPluginFrameTimers.delete(item.id);
+      }
+    }
+  }
+
+  function updatePluginsUi() {
+    const p = state.system.plugins;
+    const pf = p.person_follower;
+    const exp = p.explorer;
+    const availList = getAvailablePluginsList();
+    const availCount = availList.length;
+
+    const btnPlug = document.getElementById("btn-plugins-panel");
+    const dotPlug = document.getElementById("dot-plugins");
+    const lblPlug = document.getElementById("label-plugins-btn");
+    if (btnPlug) {
+      btnPlug.classList.toggle("hidden", availCount === 0);
+      if (availCount === 0) {
+        const pop = document.getElementById("popover-plugins");
+        if (pop) pop.classList.add("hidden");
+        btnPlug.classList.remove("active");
+      }
+    }
+    const anyRunning = availList.some((item) => {
+      if (item.id === "person_follower") return Boolean(pf.enabled);
+      if (item.id === "slam_explorer") return ["exploring", "initializing", "returning_home"].includes(exp.state);
+      return Boolean(item.enabled);
+    });
+    if (dotPlug) dotPlug.className = "mini-dot" + (anyRunning ? " running" : "");
+    if (lblPlug) {
+      const shownCount = availList.filter((item) => getPluginVisible(item.id, item.default_visible !== false)).length;
+      lblPlug.textContent = availCount > 0 ? `Plugins (${shownCount}/${availCount})` : "Plugins";
+    }
+
+    renderPluginsDropdown();
+    syncCustomPluginOverlays(availList);
+
+    // 1. Person Follower Floating Viewer
+    const pfBox = document.getElementById("plugin-person-follower");
+    if (pfBox) {
+      const showPf = Boolean(pf.available && getPluginVisible("person_follower", true));
+      pfBox.classList.toggle("hidden", !showPf);
+      pfBox.classList.toggle("large", Boolean(p.pfLarge));
+      const sizeBtn = document.getElementById("btn-pf-size");
+      if (sizeBtn) sizeBtn.textContent = p.pfLarge ? "縮小" : "拡大";
+
+      if (showPf) {
+        const stInfo = formatPfStatus(pf);
+        const dot = document.getElementById("pf-status-dot");
+        const pill = document.getElementById("pf-state-pill");
+        if (dot) dot.className = "mini-dot" + (pf.enabled ? " running" : "");
+        if (pill) {
+          pill.className = "plugin-state-pill " + stInfo.cls;
+          pill.textContent = stInfo.text;
+        }
+        const vTarget = document.getElementById("pf-val-target");
+        const vDist = document.getElementById("pf-val-dist");
+        const vTracks = document.getElementById("pf-val-tracks");
+        const vBackend = document.getElementById("pf-val-backend");
+        if (vTarget) vTarget.textContent = pf.locked_id >= 0 ? `ID:${pf.locked_id}` : "--";
+        if (vDist) vDist.textContent = pf.has_target ? `${Number(pf.target_dist_m || 0).toFixed(2)} m` : "-- m";
+        if (vTracks) vTracks.textContent = String(pf.track_count || 0);
+        if (vBackend) vBackend.textContent = pf.backend || "--";
+
+        const btnToggle = document.getElementById("btn-pf-toggle");
+        if (btnToggle) {
+          btnToggle.classList.toggle("danger", Boolean(pf.enabled));
+          btnToggle.classList.toggle("primary", !pf.enabled);
+          btnToggle.textContent = pf.enabled ? "追従停止" : "追従開始";
+        }
+        startPfFrameLoop();
+      } else {
+        stopPfFrameLoop();
+      }
+    }
+
+    // 2. Auto Explorer Floating Panel
+    const expBox = document.getElementById("plugin-explorer");
+    if (expBox) {
+      const showExp = Boolean(exp.available && getPluginVisible("slam_explorer", true));
+      expBox.classList.toggle("hidden", !showExp);
+      if (showExp) {
+        const st = exp.state || "idle";
+        const stInfo = formatExplorerStatus(exp);
+        const isActive = (st === "exploring" || st === "initializing" || st === "returning_home");
+        const dot = document.getElementById("exp-status-dot");
+        const pill = document.getElementById("exp-state-pill");
+        if (dot) dot.className = "mini-dot" + (isActive ? " running" : "");
+        if (pill) {
+          pill.className = "plugin-state-pill " + stInfo.cls;
+          pill.textContent = stInfo.text;
+        }
+        const btnToggle = document.getElementById("btn-exp-toggle");
+        const btnPause = document.getElementById("btn-exp-pause");
+        const btnHome = document.getElementById("btn-exp-home");
+        if (btnToggle) {
+          btnToggle.classList.toggle("danger", isActive);
+          btnToggle.classList.toggle("primary", !isActive);
+          btnToggle.textContent = isActive ? "探索停止" : (st === "paused" ? "探索再開" : (st === "completed" ? "再探索" : "探索開始"));
+        }
+        if (btnPause) {
+          const canPause = (st === "exploring");
+          btnPause.classList.toggle("hidden", !canPause);
+        }
+        if (btnHome) {
+          const canReturn = (st === "exploring" || st === "paused");
+          btnHome.classList.toggle("hidden", !canReturn);
+        }
+      }
+    }
+  }
+
+  function makeDraggableOverlay(boxId, handleId) {
+    const box = document.getElementById(boxId);
+    const bar = document.getElementById(handleId);
+    if (!box || !bar) return;
+    let dragging = false, startX = 0, startY = 0, origLeft = 0, origTop = 0;
+    bar.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;
+      const r = box.getBoundingClientRect();
+      const pr = box.parentElement.getBoundingClientRect();
+      box.style.left = `${r.left - pr.left}px`;
+      box.style.top = `${r.top - pr.top}px`;
+      box.style.right = "auto";
+      box.style.bottom = "auto";
+      box.style.transform = "none";
+      origLeft = r.left - pr.left;
+      origTop = r.top - pr.top;
+      startX = e.clientX;
+      startY = e.clientY;
+      dragging = true;
+      bar.setPointerCapture(e.pointerId);
+    });
+    bar.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const pr = box.parentElement.getBoundingClientRect();
+      const maxL = Math.max(0, pr.width - box.offsetWidth);
+      const maxT = Math.max(0, pr.height - box.offsetHeight);
+      const nl = Math.max(0, Math.min(maxL, origLeft + (e.clientX - startX)));
+      const nt = Math.max(0, Math.min(maxT, origTop + (e.clientY - startY)));
+      box.style.left = `${nl}px`;
+      box.style.top = `${nt}px`;
+    });
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      try { bar.releasePointerCapture(e.pointerId); } catch {}
+    };
+    bar.addEventListener("pointerup", endDrag);
+    bar.addEventListener("pointercancel", endDrag);
+  }
+
+  function handlePluginsConfig(msg) {
+    const p = state.system.plugins;
+    p.configPath = msg.path || p.configPath || "";
+    p.configRaw = msg.raw || "";
+    const pathInp = document.getElementById("plgmgr-path-input");
+    const rawEd = document.getElementById("plgmgr-raw-editor");
+    if (pathInp) pathInp.value = p.configPath || "(未設定)";
+    if (rawEd) rawEd.value = p.configRaw;
+    try {
+      p.configParsed = JSON.parse(p.configRaw);
+    } catch {
+      p.configParsed = null;
+    }
+    renderPluginsManagerList();
+  }
+
+  function saveParsedPluginsConfig(obj) {
+    const formatted = JSON.stringify(obj, null, 2) + "\n";
+    const rawEd = document.getElementById("plgmgr-raw-editor");
+    if (rawEd) rawEd.value = formatted;
+    sendServerAction("plugins_config_save", { raw: formatted });
+  }
+
+  function renderPluginsManagerList() {
+    const p = state.system.plugins;
+    const box = document.getElementById("plgmgr-list");
+    const sum = document.getElementById("plgmgr-summary");
+    if (!box) return;
+    const parsed = p.configParsed;
+    const plugins = (parsed && Array.isArray(parsed.plugins)) ? parsed.plugins : [];
+    const availMap = new Map((p.list || []).map((item) => [item.id, Boolean(item.available)]));
+
+    if (sum) {
+      const enCnt = plugins.filter((x) => x && x.enabled).length;
+      const runCnt = plugins.filter((x) => x && availMap.get(x.id)).length;
+      sum.textContent = `登録済み: ${plugins.length} 件 / launch有効: ${enCnt} 件 / 現在起動中: ${runCnt} 件（変更後、次回 launch または再読込で反映）`;
+    }
+
+    box.innerHTML = "";
+    if (plugins.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "topic-empty";
+      empty.textContent = "plugins.json にプラグインが登録されていません。「+ プラグイン追加」から追加できます。";
+      box.appendChild(empty);
+      return;
+    }
+
+    plugins.forEach((item, idx) => {
+      if (!item || typeof item !== "object") return;
+      const isRunning = Boolean(availMap.get(item.id));
+      const card = document.createElement("div");
+      card.className = "plgmgr-card";
+
+      const head = document.createElement("div");
+      head.className = "plgmgr-card-head";
+      const title = document.createElement("div");
+      title.className = "plgmgr-card-title";
+      const dot = document.createElement("span");
+      dot.className = "mini-dot" + (isRunning ? " running" : "");
+      const nm = document.createElement("span");
+      nm.textContent = item.name || item.id;
+      const idBadge = document.createElement("span");
+      idBadge.className = "plgmgr-card-id";
+      idBadge.textContent = item.id;
+      title.appendChild(dot);
+      title.appendChild(nm);
+      title.appendChild(idBadge);
+
+      const pill = document.createElement("span");
+      pill.className = "plugin-state-pill " + (isRunning ? "active" : "idle");
+      pill.textContent = isRunning ? "実行中" : "未起動";
+      head.appendChild(title);
+      head.appendChild(pill);
+
+      const desc = document.createElement("div");
+      desc.className = "plgmgr-card-desc";
+      desc.textContent = item.description || "(説明なし)";
+
+      const meta = document.createElement("div");
+      meta.className = "plgmgr-card-meta";
+      const viewersTxt = Array.isArray(item.viewers) && item.viewers.length ? item.viewers.join(", ") : "all";
+      const launchKind = (item.launch && item.launch.kind) || "none";
+      const actCount = (item.ros && Array.isArray(item.ros.actions)) ? item.ros.actions.length : 0;
+      meta.textContent = `Viewers: [${viewersTxt}]  •  Launch: ${launchKind}  •  Actions: ${actCount}`;
+
+      const actions = document.createElement("div");
+      actions.className = "plgmgr-card-actions";
+
+      const enLabel = document.createElement("label");
+      enLabel.className = "ctrl-check inline";
+      const enCb = document.createElement("input");
+      enCb.type = "checkbox";
+      enCb.checked = Boolean(item.enabled);
+      enCb.addEventListener("change", () => {
+        if (!p.configParsed || !Array.isArray(p.configParsed.plugins)) return;
+        p.configParsed.plugins[idx].enabled = enCb.checked;
+        saveParsedPluginsConfig(p.configParsed);
+      });
+      enLabel.appendChild(enCb);
+      enLabel.appendChild(document.createTextNode(" launch 時に有効 (enabled)"));
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "mini-btn danger";
+      delBtn.textContent = "削除";
+      delBtn.addEventListener("click", () => {
+        if (!p.configParsed || !Array.isArray(p.configParsed.plugins)) return;
+        if (!window.confirm(`プラグイン "${item.name || item.id}" (${item.id}) を plugins.json から削除しますか？`)) return;
+        p.configParsed.plugins.splice(idx, 1);
+        saveParsedPluginsConfig(p.configParsed);
+      });
+
+      actions.appendChild(enLabel);
+      actions.appendChild(delBtn);
+
+      card.appendChild(head);
+      card.appendChild(desc);
+      card.appendChild(meta);
+      card.appendChild(actions);
+      box.appendChild(card);
+    });
+  }
+
+  (function bindPluginControls() {
+    const btnPlugins = document.getElementById("btn-plugins-panel");
+    if (btnPlugins) {
+      btnPlugins.addEventListener("click", (e) => {
+        e.stopPropagation();
+        togglePopover("popover-plugins", "btn-plugins-panel", () => {
+          positionPluginsPopover();
+          renderPluginsDropdown();
+        });
+      });
+    }
+
+    const btnOpenMgr = document.getElementById("btn-open-plugins-mgr");
+    if (btnOpenMgr) {
+      btnOpenMgr.addEventListener("click", () => {
+        closeAllPopovers();
+        switchTab("manage");
+        activateManageSubtab("plugins");
+      });
+    }
+
+    const btnReloadPlg = document.getElementById("btn-plgmgr-reload");
+    if (btnReloadPlg) {
+      btnReloadPlg.addEventListener("click", () => sendServerAction("plugins_config_get", {}));
+    }
+
+    const addForm = document.getElementById("plgmgr-add-form");
+    const toggleAddForm = (show) => {
+      if (addForm) addForm.classList.toggle("hidden", !show);
+    };
+    const btnAddToggle = document.getElementById("btn-plgmgr-add-toggle");
+    if (btnAddToggle) btnAddToggle.addEventListener("click", () => toggleAddForm(addForm && addForm.classList.contains("hidden")));
+    const btnAddCancel = document.getElementById("btn-plgmgr-add-cancel");
+    if (btnAddCancel) btnAddCancel.addEventListener("click", () => toggleAddForm(false));
+    const btnAddClose = document.getElementById("btn-plgmgr-add-close");
+    if (btnAddClose) btnAddClose.addEventListener("click", () => toggleAddForm(false));
+
+    const btnAddSubmit = document.getElementById("btn-plgmgr-add-submit");
+    if (btnAddSubmit) {
+      btnAddSubmit.addEventListener("click", () => {
+        const id = (document.getElementById("plg-add-id").value || "").trim();
+        if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) {
+          showToast("ID は英数字・_・- のみで入力してください", "error");
+          return;
+        }
+        const name = (document.getElementById("plg-add-name").value || "").trim() || id;
+        const desc = (document.getElementById("plg-add-desc").value || "").trim();
+        const viewers = (document.getElementById("plg-add-viewers").value || "")
+          .split(",").map((s) => s.trim()).filter(Boolean);
+        const kind = document.getElementById("plg-add-kind").value;
+        const pkg = (document.getElementById("plg-add-pkg").value || "").trim();
+        const entry = (document.getElementById("plg-add-entry").value || "").trim();
+        const detectNode = (document.getElementById("plg-add-node").value || "").trim();
+        const statusTopic = (document.getElementById("plg-add-status").value || "").trim();
+        const imgTopic = (document.getElementById("plg-add-img").value || "").trim();
+        const srvStart = (document.getElementById("plg-add-srv-start").value || "").trim();
+        const srvStop = (document.getElementById("plg-add-srv-stop").value || "").trim();
+        const enabled = Boolean(document.getElementById("plg-add-enabled").checked);
+
+        const actions = [];
+        if (srvStart) actions.push({ id: "start", label: "開始", service: srvStart, style: "primary" });
+        if (srvStop) actions.push({ id: "stop", label: "停止", service: srvStop, style: "danger" });
+
+        const launchObj = { kind };
+        if (kind === "include") {
+          launchObj.package = pkg;
+          launchObj.launch_file = entry;
+          launchObj.arguments = {};
+        } else if (kind === "node") {
+          launchObj.package = pkg;
+          launchObj.executable = entry;
+          launchObj.name = detectNode || id;
+          launchObj.parameters = {};
+        }
+
+        const newPlugin = {
+          id,
+          name,
+          description: desc,
+          enabled,
+          viewers: viewers.length ? viewers : ["mpc_navigation"],
+          launch: launchObj,
+          ui: { type: "generic", default_visible: true },
+          ros: {
+            detect_nodes: detectNode ? [detectNode] : [],
+            detect_service: srvStart || "",
+            status_topic: statusTopic,
+            info_topic: "",
+            image_compressed_topic: imgTopic,
+            actions,
+          },
+        };
+
+        const baseObj = (state.system.plugins.configParsed && Array.isArray(state.system.plugins.configParsed.plugins))
+          ? state.system.plugins.configParsed
+          : { version: 1, plugins: [] };
+        if (baseObj.plugins.some((x) => x && x.id === id)) {
+          showToast(`ID "${id}" は既に存在します`, "error");
+          return;
+        }
+        baseObj.plugins.push(newPlugin);
+        saveParsedPluginsConfig(baseObj);
+        toggleAddForm(false);
+      });
+    }
+
+    const btnFmt = document.getElementById("btn-plgmgr-format");
+    if (btnFmt) {
+      btnFmt.addEventListener("click", () => {
+        const ed = document.getElementById("plgmgr-raw-editor");
+        if (!ed) return;
+        try {
+          ed.value = JSON.stringify(JSON.parse(ed.value), null, 2) + "\n";
+        } catch (e) {
+          showToast("JSON 構文エラー: " + e.message, "error");
+        }
+      });
+    }
+
+    const btnSaveRaw = document.getElementById("btn-plgmgr-save-raw");
+    if (btnSaveRaw) {
+      btnSaveRaw.addEventListener("click", () => {
+        const ed = document.getElementById("plgmgr-raw-editor");
+        if (!ed) return;
+        try {
+          JSON.parse(ed.value);
+        } catch (e) {
+          showToast("JSON 構文エラー: " + e.message, "error");
+          return;
+        }
+        sendServerAction("plugins_config_save", { raw: ed.value });
+      });
+    }
+
+    const btnPfToggle = document.getElementById("btn-pf-toggle");
+    if (btnPfToggle) {
+      btnPfToggle.addEventListener("click", () => {
+        const enabled = Boolean(state.system.plugins.person_follower.enabled);
+        sendServerAction("person_follower_control", { cmd: enabled ? "stop" : "start" });
+      });
+    }
+    const btnPfRelock = document.getElementById("btn-pf-relock");
+    if (btnPfRelock) {
+      btnPfRelock.addEventListener("click", () => {
+        sendServerAction("person_follower_control", { cmd: "relock" });
+      });
+    }
+    const btnPfSize = document.getElementById("btn-pf-size");
+    if (btnPfSize) {
+      btnPfSize.addEventListener("click", () => {
+        state.system.plugins.pfLarge = !state.system.plugins.pfLarge;
+        localStorage.setItem("mpc_nav_plugin_pf_large", state.system.plugins.pfLarge ? "true" : "false");
+        updatePluginsUi();
+      });
+    }
+    const btnPfClose = document.getElementById("btn-pf-close");
+    if (btnPfClose) {
+      btnPfClose.addEventListener("click", () => setPluginVisible("person_follower", false));
+    }
+
+    const btnExpToggle = document.getElementById("btn-exp-toggle");
+    if (btnExpToggle) {
+      btnExpToggle.addEventListener("click", () => {
+        const st = (state.system.plugins.explorer && state.system.plugins.explorer.state) || "idle";
+        const isActive = (st === "exploring" || st === "initializing" || st === "returning_home");
+        sendServerAction("explorer_control", { cmd: isActive ? "stop" : "start" });
+      });
+    }
+    const btnExpPause = document.getElementById("btn-exp-pause");
+    if (btnExpPause) {
+      btnExpPause.addEventListener("click", () => {
+        sendServerAction("explorer_control", { cmd: "pause" });
+      });
+    }
+    const btnExpHome = document.getElementById("btn-exp-home");
+    if (btnExpHome) {
+      btnExpHome.addEventListener("click", () => {
+        sendServerAction("explorer_control", { cmd: "return_home" });
+      });
+    }
+    const btnExpClose = document.getElementById("btn-exp-close");
+    if (btnExpClose) {
+      btnExpClose.addEventListener("click", () => setPluginVisible("explorer", false));
+    }
+
+    makeDraggableOverlay("plugin-person-follower", "pf-drag-bar");
+    makeDraggableOverlay("plugin-explorer", "exp-drag-bar");
+  })();
+
+  window.addEventListener("resize", () => {
+    const ppop = document.getElementById("popover-plugins");
+    if (ppop && !ppop.classList.contains("hidden")) {
+      positionPluginsPopover();
+    }
+  });
 
   // Boot
   buildViewTabs();

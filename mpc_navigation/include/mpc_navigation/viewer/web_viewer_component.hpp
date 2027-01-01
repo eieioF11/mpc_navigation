@@ -29,6 +29,7 @@
 #include <rcl_interfaces/srv/set_parameters.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/version.h>
+#include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <std_msgs/msg/bool.hpp>
@@ -46,6 +47,7 @@
 #include <tf2_ros/transform_listener.h>
 
 #include "extension_node/extension_node.hpp"
+#include "mpc_navigation/viewer/web_viewer_plugins.hpp"
 #include "mpc_navigation/viewer/web_viewer_server.hpp"
 #include "mpc_navigation/viewer/web_viewer_system.hpp"
 #include "mpc_navigation/ros/footprint_ros_param.hpp"
@@ -100,6 +102,7 @@ namespace mpc_navigation {
       default_data_log_dir_ = resolveDefaultDataLogDir(param<std::string>("web_viewer.default_data_log_dir", ""), pkg_share_dir);
       active_data_log_dir_  = default_data_log_dir_;
       shutdown_command_     = param<std::string>("web_viewer.shutdown_command", "");
+      plugins_config_path_  = resolvePluginsConfigPath(param<std::string>("web_viewer.plugins_config", ""));
 
       map_frame_id_  = param<std::string>("web_viewer.map_frame_id", "map");
       odom_frame_id_ = param<std::string>("web_viewer.odom_frame_id", "odom");
@@ -186,6 +189,9 @@ namespace mpc_navigation {
       planner_rst_cli_  = this->create_client<std_srvs::srv::SetBool>("/planner/reset");
       set_param_cli_    = this->create_client<rcl_interfaces::srv::SetParameters>("/mpc_path_planner_node/set_parameters");
 
+      // Load runtime plugins dynamically from plugins.json (fallback to built-in defaults)
+      reloadPluginsFromManifest();
+
       // 子プロセス (ros2 launch / ros2 bag) の出力をブラウザの Logs タブへ転送
       nav_proc_.setOutputCallback([this](const std::string& line) {
         if (shutting_down_ || !server_) return;
@@ -203,8 +209,10 @@ namespace mpc_navigation {
       });
 
       registerNavigationActions();
+      registerPluginActions();
       registerSystemActions();
       registerDataLogHttpRoutes();
+      registerPluginHttpRoutes();
 
       // Subscribers
       cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
@@ -617,6 +625,33 @@ namespace mpc_navigation {
     rclcpp::Client<std_srvs::srv::SetBool>::SharedPtr planner_rst_cli_;
     rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedPtr set_param_cli_;
 
+    // Dynamic JSON-driven runtime plugin bridges
+    struct plugin_runtime_t {
+      plugin_spec_t spec;
+      mutable std::mutex state_mtx;
+      bool enabled = false;
+      std::string status;
+      std::string info_json;
+      std::chrono::steady_clock::time_point last_seen{};
+      std::chrono::steady_clock::time_point last_push_time{};
+
+      mutable std::mutex frame_mtx;
+      std::string latest_jpeg;
+      uint64_t frame_seq = 0;
+      std::chrono::steady_clock::time_point last_frame_time{};
+
+      rclcpp::Subscription<std_msgs::msg::String>::SharedPtr status_sub;
+      rclcpp::Subscription<std_msgs::msg::String>::SharedPtr info_sub;
+      rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr image_sub;
+      rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr detect_cli;
+      std::unordered_map<std::string, rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr> action_clis;
+    };
+
+    std::string plugins_config_path_;
+    mutable std::mutex plugin_mtx_;
+    std::vector<std::shared_ptr<plugin_runtime_t>> plugins_;
+    std::unordered_map<std::string, std::shared_ptr<plugin_runtime_t>> plugins_by_id_;
+
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr twist_switch_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr twist_ems_state_sub_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr twist_current_topic_sub_;
@@ -779,12 +814,378 @@ namespace mpc_navigation {
       return true;
     }
 
+    std::string resolvePluginsConfigPath(const std::string& param_path) const {
+      namespace fs = std::filesystem;
+      std::error_code ec;
+      if (!param_path.empty()) {
+        std::string exp = expandHomePath(param_path);
+        if (fs::exists(exp, ec)) {
+          fs::path canon = fs::canonical(exp, ec);
+          return ec ? exp : canon.string();
+        }
+        return exp;
+      }
+      try {
+        std::string bringup_dir = ament_index_cpp::get_package_share_directory("nav11_bringup");
+        fs::path cand = fs::path(bringup_dir) / "config" / "plugins.json";
+        if (fs::exists(cand, ec)) {
+          fs::path canon = fs::canonical(cand, ec);
+          return ec ? cand.string() : canon.string();
+        }
+      } catch (const std::exception&) {
+      }
+      return "";
+    }
+
+    void reloadPluginsFromManifest() {
+      std::vector<plugin_spec_t> specs;
+      std::string raw_text, err;
+      if (!plugins_config_path_.empty() &&
+          loadPluginsManifestFile(plugins_config_path_, "mpc_navigation", specs, raw_text, err)) {
+        RCLCPP_INFO(this->get_logger(), "Loaded %zu plugin(s) for mpc_navigation from %s",
+                    specs.size(), plugins_config_path_.c_str());
+      } else {
+        if (!plugins_config_path_.empty()) {
+          RCLCPP_WARN(this->get_logger(), "Using built-in plugin defaults (%s)", err.c_str());
+        }
+        specs = makeDefaultPluginSpecs("mpc_navigation");
+      }
+
+      std::vector<std::shared_ptr<plugin_runtime_t>> next_list;
+      std::unordered_map<std::string, std::shared_ptr<plugin_runtime_t>> next_map;
+      next_list.reserve(specs.size());
+
+      for (auto& sp : specs) {
+        auto rt = std::make_shared<plugin_runtime_t>();
+        rt->spec = sp;
+        rt->status = (sp.id == "person_follower") ? "stopped" : "idle";
+
+        std::weak_ptr<plugin_runtime_t> weak_rt = rt;
+        if (!sp.status_topic.empty()) {
+          rt->status_sub = this->create_subscription<std_msgs::msg::String>(
+              sp.status_topic, rclcpp::QoS(10), [this, weak_rt](const std_msgs::msg::String::SharedPtr msg) {
+                auto p = weak_rt.lock();
+                if (!p || !msg) return;
+                bool changed = false;
+                {
+                  std::lock_guard<std::mutex> lk(p->state_mtx);
+                  if (p->status != msg->data) {
+                    p->status = msg->data;
+                    if (p->status == "stopped" || p->status == "idle") p->enabled = false;
+                    else if (!p->status.empty()) p->enabled = true;
+                    changed = true;
+                  }
+                  p->last_seen = std::chrono::steady_clock::now();
+                }
+                if (changed && !shutting_down_ && server_ && server_->clientCount() > 0) {
+                  broadcastPluginState();
+                }
+              });
+        }
+
+        if (!sp.info_topic.empty()) {
+          rt->info_sub = this->create_subscription<std_msgs::msg::String>(
+              sp.info_topic, rclcpp::QoS(10), [this, weak_rt](const std_msgs::msg::String::SharedPtr msg) {
+                auto p = weak_rt.lock();
+                if (!p || !msg) return;
+                bool should_push = false;
+                {
+                  const auto now_sc = std::chrono::steady_clock::now();
+                  std::lock_guard<std::mutex> lk(p->state_mtx);
+                  p->info_json = msg->data;
+                  p->enabled   = extractJsonBoolField(msg->data, "enabled", p->enabled);
+                  std::string st = extractJsonStringField(msg->data, "status");
+                  if (!st.empty()) p->status = st;
+                  p->last_seen = now_sc;
+                  if (p->last_push_time.time_since_epoch().count() == 0 ||
+                      std::chrono::duration<double>(now_sc - p->last_push_time).count() >= 0.25) {
+                    p->last_push_time = now_sc;
+                    should_push = true;
+                  }
+                }
+                if (should_push && !shutting_down_ && server_ && server_->clientCount() > 0) {
+                  broadcastPluginState();
+                }
+              });
+        }
+
+        if (!sp.image_compressed_topic.empty()) {
+          rt->image_sub = this->create_subscription<sensor_msgs::msg::CompressedImage>(
+              sp.image_compressed_topic, rclcpp::QoS(2).best_effort(),
+              [weak_rt](const sensor_msgs::msg::CompressedImage::ConstSharedPtr msg) {
+                auto p = weak_rt.lock();
+                if (!p || !msg || msg->data.empty()) return;
+                std::lock_guard<std::mutex> lk(p->frame_mtx);
+                p->latest_jpeg.assign(reinterpret_cast<const char*>(msg->data.data()), msg->data.size());
+                p->frame_seq++;
+                p->last_frame_time = std::chrono::steady_clock::now();
+              });
+        }
+
+        if (!sp.detect_service.empty()) {
+          rt->detect_cli = this->create_client<std_srvs::srv::Trigger>(sp.detect_service);
+        }
+        for (const auto& act : sp.actions) {
+          if (!act.service.empty()) {
+            rt->action_clis[act.id] = this->create_client<std_srvs::srv::Trigger>(act.service);
+          }
+        }
+
+        next_map[rt->spec.id] = rt;
+        next_list.push_back(std::move(rt));
+      }
+
+      std::lock_guard<std::mutex> lock(plugin_mtx_);
+      plugins_       = std::move(next_list);
+      plugins_by_id_ = std::move(next_map);
+    }
+
+    bool isPluginRuntimeAvailable(const plugin_runtime_t& rt, const std::set<std::string>& node_bases) const {
+      if (rt.detect_cli && rt.detect_cli->service_is_ready()) return true;
+      for (const auto& kv : rt.action_clis) {
+        if (kv.second && kv.second->service_is_ready()) return true;
+      }
+      for (const auto& dn : rt.spec.detect_nodes) {
+        if (node_bases.count(dn) > 0) return true;
+      }
+      std::lock_guard<std::mutex> lk(rt.state_mtx);
+      if (rt.last_seen.time_since_epoch().count() > 0) {
+        const double age = std::chrono::duration<double>(std::chrono::steady_clock::now() - rt.last_seen).count();
+        if (age <= 4.0) return true;
+      }
+      return false;
+    }
+
+    std::set<std::string> collectNodeBaseNames() const {
+      std::set<std::string> bases;
+      try {
+        for (const auto& full : this->get_node_names()) {
+          std::string base = full;
+          auto slash       = base.find_last_of('/');
+          if (slash != std::string::npos) base = base.substr(slash + 1);
+          bases.insert(base);
+        }
+      } catch (const std::exception&) {
+      }
+      return bases;
+    }
+
+    bool isPersonFollowerAvailable() const {
+      std::shared_ptr<plugin_runtime_t> pf;
+      {
+        std::lock_guard<std::mutex> lock(plugin_mtx_);
+        auto it = plugins_by_id_.find("person_follower");
+        if (it != plugins_by_id_.end()) pf = it->second;
+      }
+      if (!pf) return false;
+      return isPluginRuntimeAvailable(*pf, collectNodeBaseNames());
+    }
+
+    std::string buildPluginPayloadFieldsJson() const {
+      const auto node_bases = collectNodeBaseNames();
+      std::vector<std::shared_ptr<plugin_runtime_t>> snapshot;
+      {
+        std::lock_guard<std::mutex> lock(plugin_mtx_);
+        snapshot = plugins_;
+      }
+
+      // Backward-compatible legacy summary fields + dynamic plugin_list array
+      bool pf_av = false, pf_en = false, pf_has_tgt = false, pf_has_frame = false;
+      std::string pf_st = "stopped", pf_bk;
+      int pf_lid = -1, pf_tc = 0;
+      double pf_dist = 0.0;
+      uint64_t pf_seq = 0;
+      bool exp_av = false;
+      std::string exp_st = "idle";
+
+      std::ostringstream list_ss;
+      list_ss << "[";
+      bool first_p = true;
+
+      for (const auto& rt : snapshot) {
+        const bool av = isPluginRuntimeAvailable(*rt, node_bases);
+        bool en = false;
+        std::string st, info;
+        {
+          std::lock_guard<std::mutex> lk(rt->state_mtx);
+          if (av) {
+            en   = rt->enabled;
+            st   = rt->status;
+            info = rt->info_json;
+          } else {
+            st = (rt->spec.id == "person_follower") ? "stopped" : "idle";
+          }
+        }
+        bool has_frame = false;
+        uint64_t seq = 0;
+        {
+          std::lock_guard<std::mutex> flk(rt->frame_mtx);
+          if (!rt->latest_jpeg.empty() && rt->last_frame_time.time_since_epoch().count() > 0) {
+            const double age = std::chrono::duration<double>(std::chrono::steady_clock::now() - rt->last_frame_time).count();
+            if (age <= 5.0) {
+              has_frame = true;
+              seq       = rt->frame_seq;
+            }
+          }
+        }
+
+        if (rt->spec.id == "person_follower") {
+          pf_av        = av;
+          pf_en        = en;
+          pf_st        = st;
+          pf_has_frame = has_frame;
+          pf_seq       = seq;
+          if (!info.empty()) {
+            pf_bk      = extractJsonStringField(info, "backend");
+            pf_lid     = extractJsonIntField(info, "locked_id", -1);
+            pf_tc      = extractJsonIntField(info, "track_count", 0);
+            pf_dist    = extractJsonDoubleField(info, "target_dist_m", 0.0);
+            pf_has_tgt = extractJsonBoolField(info, "has_target", false);
+          }
+        } else if (rt->spec.id == "slam_explorer") {
+          exp_av = av;
+          exp_st = st;
+        }
+
+        if (!first_p) list_ss << ",";
+        first_p = false;
+        list_ss << "{\"id\":\"" << escapeJsonString(rt->spec.id)
+                << "\",\"name\":\"" << escapeJsonString(rt->spec.name)
+                << "\",\"description\":\"" << escapeJsonString(rt->spec.description)
+                << "\",\"ui_type\":\"" << escapeJsonString(rt->spec.ui_type)
+                << "\",\"default_visible\":" << (rt->spec.default_visible ? "true" : "false")
+                << ",\"available\":" << (av ? "true" : "false")
+                << ",\"enabled\":" << (en ? "true" : "false")
+                << ",\"status\":\"" << escapeJsonString(st)
+                << "\",\"has_image\":" << (!rt->spec.image_compressed_topic.empty() ? "true" : "false")
+                << ",\"has_frame\":" << (has_frame ? "true" : "false")
+                << ",\"frame_seq\":" << seq
+                << ",\"info_raw\":\"" << escapeJsonString(info)
+                << "\",\"actions\":[";
+        for (size_t ai = 0; ai < rt->spec.actions.size(); ++ai) {
+          if (ai > 0) list_ss << ",";
+          const auto& a = rt->spec.actions[ai];
+          list_ss << "{\"id\":\"" << escapeJsonString(a.id)
+                  << "\",\"label\":\"" << escapeJsonString(a.label)
+                  << "\",\"style\":\"" << escapeJsonString(a.style) << "\"}";
+        }
+        list_ss << "]}";
+      }
+      list_ss << "]";
+
+      std::ostringstream ss;
+      ss << std::fixed << std::setprecision(2);
+      ss << "\"plugins\":{\"person_follower\":{\"available\":" << (pf_av ? "true" : "false")
+         << ",\"enabled\":" << (pf_en ? "true" : "false")
+         << ",\"status\":\"" << escapeJsonString(pf_st)
+         << "\",\"backend\":\"" << escapeJsonString(pf_bk)
+         << "\",\"locked_id\":" << pf_lid
+         << ",\"track_count\":" << pf_tc
+         << ",\"target_dist_m\":" << pf_dist
+         << ",\"has_target\":" << (pf_has_tgt ? "true" : "false")
+         << ",\"has_frame\":" << (pf_has_frame ? "true" : "false")
+         << ",\"frame_seq\":" << pf_seq
+         << "},\"explorer\":{\"available\":" << (exp_av ? "true" : "false")
+         << ",\"state\":\"" << escapeJsonString(exp_st)
+         << "\"}},\"plugin_list\":" << list_ss.str()
+         << ",\"plugins_config_path\":\"" << escapeJsonString(plugins_config_path_) << "\"";
+      return ss.str();
+    }
+
+    void broadcastPluginState() {
+      if (shutting_down_ || !server_ || server_->clientCount() == 0) return;
+      server_->broadcastJson("{\"type\":\"plugin_state\"," + buildPluginPayloadFieldsJson() + "}");
+    }
+
+    void publishPluginsConfigData() {
+      if (shutting_down_ || !server_) return;
+      std::string raw_text;
+      if (!plugins_config_path_.empty()) {
+        std::ifstream ifs(plugins_config_path_);
+        if (ifs) {
+          std::ostringstream ss;
+          ss << ifs.rdbuf();
+          raw_text = ss.str();
+        }
+      }
+      if (raw_text.empty()) {
+        raw_text = "{\n  \"version\": 1,\n  \"plugins\": []\n}\n";
+      }
+      std::ostringstream out;
+      out << "{\"type\":\"plugins_config\",\"path\":\"" << escapeJsonString(plugins_config_path_)
+          << "\",\"writable\":" << (!plugins_config_path_.empty() ? "true" : "false")
+          << ",\"raw\":\"" << escapeJsonString(raw_text) << "\"}";
+      server_->broadcastJson(out.str());
+    }
+
+    void dispatchPluginCommand(const std::string& plugin_id, const std::string& cmd, WebViewerServer::ActionResponder respond) {
+      std::shared_ptr<plugin_runtime_t> rt;
+      {
+        std::lock_guard<std::mutex> lock(plugin_mtx_);
+        auto it = plugins_by_id_.find(plugin_id);
+        if (it != plugins_by_id_.end()) rt = it->second;
+      }
+      if (!rt) {
+        respond(false, "Unknown plugin: " + plugin_id);
+        return;
+      }
+      auto cit = rt->action_clis.find(cmd);
+      if (cit == rt->action_clis.end() || !cit->second) {
+        respond(false, "Unsupported command '" + cmd + "' for plugin '" + plugin_id + "'.");
+        return;
+      }
+      auto cli = cit->second;
+      if (!cli->service_is_ready()) {
+        respond(false, "Plugin service for '" + plugin_id + ":" + cmd + "' is not available.");
+        return;
+      }
+      auto req = std::make_shared<std_srvs::srv::Trigger::Request>();
+      cli->async_send_request(
+          req, [this, rt, plugin_id, cmd, respond](rclcpp::Client<std_srvs::srv::Trigger>::SharedFuture future) {
+            try {
+              auto res = future.get();
+              if (res->success) {
+                {
+                  std::lock_guard<std::mutex> lk(rt->state_mtx);
+                  if (cmd == "stop") {
+                    rt->enabled = false;
+                    rt->status  = (plugin_id == "person_follower") ? "stopped" : "idle";
+                  } else if (cmd == "pause") {
+                    rt->status = "paused";
+                  } else if (cmd == "return_home") {
+                    rt->status = "returning_home";
+                  } else if (cmd == "start") {
+                    rt->enabled = true;
+                    if (plugin_id == "person_follower" && rt->status == "stopped") rt->status = "searching";
+                    else if (plugin_id == "slam_explorer") rt->status = "exploring";
+                  }
+                }
+                if (!shutting_down_) {
+                  broadcastPluginState();
+                  publishSystemState();
+                }
+              }
+              respond(res->success, res->message.empty() ? (plugin_id + " " + cmd + " OK") : res->message);
+            } catch (const std::exception& e) {
+              respond(false, std::string("Plugin action error: ") + e.what());
+            }
+          });
+    }
+
     /**
      * @brief Evaluate whether robot localization pose is confirmed and ready for autonomous navigation
      * @param reason_out Output machine-readable reason code when pose is not ready
      * @return True if pose is confirmed and navigation can start
      */
     bool evaluatePoseReadiness(std::string& reason_out) {
+      if (map_frame_id_ == base_frame_id_) {
+        reason_out = "local_frame";
+        return true;
+      }
+      if (isPersonFollowerAvailable()) {
+        reason_out = "person_follower";
+        return true;
+      }
       std::string mode;
       bool has_live_tf = false;
       bool loc_inited  = false;
@@ -1114,6 +1515,125 @@ namespace mpc_navigation {
                                 }
                                 respond(true, "");
                               });
+    }
+
+    /**
+     * @brief Register WebSocket actions for dynamic JSON-configured plugins
+     */
+    void registerPluginActions() {
+      server_->registerAction(
+          {"plugin_control", "Plugin Control", "primary", "system"},
+          [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+            const std::string plugin_id = extractJsonStringField(raw_json, "plugin_id");
+            const std::string cmd       = extractJsonStringField(raw_json, "cmd");
+            dispatchPluginCommand(plugin_id, cmd, respond);
+          });
+
+      server_->registerAction(
+          {"person_follower_control", "Person Follower Control", "primary", "system"},
+          [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+            dispatchPluginCommand("person_follower", extractJsonStringField(raw_json, "cmd"), respond);
+          });
+
+      server_->registerAction(
+          {"explorer_control", "Explorer Control", "primary", "system"},
+          [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+            dispatchPluginCommand("slam_explorer", extractJsonStringField(raw_json, "cmd"), respond);
+          });
+
+      server_->registerAction(
+          {"plugins_config_get", "Get Plugins JSON", "default", "system"},
+          [this](const std::string& /*raw_json*/, WebViewerServer::ActionResponder respond) {
+            publishPluginsConfigData();
+            respond(true, "Plugins config loaded.");
+          });
+
+      server_->registerAction(
+          {"plugins_config_save", "Save Plugins JSON", "primary", "system"},
+          [this](const std::string& raw_json, WebViewerServer::ActionResponder respond) {
+            MiniJsonValue req_obj;
+            std::string parse_err;
+            std::string content;
+            if (MiniJsonParser(raw_json).parse(req_obj, parse_err)) {
+              content = req_obj.getString("raw");
+            } else {
+              content = extractJsonStringField(raw_json, "raw");
+            }
+            if (content.empty()) {
+              respond(false, "Empty plugins JSON content.");
+              return;
+            }
+            std::string err;
+            if (!savePluginsManifestFile(plugins_config_path_, content, err)) {
+              respond(false, err);
+              return;
+            }
+            reloadPluginsFromManifest();
+            if (!shutting_down_) {
+              publishPluginsConfigData();
+              broadcastPluginState();
+              publishSystemState();
+            }
+            respond(true, "plugins.json を保存し、プラグイン定義を再読み込みしました。");
+          });
+    }
+
+    /**
+     * @brief Register HTTP GET routes for dynamic plugin camera JPEG frames
+     */
+    void registerPluginHttpRoutes() {
+      auto serve_frame = [this](const std::string& plugin_id) -> http_get_response_t {
+        http_get_response_t resp;
+        resp.headers.emplace_back("Cache-Control", "no-store, no-cache, must-revalidate");
+        std::shared_ptr<plugin_runtime_t> rt;
+        {
+          std::lock_guard<std::mutex> lock(plugin_mtx_);
+          auto it = plugins_by_id_.find(plugin_id);
+          if (it != plugins_by_id_.end()) rt = it->second;
+        }
+        if (!rt) {
+          resp.status = 404;
+          resp.body   = "Unknown plugin: " + plugin_id;
+          return resp;
+        }
+        std::string jpeg_copy;
+        uint64_t seq = 0;
+        bool fresh   = false;
+        {
+          std::lock_guard<std::mutex> flk(rt->frame_mtx);
+          if (!rt->latest_jpeg.empty() && rt->last_frame_time.time_since_epoch().count() > 0) {
+            const double age = std::chrono::duration<double>(std::chrono::steady_clock::now() - rt->last_frame_time).count();
+            if (age <= 5.0) {
+              jpeg_copy = rt->latest_jpeg;
+              seq       = rt->frame_seq;
+              fresh     = true;
+            }
+          }
+        }
+        if (!fresh) {
+          resp.status       = 204;
+          resp.content_type = "text/plain";
+          return resp;
+        }
+        resp.status       = 200;
+        resp.content_type = "image/jpeg";
+        resp.headers.emplace_back("X-Frame-Seq", std::to_string(seq));
+        resp.body = std::move(jpeg_copy);
+        return resp;
+      };
+
+      server_->registerHttpGetHandler(
+          "/api/plugins/frame.jpg",
+          [serve_frame](const std::string& /*path*/, const std::unordered_map<std::string, std::string>& query) -> http_get_response_t {
+            auto it = query.find("id");
+            return serve_frame((it != query.end() && !it->second.empty()) ? it->second : "person_follower");
+          });
+
+      server_->registerHttpGetHandler(
+          "/api/plugins/person_follower/frame.jpg",
+          [serve_frame](const std::string& /*path*/, const std::unordered_map<std::string, std::string>& /*query*/) -> http_get_response_t {
+            return serve_frame("person_follower");
+          });
     }
 
     /**
@@ -1710,7 +2230,7 @@ namespace mpc_navigation {
            << escapeJsonString(pv.description) << "\",\"port\":" << pv.port << ",\"online\":true,\"current\":false,\"launch_running\":"
            << (pv_run ? "true" : "false") << ",\"launch_file\":\"" << escapeJsonString(pv.launch_file) << "\"}";
       }
-      ss << "]}";
+      ss << "]," << buildPluginPayloadFieldsJson() << "}";
       server_->updateSystemStateJson(ss.str());
     }
 
@@ -2046,18 +2566,30 @@ namespace mpc_navigation {
       }
     }
 
+    std::string activeDisplayFrame() const {
+      if (map_frame_id_ == base_frame_id_) return base_frame_id_;
+      if (tf_buffer_ && tf_buffer_->canTransform(map_frame_id_, base_frame_id_, tf2::TimePointZero)) {
+        return map_frame_id_;
+      }
+      if (isPersonFollowerAvailable()) {
+        return base_frame_id_;
+      }
+      return map_frame_id_;
+    }
+
     /**
-     * @brief Extract 3D points from a PointCloud2 message and transform them into the map frame
+     * @brief Extract 3D points from a PointCloud2 message and transform them into the active display frame
      * @param msg Input PointCloud2 message
-     * @return Shared pointer to the extracted points in the map frame, or nullptr if TF lookup fails
+     * @return Shared pointer to the extracted points in the display frame, or nullptr if TF lookup fails
      */
     std::shared_ptr<std::vector<Eigen::Vector3f>> extractCloudToMap(const sensor_msgs::msg::PointCloud2& msg) {
-      const std::string src_frame = msg.header.frame_id.empty() ? map_frame_id_ : msg.header.frame_id;
+      const std::string disp_frame = activeDisplayFrame();
+      const std::string src_frame  = msg.header.frame_id.empty() ? disp_frame : msg.header.frame_id;
       geometry_msgs::msg::TransformStamped tf_cloud;
       const geometry_msgs::msg::TransformStamped* tf_ptr = nullptr;
-      if (src_frame != map_frame_id_) {
+      if (src_frame != disp_frame) {
         try {
-          tf_cloud = tf_buffer_->lookupTransform(map_frame_id_, src_frame, tf2::TimePointZero);
+          tf_cloud = tf_buffer_->lookupTransform(disp_frame, src_frame, tf2::TimePointZero);
           tf_ptr   = &tf_cloud;
         } catch (const tf2::TransformException&) {
           return nullptr;
@@ -2237,12 +2769,25 @@ namespace mpc_navigation {
      * @param msg Incoming optimized Path message
      */
     void optiPathCallback(const nav_msgs::msg::Path::SharedPtr msg) {
+      const std::string disp_frame = activeDisplayFrame();
+      const std::string src_frame  = msg->header.frame_id.empty() ? disp_frame : msg->header.frame_id;
+      Eigen::Matrix4f tf_mat       = Eigen::Matrix4f::Identity();
+      if (src_frame != disp_frame && tf_buffer_) {
+        try {
+          auto t = tf_buffer_->lookupTransform(disp_frame, src_frame, tf2::TimePointZero);
+          tf_mat = tf2::transformToEigen(t.transform).matrix().cast<float>();
+        } catch (const tf2::TransformException&) {
+        }
+      }
       std::vector<float> xyz;
       xyz.reserve(msg->poses.size() * 3);
       for (const auto& ps : msg->poses) {
-        xyz.push_back(static_cast<float>(ps.pose.position.x));
-        xyz.push_back(static_cast<float>(ps.pose.position.y));
-        xyz.push_back(static_cast<float>(ps.pose.position.z));
+        Eigen::Vector4f p(static_cast<float>(ps.pose.position.x), static_cast<float>(ps.pose.position.y),
+                          static_cast<float>(ps.pose.position.z), 1.0f);
+        Eigen::Vector4f tp = tf_mat * p;
+        xyz.push_back(tp.x());
+        xyz.push_back(tp.y());
+        xyz.push_back(tp.z());
       }
       uint32_t pt_count = static_cast<uint32_t>(xyz.size() / 3);
       opti_path_count_  = pt_count;

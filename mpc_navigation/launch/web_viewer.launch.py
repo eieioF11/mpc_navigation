@@ -24,6 +24,9 @@ def launch_setup(context, *args, **kwargs):
     data_log_dir = LaunchConfiguration('data_log_dir').perform(context)
     pointcloud_topic = LaunchConfiguration('pointcloud_topic').perform(context)
     map_pointcloud_topic = LaunchConfiguration('map_pointcloud_topic').perform(context)
+    map_frame_id = LaunchConfiguration('map_frame_id').perform(context)
+    goal_topic = LaunchConfiguration('goal_topic').perform(context)
+    plugins_config = LaunchConfiguration('plugins_config').perform(context)
 
     overrides = {
         'use_sim_time': use_sim_time,
@@ -32,8 +35,11 @@ def launch_setup(context, *args, **kwargs):
         'web_viewer.launch_dir': launch_dir,
         'web_viewer.default_rosbag_dir': rosbag_dir,
         'web_viewer.default_data_log_dir': data_log_dir,
+        'web_viewer.plugins_config': plugins_config,
+        'web_viewer.map_frame_id': map_frame_id,
         'web_viewer.topic_name.pointcloud': pointcloud_topic,
         'web_viewer.topic_name.map_pointcloud': map_pointcloud_topic,
+        'web_viewer.topic_name.goal': goal_topic,
     }
 
     if robot_type == 'quadruped':
@@ -100,5 +106,8 @@ def generate_launch_description():
         DeclareLaunchArgument('data_log_dir', default_value=''),
         DeclareLaunchArgument('pointcloud_topic', default_value='/scan_matcher/out_points'),
         DeclareLaunchArgument('map_pointcloud_topic', default_value='/map_builder/global_map'),
+        DeclareLaunchArgument('map_frame_id', default_value='map'),
+        DeclareLaunchArgument('goal_topic', default_value='/goal_pose'),
+        DeclareLaunchArgument('plugins_config', default_value=''),
         OpaqueFunction(function=launch_setup),
     ])

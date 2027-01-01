@@ -73,10 +73,12 @@ namespace mpc_navigation {
       MAP_FRAME   = param<std::string>("mpc_path_planner.tf_frame.map_frame", "map");
       ROBOT_FRAME = param<std::string>("mpc_path_planner.tf_frame.robot_frame", "base_link");
       // topics
-      std::string CLOUD_TOPIC       = param<std::string>("mpc_path_planner.topic_name.pointcloud", "/scan_matcher/out_points");
-      std::string MAP_CLOUD_TOPIC   = param<std::string>("mpc_path_planner.topic_name.map_pointcloud", "/map_builder/global_map");
-      std::string TARGET_TOPIC      = param<std::string>("mpc_path_planner.topic_name.target", "/goal_pose");
-      std::string ODOM_TOPIC        = param<std::string>("mpc_path_planner.topic_name.odom", "/odom");
+      std::string CLOUD_TOPIC        = param<std::string>("mpc_path_planner.topic_name.pointcloud", "/scan_matcher/out_points");
+      std::string MAP_CLOUD_TOPIC    = param<std::string>("mpc_path_planner.topic_name.map_pointcloud", "/map_builder/global_map");
+      std::string TARGET_TOPIC       = param<std::string>("mpc_path_planner.topic_name.target", "/goal_pose");
+      std::string LOCAL_TARGET_TOPIC = param<std::string>("mpc_path_planner.topic_name.local_target", "/person_follower/target_pose");
+      std::string ODOM_TOPIC         = param<std::string>("mpc_path_planner.topic_name.odom", "/odom");
+      active_frame_                  = MAP_FRAME;
       std::string OPTI_PATH_TOPIC   = param<std::string>("mpc_path_planner.topic_name.opti_path", "mpc/opti_path");
       std::string SAMPLE_PATH_TOPIC = param<std::string>("mpc_path_planner.topic_name.sample_path", "mpc/sample_path");
       // general params
@@ -227,49 +229,14 @@ namespace mpc_navigation {
       });
 
       // subscribers
-      auto rebuild_local_terrain = [this]() {
-          double cx = 0.0, cy = 0.0, cz = 0.0, cyaw = 0.0;
-          {
-            std::lock_guard<std::mutex> lock(state_mutex_);
-            cx   = last_robot_x_;
-            cy   = last_robot_y_;
-            cz   = last_robot_z_;
-            cyaw = last_robot_yaw_;
-          }
-          auto map_to_base = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
-          if (map_to_base) {
-            const auto& tf = map_to_base.value().transform;
-            cx             = tf.translation.x;
-            cy             = tf.translation.y;
-            cz             = tf.translation.z;
-            cyaw           = tf2::getYaw(tf.rotation);
-          }
-
-          std::shared_ptr<const std::vector<Eigen::Vector3f>> map_pts;
-          std::shared_ptr<const std::vector<Eigen::Vector3f>> scan_pts;
-          {
-            std::lock_guard<std::mutex> lock(cloud_mutex_);
-            map_pts  = cached_map_points_;
-            scan_pts = cached_scan_points_;
-          }
-          if ((!map_pts || map_pts->empty()) && (!scan_pts || scan_pts->empty())) return;
-
-          auto terrain_map = std::make_shared<mpc_nav_core::TerrainMap25D>(terrain_config_);
-          terrain_map->build_from_point_sets(map_pts.get(), scan_pts.get(), cx, cy, cz, cyaw);
-          core_->set_terrain_map(terrain_map);
-          if (terrain_cost_map_pub_ && terrain_cost_map_pub_->get_subscription_count() > 0) {
-            terrain_cost_map_pub_->publish(mpc_terrain::to_occupancy_grid(*terrain_map, ros2_utils::make_header(MAP_FRAME, now()), cz));
-          }
-        };
-
-        auto extract_to_map = [this](const sensor_msgs::msg::PointCloud2& msg) -> std::shared_ptr<std::vector<Eigen::Vector3f>> {
-          const std::string src_frame = msg.header.frame_id.empty() ? MAP_FRAME : msg.header.frame_id;
+      auto extract_to_frame = [this](const sensor_msgs::msg::PointCloud2& msg, const std::string& target_frame) -> std::shared_ptr<std::vector<Eigen::Vector3f>> {
+          const std::string src_frame = msg.header.frame_id.empty() ? target_frame : msg.header.frame_id;
           geometry_msgs::msg::TransformStamped tf_cloud;
           const geometry_msgs::msg::TransformStamped* tf_ptr = nullptr;
-          if (src_frame != MAP_FRAME) {
-            auto tf_opt = ros2_utils::lookup_transform(tf_buffer_, src_frame, MAP_FRAME);
+          if (src_frame != target_frame) {
+            auto tf_opt = ros2_utils::lookup_transform(tf_buffer_, src_frame, target_frame);
             if (!tf_opt) {
-              logger_->warn("Cannot transform PointCloud2 from {} to {}", src_frame, MAP_FRAME);
+              logger_->warn("Cannot transform PointCloud2 from {} to {}", src_frame, target_frame);
               return nullptr;
             }
             tf_cloud = tf_opt.value();
@@ -278,18 +245,88 @@ namespace mpc_navigation {
           return std::make_shared<std::vector<Eigen::Vector3f>>(mpc_terrain::extract_points_from_pointcloud2(msg, tf_ptr));
         };
 
+      auto rebuild_local_terrain = [this]() {
+          const std::string cur_frame = get_active_frame();
+          double cx = 0.0, cy = 0.0, cz = 0.0, cyaw = 0.0;
+          if (cur_frame != ROBOT_FRAME) {
+            {
+              std::lock_guard<std::mutex> lock(state_mutex_);
+              cx   = last_robot_x_;
+              cy   = last_robot_y_;
+              cz   = last_robot_z_;
+              cyaw = last_robot_yaw_;
+            }
+            auto map_to_base = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, cur_frame);
+            if (map_to_base) {
+              const auto& tf = map_to_base.value().transform;
+              cx             = tf.translation.x;
+              cy             = tf.translation.y;
+              cz             = tf.translation.z;
+              cyaw           = tf2::getYaw(tf.rotation);
+            }
+          }
+
+          std::shared_ptr<const std::vector<Eigen::Vector3f>> map_pts;
+          std::shared_ptr<const std::vector<Eigen::Vector3f>> scan_pts;
+          {
+            std::lock_guard<std::mutex> lock(cloud_mutex_);
+            // Only fuse static/SLAM global map points when planning in MAP_FRAME
+            if (cur_frame == MAP_FRAME) {
+              map_pts = cached_map_points_;
+            }
+            scan_pts = cached_scan_points_;
+          }
+          if ((!map_pts || map_pts->empty()) && (!scan_pts || scan_pts->empty())) return;
+
+          auto terrain_map = std::make_shared<mpc_nav_core::TerrainMap25D>(terrain_config_);
+          terrain_map->build_from_point_sets(map_pts.get(), scan_pts.get(), cx, cy, cz, cyaw);
+          core_->set_terrain_map(terrain_map);
+          if (terrain_cost_map_pub_ && terrain_cost_map_pub_->get_subscription_count() > 0) {
+            terrain_cost_map_pub_->publish(mpc_terrain::to_occupancy_grid(*terrain_map, ros2_utils::make_header(cur_frame, now()), cz));
+          }
+        };
+
+      auto switch_active_frame = [this, extract_to_frame, rebuild_local_terrain](const std::string& next_frame) {
+          bool changed = false;
+          {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            if (active_frame_ != next_frame) {
+              active_frame_ = next_frame;
+              changed       = true;
+            }
+          }
+          if (!changed) return;
+          RCLCPP_INFO(get_logger(), "MPC planner switched active frame to: %s", next_frame.c_str());
+          sensor_msgs::msg::PointCloud2::SharedPtr raw_scan;
+          {
+            std::lock_guard<std::mutex> lock(cloud_mutex_);
+            cached_scan_points_.reset();
+            raw_scan = last_raw_scan_msg_;
+          }
+          if (raw_scan) {
+            auto pts = extract_to_frame(*raw_scan, next_frame);
+            if (pts) {
+              std::lock_guard<std::mutex> lock(cloud_mutex_);
+              cached_scan_points_ = std::move(pts);
+            }
+          }
+          rebuild_local_terrain();
+        };
+
         cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
             CLOUD_TOPIC, rclcpp::QoS(5).best_effort(),
-            [this, extract_to_map, rebuild_local_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+            [this, extract_to_frame, rebuild_local_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
               const auto now_tp = std::chrono::steady_clock::now();
               {
                 std::lock_guard<std::mutex> lock(cloud_mutex_);
+                last_raw_scan_msg_ = msg;
                 if (terrain_update_period_ > 0.0 && last_terrain_build_.time_since_epoch().count() > 0 &&
                     std::chrono::duration<double>(now_tp - last_terrain_build_).count() < terrain_update_period_) {
                   return;
                 }
               }
-              auto pts = extract_to_map(*msg);
+              const std::string cur_frame = get_active_frame();
+              auto pts = extract_to_frame(*msg, cur_frame);
               if (!pts) return;
               {
                 std::lock_guard<std::mutex> lock(cloud_mutex_);
@@ -304,8 +341,8 @@ namespace mpc_navigation {
           latched_sub_opts.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
           map_cloud_sub_                          = create_subscription<sensor_msgs::msg::PointCloud2>(
               MAP_CLOUD_TOPIC, rclcpp::QoS(1).transient_local().reliable(),
-              [this, extract_to_map, rebuild_local_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
-                auto pts = extract_to_map(*msg);
+              [this, extract_to_frame, rebuild_local_terrain](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+                auto pts = extract_to_frame(*msg, MAP_FRAME);
                 if (!pts) return;
                 const auto now_tp = std::chrono::steady_clock::now();
                 bool should_build = false;
@@ -313,8 +350,9 @@ namespace mpc_navigation {
                   std::lock_guard<std::mutex> lock(cloud_mutex_);
                   const bool first_map = !cached_map_points_;
                   cached_map_points_   = std::move(pts);
-                  if (first_map || terrain_update_period_ <= 0.0 || last_terrain_build_.time_since_epoch().count() == 0 ||
-                      std::chrono::duration<double>(now_tp - last_terrain_build_).count() >= terrain_update_period_) {
+                  if (get_active_frame() == MAP_FRAME &&
+                      (first_map || terrain_update_period_ <= 0.0 || last_terrain_build_.time_since_epoch().count() == 0 ||
+                       std::chrono::duration<double>(now_tp - last_terrain_build_).count() >= terrain_update_period_)) {
                     last_terrain_build_ = now_tp;
                     should_build        = true;
                   }
@@ -332,25 +370,39 @@ namespace mpc_navigation {
             odom_vel_ = msg->twist.twist;
           });
 
-      goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
-          TARGET_TOPIC, rclcpp::QoS(10), [&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
-            mpc_nav_core::MpcTargetPose target;
-            target.x   = msg->pose.position.x;
-            target.y   = msg->pose.position.y;
-            target.z   = msg->pose.position.z;
-            target.yaw = tf2::getYaw(msg->pose.orientation);
-            const auto snapped = core_->set_target(target);
+      auto handle_target_pose = [this, switch_active_frame](const geometry_msgs::msg::PoseStamped::SharedPtr msg, const std::string& default_frame) {
+        const std::string tgt_frame = msg->header.frame_id.empty() ? default_frame : msg->header.frame_id;
+        switch_active_frame(tgt_frame);
 
-            geometry_msgs::msg::Pose target_pose = msg->pose;
-            target_pose.position.z               = snapped.z;
-            {
-              std::lock_guard<std::mutex> lock(state_mutex_);
-              control_params_.target_pose = target_pose;
-            }
-            log_.set("x_tar", snapped.x);
-            log_.set("y_tar", snapped.y);
-            log_.set("theta_tar", snapped.yaw);
+        mpc_nav_core::MpcTargetPose target;
+        target.x   = msg->pose.position.x;
+        target.y   = msg->pose.position.y;
+        target.z   = msg->pose.position.z;
+        target.yaw = tf2::getYaw(msg->pose.orientation);
+        const auto snapped = core_->set_target(target);
+
+        geometry_msgs::msg::Pose target_pose = msg->pose;
+        target_pose.position.z               = snapped.z;
+        {
+          std::lock_guard<std::mutex> lock(state_mutex_);
+          control_params_.target_pose = target_pose;
+        }
+        log_.set("x_tar", snapped.x);
+        log_.set("y_tar", snapped.y);
+        log_.set("theta_tar", snapped.yaw);
+      };
+
+      goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
+          TARGET_TOPIC, rclcpp::QoS(10), [handle_target_pose, this](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+            handle_target_pose(msg, MAP_FRAME);
           });
+
+      if (!LOCAL_TARGET_TOPIC.empty() && LOCAL_TARGET_TOPIC != TARGET_TOPIC) {
+        local_target_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
+            LOCAL_TARGET_TOPIC, rclcpp::QoS(10), [handle_target_pose, this](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+              handle_target_pose(msg, ROBOT_FRAME);
+            });
+      }
 
       // services
       reset_srv_ = create_service<std_srvs::srv::SetBool>(
@@ -377,8 +429,10 @@ namespace mpc_navigation {
 
       // planning timer
       timer_ = this->create_wall_timer(1s * PLANNING_PERIOD, [&]() {
-        if (!tf_buffer_.canTransform(MAP_FRAME, ROBOT_FRAME, rclcpp::Time(0), tf2::durationFromSec(0.0))) {
-          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s %s can not Transform", MAP_FRAME.c_str(), ROBOT_FRAME.c_str());
+        const std::string cur_frame = get_active_frame();
+        if (cur_frame != ROBOT_FRAME &&
+            !tf_buffer_.canTransform(cur_frame, ROBOT_FRAME, rclcpp::Time(0), tf2::durationFromSec(0.0))) {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s %s can not Transform", cur_frame.c_str(), ROBOT_FRAME.c_str());
           stop_cmd();
           return;
         }
@@ -390,22 +444,24 @@ namespace mpc_navigation {
           state_in.vy                     = odom_vel_.linear.y;
           state_in.wz                     = odom_vel_.angular.z;
         }
-        auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, MAP_FRAME);
-        if (map_to_base_link) {
-          const auto& tf = map_to_base_link.value().transform;
-          state_in.x     = tf.translation.x;
-          state_in.y     = tf.translation.y;
-          state_in.z     = tf.translation.z;
-          tf2::Quaternion q(tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w);
-          double roll = 0.0, pitch = 0.0, yaw = 0.0;
-          tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
-          state_in.pitch = pitch;
-          state_in.yaw   = yaw;
-          std::lock_guard<std::mutex> lock(state_mutex_);
-          last_robot_x_   = state_in.x;
-          last_robot_y_   = state_in.y;
-          last_robot_z_   = state_in.z;
-          last_robot_yaw_ = state_in.yaw;
+        if (cur_frame != ROBOT_FRAME) {
+          auto map_to_base_link = ros2_utils::lookup_transform(tf_buffer_, ROBOT_FRAME, cur_frame);
+          if (map_to_base_link) {
+            const auto& tf = map_to_base_link.value().transform;
+            state_in.x     = tf.translation.x;
+            state_in.y     = tf.translation.y;
+            state_in.z     = tf.translation.z;
+            tf2::Quaternion q(tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w);
+            double roll = 0.0, pitch = 0.0, yaw = 0.0;
+            tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
+            state_in.pitch = pitch;
+            state_in.yaw   = yaw;
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            last_robot_x_   = state_in.x;
+            last_robot_y_   = state_in.y;
+            last_robot_z_   = state_in.z;
+            last_robot_yaw_ = state_in.yaw;
+          }
         }
 
         if (!core_->has_target()) {
@@ -433,7 +489,7 @@ namespace mpc_navigation {
         cmd.header = ros2_utils::make_header(ROBOT_FRAME, stamp);
         {
           std::lock_guard<std::mutex> lock(state_mutex_);
-          control_params_.header          = cmd.header;
+          control_params_.header          = ros2_utils::make_header(cur_frame, stamp);
           control_params_.control_enabled = true;
           cmd.control_params              = control_params_;
         }
@@ -449,7 +505,7 @@ namespace mpc_navigation {
         log_.set("u_w", res.twists[0](2));
         solve_time_pub_->publish(ros2_utils::make_float32(static_cast<float>(res.solve_time)));
 
-        const auto map_header = ros2_utils::make_header(MAP_FRAME, stamp);
+        const auto map_header = ros2_utils::make_header(cur_frame, stamp);
         const auto tmap       = core_->terrain_map();
         const double def_z    = state_in.z;
         opti_path_pub_->publish(make_nav_path(map_header, res.opt_path, tmap.get(), def_z));
@@ -474,8 +530,14 @@ namespace mpc_navigation {
     int THREAD_NUM = 1;
     std::string MAP_FRAME;
     std::string ROBOT_FRAME;
+    std::string active_frame_;
     double PLANNING_PERIOD = 0.1;
     bool USE_SUB_GOAL      = false;
+
+    std::string get_active_frame() {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      return active_frame_.empty() ? MAP_FRAME : active_frame_;
+    }
     double last_robot_x_   = 0.0;
     double last_robot_y_   = 0.0;
     double last_robot_z_   = 0.0;
@@ -494,7 +556,9 @@ namespace mpc_navigation {
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr map_cloud_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr local_target_sub_;
     std::mutex cloud_mutex_;
+    sensor_msgs::msg::PointCloud2::SharedPtr last_raw_scan_msg_;
     std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_map_points_;
     std::shared_ptr<const std::vector<Eigen::Vector3f>> cached_scan_points_;
     double terrain_update_period_ = 0.2;
@@ -600,7 +664,7 @@ namespace mpc_navigation {
       cmd.header                         = ros2_utils::make_header(ROBOT_FRAME, this->now());
       cmd.control_params.control_enabled = false;
       command_pub_->publish(cmd);
-      if (USE_SUB_GOAL) {
+      if (USE_SUB_GOAL && get_active_frame() == MAP_FRAME) {
         sub_goal_end();
         global_planner_end();
       }

@@ -46,6 +46,11 @@
         </div>
 
         <div class="tab-group" id="system-actions">
+          <button type="button" class="tab-action-btn hidden" id="btn-plugins-panel" aria-haspopup="true" aria-expanded="false" title="有効なプラグインの表示 ON / OFF">
+            <span class="mini-dot" id="dot-plugins"></span>
+            <span id="label-plugins-btn">Plugins</span>
+            <span class="brand-caret" aria-hidden="true">&#x25BE;</span>
+          </button>
           <button class="tab-action-btn" id="btn-nav-panel" title="Launch / Stop Navigation">
             <span class="mini-dot" id="dot-nav"></span>
             <span id="label-nav-btn">Nav Launch</span>
@@ -75,6 +80,22 @@
         <button type="button" class="mini-btn" id="btn-viewer-refresh" title="Check viewer status">&#x21bb;</button>
       </div>
       <div class="viewer-switcher-list" id="viewer-switcher-list"></div>
+    </div>
+
+    <!-- Popover: Plugins Visibility Dropdown (person_follower / slam_explorer / custom JSON plugins) -->
+    <div class="top-popover plugins-popover hidden" id="popover-plugins" role="dialog" aria-label="Plugins">
+      <div class="popover-header">
+        <span>Plugins 表示設定</span>
+        <button class="icon-btn" data-close-popover="popover-plugins">&times;</button>
+      </div>
+      <div class="popover-body plugins-popover-body">
+        <div class="plugin-list" id="plugin-dropdown-list">
+          <div class="topic-empty">有効なプラグインはありません</div>
+        </div>
+        <div class="plugins-popover-footer">
+          <button type="button" class="mini-btn" id="btn-open-plugins-mgr">&#x2699; プラグイン管理 (plugins.json)</button>
+        </div>
+      </div>
     </div>
 
     <!-- Popover: Numeric Goal Input -->
@@ -499,6 +520,7 @@
           <button class="manage-subtab active" id="subtab-bags" data-subtab="bags">Rosbags 管理</button>
           <button class="manage-subtab" id="subtab-datalog" data-subtab="datalog">Data Logger <span class="dlog-tab-live-dot hidden" id="dlog-tab-live-dot" title="Receiving /data_logger/log"></span></button>
           <button class="manage-subtab" id="subtab-params" data-subtab="params">Parameters (YAML)</button>
+          <button class="manage-subtab" id="subtab-plugins" data-subtab="plugins">Plugins (JSON)</button>
         </div>
 
         <div class="manage-subpane active" id="manage-panel-bags">
@@ -654,6 +676,70 @@
             <textarea id="cfg-raw-editor" class="cfg-raw-editor" spellcheck="false"></textarea>
           </div>
         </div>
+
+        <div class="manage-subpane" id="manage-panel-plugins">
+          <div class="bagmgr-toolbar">
+            <div class="bagmgr-dir-row">
+              <label>JSON</label>
+              <input type="text" id="plgmgr-path-input" value="" readonly placeholder="plugins.json path" />
+              <button type="button" class="mini-btn" id="btn-plgmgr-reload">&#x21bb; Reload</button>
+              <button type="button" class="mini-btn primary" id="btn-plgmgr-add-toggle">+ プラグイン追加</button>
+            </div>
+            <div class="bagmgr-summary" id="plgmgr-summary">plugins.json を読み込み中...</div>
+          </div>
+
+          <div class="plgmgr-body">
+            <!-- Add Plugin Form -->
+            <div class="plgmgr-add-card hidden" id="plgmgr-add-form">
+              <div class="plgmgr-add-head">
+                <span>新規プラグインを plugins.json に追加</span>
+                <button type="button" class="icon-btn" id="btn-plgmgr-add-cancel">&times;</button>
+              </div>
+              <div class="plgmgr-form-grid">
+                <label>ID (英数字/_/-)<input type="text" id="plg-add-id" placeholder="my_plugin" /></label>
+                <label>表示名<input type="text" id="plg-add-name" placeholder="カスタムプラグイン" /></label>
+                <label>説明<input type="text" id="plg-add-desc" placeholder="概要" /></label>
+                <label>対象Viewer (カンマ区切り)<input type="text" id="plg-add-viewers" value="mpc_navigation" /></label>
+                <label>起動方式
+                  <select id="plg-add-kind">
+                    <option value="none">なし (外部起動)</option>
+                    <option value="include">ROS 2 Launch (include)</option>
+                    <option value="node">ROS 2 Node (node)</option>
+                  </select>
+                </label>
+                <label>パッケージ名<input type="text" id="plg-add-pkg" placeholder="my_pkg" /></label>
+                <label>Launch / 実行ファイル<input type="text" id="plg-add-entry" placeholder="launch/my_plugin.launch.py" /></label>
+                <label>検出ノード名<input type="text" id="plg-add-node" placeholder="my_plugin_node" /></label>
+                <label>ステータストピック<input type="text" id="plg-add-status" placeholder="/my_plugin/status" /></label>
+                <label>圧縮画像トピック (任意)<input type="text" id="plg-add-img" placeholder="/my_plugin/debug_image/compressed" /></label>
+                <label>開始サービス (Trigger)<input type="text" id="plg-add-srv-start" placeholder="/my_plugin/start" /></label>
+                <label>停止サービス (Trigger)<input type="text" id="plg-add-srv-stop" placeholder="/my_plugin/stop" /></label>
+              </div>
+              <div class="plgmgr-add-actions">
+                <label class="ctrl-check inline"><input type="checkbox" id="plg-add-enabled" checked /> launch 時に自動で有効化 (enabled)</label>
+                <div class="bagmgr-btn-group">
+                  <button type="button" class="mini-btn" id="btn-plgmgr-add-close">キャンセル</button>
+                  <button type="button" class="mini-btn primary" id="btn-plgmgr-add-submit">追加して保存</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Visual Registered Plugins List -->
+            <div class="plgmgr-list" id="plgmgr-list"></div>
+
+            <!-- Raw JSON Editor -->
+            <div class="plgmgr-raw-section">
+              <div class="plgmgr-raw-head">
+                <span>plugins.json 直接編集</span>
+                <div class="bagmgr-btn-group">
+                  <button type="button" class="mini-btn" id="btn-plgmgr-format">整形</button>
+                  <button type="button" class="mini-btn primary" id="btn-plgmgr-save-raw">JSON を保存 &amp; 再読込</button>
+                </div>
+              </div>
+              <textarea id="plgmgr-raw-editor" class="cfg-raw-editor plgmgr-raw-editor" spellcheck="false"></textarea>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- Floating MPC Horizon Velocity Graph -->
@@ -730,6 +816,58 @@
           </div>
         </div>
       </div>
+
+      <!-- Plugin Floating Viewer: Person Follower (Camera Detection + Follow Control) -->
+      <div class="plugin-overlay plugin-pf-overlay hidden" id="plugin-person-follower" role="region" aria-label="Person Follower Plugin">
+        <div class="plugin-drag-bar" id="pf-drag-bar" title="ドラッグで移動">
+          <div class="plugin-title-wrap">
+            <span class="mini-dot" id="pf-status-dot"></span>
+            <span class="plugin-title">人追従 (Person Follower)</span>
+            <span class="plugin-state-pill idle" id="pf-state-pill">停止中</span>
+          </div>
+          <div class="plugin-header-actions">
+            <button type="button" class="mini-btn" id="btn-pf-size" title="サイズ切替 (小 / 大)">拡大</button>
+            <button type="button" class="icon-btn" id="btn-pf-close" title="非表示にする (Pluginsメニューから再表示可能)">&times;</button>
+          </div>
+        </div>
+        <div class="plugin-pf-video-wrap">
+          <img id="pf-cam-img" alt="Person Follower Detection Feed" class="hidden" />
+          <div class="plugin-pf-placeholder" id="pf-cam-placeholder">カメラ検出映像を待機中...</div>
+          <div class="plugin-pf-fps-badge hidden" id="pf-fps-badge">-- fps</div>
+        </div>
+        <div class="plugin-pf-meta">
+          <div class="plugin-kv"><span class="hud-key">Target</span><span class="metric-val" id="pf-val-target">--</span></div>
+          <div class="plugin-kv"><span class="hud-key">Dist</span><span class="metric-val" id="pf-val-dist">-- m</span></div>
+          <div class="plugin-kv"><span class="hud-key">Tracks</span><span class="metric-val" id="pf-val-tracks">0</span></div>
+          <div class="plugin-kv"><span class="hud-key">Backend</span><span class="metric-val" id="pf-val-backend">--</span></div>
+        </div>
+        <div class="plugin-btn-row">
+          <button type="button" class="solid-btn primary" id="btn-pf-toggle">追従開始</button>
+          <button type="button" class="solid-btn" id="btn-pf-relock" title="現在のターゲットロックを解除して再検出">再ロック</button>
+        </div>
+      </div>
+
+      <!-- Plugin Floating Panel: Auto Explorer (slam_explorer) -->
+      <div class="plugin-overlay plugin-exp-overlay hidden" id="plugin-explorer" role="region" aria-label="Auto Explorer Plugin">
+        <div class="plugin-drag-bar" id="exp-drag-bar" title="ドラッグで移動">
+          <div class="plugin-title-wrap">
+            <span class="mini-dot" id="exp-status-dot"></span>
+            <span class="plugin-title">自動探索 (Auto Explorer)</span>
+            <span class="plugin-state-pill idle" id="exp-state-pill">待機中</span>
+          </div>
+          <div class="plugin-header-actions">
+            <button type="button" class="icon-btn" id="btn-exp-close" title="非表示にする (Pluginsメニューから再表示可能)">&times;</button>
+          </div>
+        </div>
+        <div class="plugin-btn-row">
+          <button type="button" class="solid-btn primary" id="btn-exp-toggle">探索開始</button>
+          <button type="button" class="solid-btn hidden" id="btn-exp-pause">一時停止</button>
+          <button type="button" class="solid-btn hidden" id="btn-exp-home">&#x2302; 帰還</button>
+        </div>
+      </div>
+
+      <!-- Dynamic Custom Plugins Host (rendered from plugins.json) -->
+      <div id="custom-plugins-host"></div>
 
       <!-- Collapsible Bottom Log Drawer -->
       <div class="log-drawer" id="log-drawer">

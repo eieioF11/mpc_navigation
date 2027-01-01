@@ -86,7 +86,7 @@ namespace {
     check(tmap.get_elevation(0.5, 0.5, z) && std::abs(z) < 0.05, "Elevation on flat floor should be near 0");
 
     ext::GridMap gm = tmap.to_grid_map();
-    check(!gm.empty() && gm.col() == static_cast<size_t>(tmap.width()) && gm.row() == static_cast<size_t>(tmap.height()),
+    check(!gm.data.empty() && gm.col() == static_cast<size_t>(tmap.width()) && gm.row() == static_cast<size_t>(tmap.height()),
           "to_grid_map should match terrain dimensions");
   }
 
